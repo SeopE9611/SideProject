@@ -1,5 +1,6 @@
 "use client";
 import { useRef, useState, type FormEvent } from "react";
+import { LineIcon } from "@/components/ui/line-icon";
 import {
   inquiryKindLabels,
   inquiryKinds,
@@ -8,7 +9,17 @@ import {
 } from "@/features/inquiries/inquiry.types";
 
 const fieldClassName =
-  "mt-2 block min-h-12 w-full rounded-control border border-border-strong bg-surface px-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
+  "mt-2 block min-h-12 w-full min-w-0 rounded-control border border-border-strong bg-surface px-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring aria-invalid:border-danger";
+const placeholderClassName = "placeholder:text-muted-foreground placeholder:opacity-100";
+const fieldErrorClassName = "mt-2 flex items-start gap-2 text-small text-danger";
+
+const resultStyles = {
+  success: { icon: "circle-check", className: "border-success bg-success-soft text-success" },
+  warning: { icon: "info", className: "border-warning bg-warning-soft text-warning" },
+  error: { icon: "circle-alert", className: "border-danger bg-danger-soft text-danger" },
+} as const;
+
+type InquiryResult = { status: keyof typeof resultStyles; message: string };
 
 function joinDescriptionIds(...ids: Array<string | false | null | undefined>): string | undefined {
   const value = ids.filter(Boolean).join(" ");
@@ -19,16 +30,16 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [result, setResult] = useState("");
+  const [result, setResult] = useState<InquiryResult | null>(null);
   const lastPhoneValue = useRef("");
   const [phoneInputError, setPhoneInputError] = useState("");
   function rejectPhoneInput(value: string): boolean {
     if (/[^0-9]/.test(value)) {
-      setPhoneInputError("숫자가 아닌 문자가 포함되어 입력하지 못했어요.");
+      setPhoneInputError("숫자가 아닌 문자는 입력할 수 없습니다.");
       return true;
     }
     if (value.length > 30) {
-      setPhoneInputError("30자를 초과하여 입력하지 못했어요.");
+      setPhoneInputError("전화번호는 최대 30자까지 입력할 수 있습니다.");
       return true;
     }
     return false;
@@ -46,7 +57,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
     if (busy || !consent) return;
     setBusy(true);
     setErrors({});
-    setResult("");
+    setResult(null);
     const form = event.currentTarget;
     const data = Object.fromEntries(new FormData(form));
     try {
@@ -57,42 +68,46 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
       });
       const body = await response.json().catch(() => null);
       if (response.ok && body?.ok && isInquiryReference(body.reference)) {
-        setResult(
-          `문의가 접수되었습니다.\n접수번호: ${body.reference}\n담당자가 입력한 연락처로 확인 후 안내드리겠습니다.`,
-        );
+        setResult({
+          status: "success",
+          message: `문의가 접수되었습니다.\n접수번호: ${body.reference}\n담당자가 입력한 연락처로 확인 후 안내드리겠습니다.`,
+        });
         form.reset();
         lastPhoneValue.current = "";
         setPhoneInputError("");
         setConsent(false);
       } else if (body?.error === "validation") {
         setErrors(body.fieldErrors ?? {});
-        setResult("입력 내용을 확인해 주세요.");
-      } else
-        setResult(
-          body?.error === "rate_limited"
-            ? "문의가 짧은 시간에 여러 번 접수됐습니다. 잠시 후 다시 시도하거나 대표 전화로 문의해 주세요."
-            : "문의를 접수하지 못했습니다. 잠시 후 다시 시도해 주세요.",
-        );
+        setResult({ status: "error", message: "입력 내용을 확인해 주세요." });
+      } else if (body?.error === "rate_limited") {
+        setResult({
+          status: "warning",
+          message: "문의가 짧은 시간에 여러 번 접수됐습니다. 잠시 후 다시 시도하거나 대표 전화로 문의해 주세요.",
+        });
+      } else {
+        setResult({ status: "error", message: "문의를 접수하지 못했습니다. 잠시 후 다시 시도해 주세요." });
+      }
     } catch {
-      setResult("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
+      setResult({ status: "error", message: "네트워크 연결을 확인한 뒤 다시 시도해 주세요." });
     } finally {
       setBusy(false);
     }
   }
   const error = (key: string, id = `${key}-error`) =>
     errors[key] ? (
-      <p id={id} role="alert" className="text-safe-wrap mt-1 text-small text-danger">
-        {errors[key]}
+      <p id={id} role="alert" className={fieldErrorClassName}>
+        <LineIcon name="circle-alert" size={18} className="mt-1 shrink-0" />
+        <span className="text-safe-wrap min-w-0">{errors[key]}</span>
       </p>
     ) : null;
   const described = (key: string) => (errors[key] ? `${key}-error` : undefined);
   return (
-    <form onSubmit={submit} aria-busy={busy} className="mt-6 space-y-6 border-t border-border pt-6">
+    <form onSubmit={submit} aria-busy={busy} className="@container mt-6 space-y-6 border-t border-border pt-6">
       <p className="text-safe-wrap text-small text-muted-foreground">
         필수 항목을 입력해 주세요. <span className="font-bold text-foreground">(필수)</span>로 표시된 항목은 반드시
         입력해야 합니다.
       </p>
-      <div className="grid gap-5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 @lg:grid-cols-2">
         <div>
           <label className="font-bold" htmlFor="inquiry-kind">
             문의 종류
@@ -122,9 +137,10 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
             id="inquiry-name"
             name="name"
             autoComplete="name"
+            placeholder="이름을 입력해 주세요"
             required
             maxLength={80}
-            className={fieldClassName}
+            className={`${fieldClassName} ${placeholderClassName}`}
             aria-invalid={errors.name ? true : undefined}
             aria-describedby={joinDescriptionIds("inquiry-name-help", described("name"))}
           />
@@ -135,14 +151,14 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
         </div>
       </div>
       <fieldset
-        className="border-t border-border pt-5"
+        className="min-w-0 border-t border-border pt-5"
         aria-describedby={joinDescriptionIds("inquiry-contact-help", errors.contact && "inquiry-contact-error")}
       >
         <legend className="font-bold">연락처 (필수)</legend>
         <p id="inquiry-contact-help" className="text-safe-wrap mt-2 text-small text-muted-foreground">
           전화번호 또는 이메일 중 하나 이상 입력해 주세요.
         </p>
-        <div className="mt-4 grid gap-5 sm:grid-cols-2">
+        <div className="mt-4 grid grid-cols-1 gap-5 @lg:grid-cols-2">
           <div>
             <label htmlFor="inquiry-phone">전화번호</label>
             <input
@@ -152,7 +168,8 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
               inputMode="numeric"
               autoComplete="tel"
               placeholder="01012345678"
-              className={`${fieldClassName} placeholder:text-muted-foreground placeholder:opacity-100`}
+              className={`${fieldClassName} ${placeholderClassName} data-[input-rejected=true]:border-danger`}
+              data-input-rejected={phoneInputError ? true : undefined}
               onInput={(event) => {
                 if (!event.nativeEvent.isComposing) handlePhoneInput(event.currentTarget);
               }}
@@ -167,13 +184,21 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
               aria-invalid={errors.phone || errors.contact ? true : undefined}
               aria-describedby={joinDescriptionIds(
                 "inquiry-phone-help",
+                "inquiry-phone-input-warning",
                 errors.phone && "phone-error",
                 errors.contact && "inquiry-contact-error",
               )}
             />
             <p id="inquiry-phone-help" className="text-safe-wrap mt-1 text-small text-muted-foreground">
               숫자만 입력해 주세요.
-              <span aria-live="polite" className="block">{phoneInputError}</span>
+            </p>
+            <p id="inquiry-phone-input-warning" aria-live="polite" aria-atomic="true">
+              {phoneInputError ? (
+                <span className={fieldErrorClassName}>
+                  <LineIcon name="circle-alert" size={18} className="mt-1 shrink-0" />
+                  <span className="text-safe-wrap min-w-0">{phoneInputError}</span>
+                </span>
+              ) : null}
             </p>
             {error("phone")}
           </div>
@@ -184,7 +209,8 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
               name="email"
               type="email"
               autoComplete="email"
-              className={fieldClassName}
+              placeholder="name@example.com"
+              className={`${fieldClassName} ${placeholderClassName}`}
               aria-invalid={errors.email || errors.contact ? true : undefined}
               aria-describedby={joinDescriptionIds(
                 errors.email && "email-error",
@@ -204,10 +230,11 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
           id="inquiry-message"
           name="message"
           rows={8}
+          placeholder="궁금한 점을 입력해 주세요."
           required
           minLength={10}
           maxLength={2000}
-          className="mt-2 block w-full rounded-control border border-border-strong bg-surface px-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          className={`${fieldClassName} ${placeholderClassName}`}
           aria-invalid={errors.message ? true : undefined}
           aria-describedby={joinDescriptionIds("inquiry-message-help", described("message"))}
         />
@@ -259,22 +286,41 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
             required
             aria-invalid={errors.privacyConsent ? true : undefined}
             aria-describedby={errors.privacyConsent ? "inquiry-privacy-consent-error" : undefined}
-            className="mt-1 size-5 shrink-0 accent-accent"
+            className="mt-1 size-5 shrink-0 rounded-sm accent-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring aria-invalid:ring-2 aria-invalid:ring-danger"
           />
           <span className="text-safe-wrap">위 개인정보 수집·이용 내용을 확인했으며 이에 동의합니다. (필수)</span>
         </label>
         {error("privacyConsent", "inquiry-privacy-consent-error")}
       </div>
-      <button
-        type="submit"
-        disabled={busy || !consent}
-        className="min-h-12 rounded-control bg-primary px-6 py-3 font-bold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        {busy ? "접수 중…" : "문의 접수"}
-      </button>
-      <p aria-live="polite" className="text-safe-wrap whitespace-pre-wrap font-semibold">
-        {result}
-      </p>
+      <div>
+        <div className="flex flex-col gap-2 @lg:flex-row @lg:items-center @lg:justify-end @lg:gap-4">
+          {!consent ? (
+            <p id="inquiry-submit-consent-help" className="text-safe-wrap text-small text-muted-foreground">
+              개인정보 수집·이용 동의가 필요합니다.
+            </p>
+          ) : null}
+          <button
+            type="submit"
+            disabled={busy || !consent}
+            aria-describedby={!consent ? "inquiry-submit-consent-help" : undefined}
+            className={`min-h-12 shrink-0 rounded-control border px-6 py-3 font-bold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus-ring ${
+              busy || consent
+                ? "border-transparent bg-primary text-primary-foreground enabled:hover:bg-primary-hover disabled:cursor-wait"
+                : "cursor-not-allowed border-border-strong bg-surface-subtle text-muted-foreground"
+            }`}
+          >
+            {busy ? "접수 중…" : "문의 접수"}
+          </button>
+        </div>
+        <div aria-live="polite" aria-atomic="true">
+          {result ? (
+            <p className={`mt-4 flex items-start gap-2.5 rounded-control border px-4 py-3 font-semibold ${resultStyles[result.status].className}`}>
+              <LineIcon name={resultStyles[result.status].icon} size={20} className="mt-1 shrink-0" />
+              <span className="text-safe-wrap min-w-0 whitespace-pre-wrap">{result.message}</span>
+            </p>
+          ) : null}
+        </div>
+      </div>
     </form>
   );
 }
