@@ -9,9 +9,12 @@ export type LineIconName =
   | "calendar"
   | "chevron-left"
   | "chevron-right"
+  | "circle-alert"
+  | "circle-check"
   | "external-link"
   | "file-text"
   | "heart-handshake"
+  | "info"
   | "map-pin"
   | "message-circle"
   | "newspaper"
@@ -58,6 +61,11 @@ export function LineIcon({ name, size = 24, ...props }: LineIconProps) {
         ) : null}
         {name === "chevron-left" ? <path d="m15 18-6-6 6-6" /> : null}
         {name === "chevron-right" ? <path d="m9 18 6-6-6-6" /> : null}
+        {name === "circle-alert" || name === "circle-check" || name === "info" ? (
+          <circle cx="12" cy="12" r="10" />
+        ) : null}
+        {name === "circle-alert" ? <path d="M12 8v4m0 4h.01" /> : null}
+        {name === "circle-check" ? <path d="m9 12 2 2 4-4" /> : null}
         {name === "external-link" ? (
           <>
             <path d="M15 3h6v6" />
@@ -74,6 +82,7 @@ export function LineIcon({ name, size = 24, ...props }: LineIconProps) {
         {name === "heart-handshake" ? (
           <path d="M19.414 14.414C21 12.828 22 11.5 22 9.5a5.5 5.5 0 0 0-9.591-3.676.6.6 0 0 1-.818.001A5.5 5.5 0 0 0 2 9.5c0 2.3 1.5 4 3 5.5l5.535 5.362a2 2 0 0 0 2.879.052 2.12 2.12 0 0 0-.004-3 2.124 2.124 0 1 0 3-3 2.124 2.124 0 0 0 3.004 0 2 2 0 0 0 0-2.828l-1.881-1.882a2.41 2.41 0 0 0-3.409 0l-1.71 1.71a2 2 0 0 1-2.828 0 2 2 0 0 1 0-2.828l2.823-2.762" />
         ) : null}
+        {name === "info" ? <path d="M12 16v-4m0-4h.01" /> : null}
         {name === "map-pin" ? (
           <>
             <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
