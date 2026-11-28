@@ -23,6 +23,16 @@ const statusTone = {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function formatInquiryPhone(phone: string): string {
+  if (/[^0-9]/.test(phone)) return phone;
+
+  return phone
+    .replace(/^(010|070)([0-9]{4})([0-9]{4})$/, "$1-$2-$3")
+    .replace(/^(02)([0-9]{3,4})([0-9]{4})$/, "$1-$2-$3")
+    .replace(/^(03[1-3]|04[1-4]|05[1-5]|06[1-4])([0-9]{3,4})([0-9]{4})$/, "$1-$2-$3")
+    .replace(/^(1[568][0-9]{2})([0-9]{4})$/, "$1-$2");
+}
+
 function DateValue({ value }: { value: string | null }) {
   return value ? <time dateTime={value}>{formatAdminDate(value)}</time> : "—";
 }
@@ -65,7 +75,7 @@ export default async function InquiryPage({ params }: { params: Promise<{ id: st
             <dd className="mt-1">
               {inquiry.phone ? (
                 <a className="text-primary underline underline-offset-4" href={createTelephoneHref(inquiry.phone)}>
-                  {inquiry.phone}
+                  {formatInquiryPhone(inquiry.phone)}
                 </a>
               ) : (
                 "—"
