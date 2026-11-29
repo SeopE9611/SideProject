@@ -1,6 +1,8 @@
 import { EmptyState } from "@/components/ui/empty-state";
 import Link from "next/link";
 import { SectionPageHeader } from "@/components/layout/section-page-header";
+import { Button, buttonClassName } from "@/components/ui/button";
+import { LineIcon } from "@/components/ui/line-icon";
 import {
   Select,
   SelectContent,
@@ -104,12 +106,9 @@ export default async function TransparencyPage({ searchParams }: { searchParams:
               </SelectContent>
             </SelectWithMultilineFormValue>
           </div>
-          <button
-            type="submit"
-            className="col-span-2 min-h-12 rounded-control bg-primary px-6 py-3 font-semibold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:col-span-1"
-          >
+          <Button type="submit" className="col-span-2 lg:col-span-1">
             자료 찾기
-          </button>
+          </Button>
         </form>
         <section id="public-documents" aria-labelledby="documents-heading" className="mt-9">
           <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border-strong pb-4">
@@ -201,13 +200,14 @@ export default async function TransparencyPage({ searchParams }: { searchParams:
                         : Math.ceil(document.byteSize / 1024) + " KB"}
                     </p>
                     <a
-                      className="mt-3 inline-flex min-h-11 items-center justify-center rounded-control border border-primary px-4 py-2 font-semibold text-primary hover:bg-primary-soft focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus-ring"
+                      className={buttonClassName({ variant: "outline", className: "mt-3 min-h-11 px-4" })}
                       href={"/api/transparency/" + document.slug + "/document"}
                       target="_blank"
                       rel="noreferrer"
                       aria-label={document.title + " PDF 열기 (새 창)"}
                     >
-                      PDF 열기 <span className="text-xs">(새 창)</span>
+                      <span>PDF 열기 <span className="text-xs">(새 창)</span></span>
+                      <LineIcon name="external-link" size={16} className="shrink-0" />
                     </a>
                   </div>
                 </li>

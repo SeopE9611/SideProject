@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { PublicAdminEditLink } from "@/components/admin/public-admin-edit-link";
 import { SectionPageHeader } from "@/components/layout/section-page-header";
+import { buttonClassName } from "@/components/ui/button";
 import { LineIcon } from "@/components/ui/line-icon";
 import { createPublicPageMetadata } from "@/features/seo/metadata";
 import { getPublicContactInformation } from "@/features/site-content/site-content.repository";
@@ -47,14 +48,14 @@ export default async function DirectionsPage() {
               {mapLinks.map((link) => (
                 <li key={link.href}>
                   <a
-                    className="group rounded-control inline-flex min-h-14 w-full items-center justify-between gap-3 bg-surface px-5 py-3 text-small font-bold text-primary transition-colors duration-[var(--motion-duration-fast)] hover:bg-primary-soft focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-surface"
+                    className={buttonClassName({ variant: "secondary", className: "group min-h-14 w-full justify-between gap-3 px-5 text-small focus-visible:outline-offset-3 focus-visible:outline-surface" })}
                     href={link.href}
                     target="_blank"
                     rel="noreferrer"
                   >
                     {link.label}
                     <LineIcon
-                      className="transition-transform group-hover:translate-x-1 group-hover:-translate-y-1"
+                      className="shrink-0 transition-transform motion-safe:group-hover:translate-x-1 motion-safe:group-hover:-translate-y-1"
                       name="external-link"
                       size={18}
                     />
@@ -88,18 +89,18 @@ export default async function DirectionsPage() {
             </p>
             <div className="mt-8 grid gap-3">
               <a
-                className="rounded-full inline-flex min-h-13 items-center justify-center gap-2 bg-primary px-5 py-3 font-bold text-primary-foreground transition-colors duration-[var(--motion-duration-fast)] hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus-ring"
+                className={buttonClassName({ className: "min-h-13 px-5" })}
                 href={createTelephoneHref(contact.phone)}
               >
-                <LineIcon name="phone" size={19} />
+                <LineIcon name="phone" size={19} className="shrink-0" />
                 전화로 문의하기
               </a>
               <Link
-                className="rounded-full inline-flex min-h-13 items-center justify-center gap-2 border border-primary px-5 py-3 font-bold text-primary hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus-ring"
+                className={buttonClassName({ variant: "outline", className: "min-h-13 px-5" })}
                 href="/support/contact"
               >
-                <LineIcon name="message-circle" size={19} />
                 온라인 문의
+                <LineIcon name="arrow-right" size={19} className="shrink-0" />
               </Link>
             </div>
           </aside>

@@ -1,3 +1,5 @@
+import { buttonClassName } from "@/components/ui/button";
+
 type ContentAttachmentProps = {
   headingId: string;
   attachment: { label: string; originalFileName: string; byteSize: number; href: string } | null;
@@ -21,7 +23,7 @@ export function ContentAttachment({ headingId, attachment }: ContentAttachmentPr
             </p>
           </div>
           <a
-            className="inline-flex min-h-11 items-center justify-center rounded-control border border-primary px-4 py-2 font-semibold text-primary hover:bg-primary-soft focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-focus-ring"
+            className={buttonClassName({ variant: "outline", className: "min-h-11 px-4" })}
             href={attachment.href}
             download
           >

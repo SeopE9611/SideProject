@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { LineIcon } from "@/components/ui/line-icon";
+import { buttonClassName } from "@/components/ui/button";
 
 import { SectionPageHeader } from "@/components/layout/section-page-header";
 import { createPublicPageMetadata } from "@/features/seo/metadata";
@@ -56,13 +58,13 @@ export default async function SupportPage() {
                 <p className="text-safe-wrap mt-3 max-w-xl text-body text-muted-foreground">{item.description}</p>
                 <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2">
                   <Link
-                    className="inline-flex min-h-12 items-center justify-center rounded-control bg-primary px-5 py-3 font-semibold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus-ring"
+                    className={buttonClassName({ className: "px-5" })}
                     href={item.href}
                   >
                     {item.title} 안내 보기
                   </Link>
                   <Link className="institution-link" href={item.inquiry}>
-                    {item.inquiryLabel} <span aria-hidden="true">→</span>
+                    {item.inquiryLabel} <LineIcon name="arrow-right" size={16} className="shrink-0" />
                   </Link>
                 </div>
               </li>
@@ -84,7 +86,7 @@ export default async function SupportPage() {
                   </p>
                 </div>
                 <Link className="institution-link" href="/support/contact?kind=donation_receipt#inquiry-form">
-                  문의 접수 <span aria-hidden="true">→</span>
+                  문의 접수 <LineIcon name="arrow-right" size={16} className="shrink-0" />
                 </Link>
               </li>
               <li className="grid gap-2 border-b border-border py-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-6">
@@ -95,7 +97,7 @@ export default async function SupportPage() {
                   </p>
                 </div>
                 <Link className="institution-link" href="/support/contact">
-                  문의 접수 <span aria-hidden="true">→</span>
+                  문의 접수 <LineIcon name="arrow-right" size={16} className="shrink-0" />
                 </Link>
               </li>
             </ul>
@@ -116,7 +118,7 @@ export default async function SupportPage() {
             </p>
             <div className="mt-5 flex flex-wrap gap-x-6 gap-y-1 border-t border-accent/20 pt-4">
               <Link className="institution-link" href="/about/directions">
-                찾아오시는 길 <span aria-hidden="true">→</span>
+                찾아오시는 길 <LineIcon name="arrow-right" size={16} className="shrink-0" />
               </Link>
               <Link className="institution-link" href="/transparency">
                 자료공개 보기

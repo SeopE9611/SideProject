@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { LineIcon } from "@/components/ui/line-icon";
+import { buttonClassName } from "@/components/ui/button";
 
 import { PublicAdminEditLink } from "@/components/admin/public-admin-edit-link";
 import { SectionPageHeader } from "@/components/layout/section-page-header";
@@ -35,7 +37,7 @@ export default async function DonationPage() {
             {guidance.notice}
           </p>
           <Link className="institution-link mt-5" href="/transparency">
-            {guidance.transparencyLinkLabel} <span aria-hidden="true">→</span>
+            {guidance.transparencyLinkLabel} <LineIcon name="arrow-right" size={16} className="shrink-0" />
           </Link>
         </section>
         <aside
@@ -50,7 +52,7 @@ export default async function DonationPage() {
             {guidance.contactDescription}
           </p>
           <Link
-            className="text-safe-wrap mt-5 inline-flex min-h-12 items-center justify-center rounded-control bg-primary px-5 py-3 font-semibold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus-ring"
+            className={buttonClassName({ className: "text-safe-wrap mt-5 px-5" })}
             href="/support/contact?kind=donation#inquiry-form"
           >
             {guidance.donationInquiryLabel}
@@ -67,7 +69,7 @@ export default async function DonationPage() {
             className="institution-link text-safe-wrap mt-4"
             href="/support/contact?kind=donation_receipt#inquiry-form"
           >
-            {guidance.receiptInquiryLabel} <span aria-hidden="true">→</span>
+            {guidance.receiptInquiryLabel} <LineIcon name="arrow-right" size={16} className="shrink-0" />
           </Link>
         </aside>
       </div>

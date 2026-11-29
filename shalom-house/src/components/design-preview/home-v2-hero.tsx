@@ -2,15 +2,16 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import stillLife from "@/content/fixtures/assets/home-still-life.png";
 import landscape from "@/content/fixtures/assets/landscape.webp";
 import square from "@/content/fixtures/assets/square.webp";
 import type { HomeV2Slide } from "./home-v2-realistic";
 import styles from "./home-v2.module.css";
 
-export function HomeV2Hero({ photo, introduction, principles, slidesOverride }: {
+export function HomeV2Hero({ photo, introduction, principles, slidesOverride, actionIcon = <span aria-hidden="true">↗</span> }: {
   slidesOverride?: readonly HomeV2Slide[];
+  actionIcon?: ReactNode;
   photo: boolean; introduction: string; principles: readonly { title: string; description: string }[];
 }) {
   const slides = slidesOverride ?? [
@@ -65,7 +66,7 @@ export function HomeV2Hero({ photo, introduction, principles, slidesOverride }: 
       <div className={styles.heroCopy}>
         <h1 id="v2-home-heading">샬롬의집</h1>
         <p className={styles.heroDescription}>{introduction}</p>
-        <Link className={styles.primaryButton} href="/about">샬롬의집 알아보기 <span aria-hidden="true">↗</span></Link>
+        <Link className={styles.primaryButton} href="/about">샬롬의집 알아보기 {actionIcon}</Link>
       </div>
     </section>
   );
@@ -106,7 +107,7 @@ export function HomeV2Hero({ photo, introduction, principles, slidesOverride }: 
       </div>
       <div className={`${styles.container} ${styles.heroFooter}`}>
         <div className={styles.heroPrimaryAction}>
-          <Link className={styles.heroButton} href="/about">샬롬의집 알아보기 <span aria-hidden="true">↗</span></Link>
+          <Link className={styles.heroButton} href="/about">샬롬의집 알아보기 {actionIcon}</Link>
         </div>
         <div className={styles.heroControls} role="group" aria-label="슬라이드 제어">
           <button type="button" aria-label="이전 슬라이드" onClick={() => move(-1)}><span aria-hidden="true">←</span></button>

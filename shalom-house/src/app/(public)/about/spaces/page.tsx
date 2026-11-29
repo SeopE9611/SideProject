@@ -1,5 +1,6 @@
 import { EmptyState } from "@/components/ui/empty-state";
 import Link from "next/link";
+import { LineIcon } from "@/components/ui/line-icon";
 import { SectionPageHeader } from "@/components/layout/section-page-header";
 import { PublicAdminEditLink } from "@/components/admin/public-admin-edit-link";
 import { listPublicFacilitySpaces } from "@/features/facility-spaces/facility-space.repository";
@@ -82,10 +83,10 @@ export default async function SpacesPage() {
           )}
           <nav aria-label="생활공간 관련 안내" className={styles.navigation}>
             <Link className={styles.link} href="/about">
-              시설개요 <span aria-hidden="true">↗</span>
+              시설개요 <LineIcon name="arrow-right" size={16} className="shrink-0" />
             </Link>
             <Link className={styles.link} href="/about/directions">
-              찾아오시는 길 <span aria-hidden="true">↗</span>
+              찾아오시는 길 <LineIcon name="arrow-right" size={16} className="shrink-0" />
             </Link>
           </nav>
         </section>
