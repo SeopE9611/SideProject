@@ -33,6 +33,24 @@ import { cn } from "@/lib/utils";
 const Select = SelectPrimitive.Root;
 type SelectPartProps<Props> = Omit<Props, "className"> & { className?: string };
 
+function preserveInputLineBreaks(input: HTMLInputElement | null) {
+  const form = input?.form;
+  if (!input || !form) return;
+
+  // Base UI's text input strips line breaks from its current value.
+  const restoreFormValue = ({ formData }: FormDataEvent) => {
+    const value = input.defaultValue;
+    if (/[\r\n]/.test(value) && formData.has(input.name)) formData.set(input.name, value);
+  };
+
+  form.addEventListener("formdata", restoreFormValue);
+  return () => form.removeEventListener("formdata", restoreFormValue);
+}
+
+function SelectWithMultilineFormValue<Value>(props: Omit<SelectPrimitive.Root.Props<Value>, "inputRef">) {
+  return <SelectPrimitive.Root {...props} inputRef={preserveInputLineBreaks} />;
+}
+
 function SelectValue({ className, ...props }: SelectPartProps<SelectPrimitive.Value.Props>) {
   return (
     <SelectPrimitive.Value
@@ -128,4 +146,4 @@ function SelectItem({ className, children, ...props }: SelectPartProps<SelectPri
   );
 }
 
-export { Select, SelectContent, SelectItem, SelectTrigger, SelectValue };
+export { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectWithMultilineFormValue };
