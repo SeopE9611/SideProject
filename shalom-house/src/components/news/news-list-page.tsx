@@ -4,16 +4,21 @@ import Image from "next/image";
 
 import { SectionPageHeader } from "@/components/layout/section-page-header";
 import { LineIcon } from "@/components/ui/line-icon";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getNewsRepository } from "@/features/news/news.repository";
 import {
   getPublicNewsPaginationItems,
   normalizePublicNewsPage,
   normalizePublicNewsSearchQuery,
 } from "@/features/news/news.pagination";
-import { getNewsCategoryLabel, isNewsCategory, type NewsCategory } from "@/features/news/news.types";
+import { getNewsCategoryLabel, isNewsCategory, newsCategories, type NewsCategory } from "@/features/news/news.types";
 import { formatPublicDate } from "@/lib/format-public-date";
 
 const PAGE_SIZE = 8;
+const newsCategoryOptions = [
+  { value: "", label: "전체" },
+  ...newsCategories.map((value) => ({ value, label: getNewsCategoryLabel(value) })),
+];
 export type NewsSearchParams = {
   q?: string | string[];
   category?: string | string[];
@@ -119,19 +124,19 @@ export async function NewsListPage({ basePath, title, description, fixedCategory
           </div>
           {!fixedCategory ? (
             <div>
-              <label className="block text-small font-bold" htmlFor="news-category">
+              <label id="news-category-label" className="block text-small font-bold" htmlFor="news-category">
                 분류
               </label>
-              <select
-                className="mt-2 min-h-13 w-full rounded-control border border-border-strong bg-surface px-4 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                id="news-category"
-                name="category"
-                defaultValue={category ?? ""}
-              >
-                <option value="">전체</option>
-                <option value="notice">공지사항</option>
-                <option value="activity">활동 소식</option>
-              </select>
+              <Select name="category" defaultValue={category ?? ""} items={newsCategoryOptions}>
+                <SelectTrigger id="news-category" aria-labelledby="news-category-label" className="mt-2 min-h-13 px-4 text-base">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent aria-labelledby="news-category-label">
+                  {newsCategoryOptions.map(({ value, label }) => (
+                    <SelectItem key={value} value={value}>{label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           ) : null}
           <button

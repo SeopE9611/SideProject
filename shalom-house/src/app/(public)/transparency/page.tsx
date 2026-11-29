@@ -1,6 +1,14 @@
 import { EmptyState } from "@/components/ui/empty-state";
 import Link from "next/link";
 import { SectionPageHeader } from "@/components/layout/section-page-header";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  SelectWithMultilineFormValue,
+} from "@/components/ui/select";
 import { createPublicPageMetadata } from "@/features/seo/metadata";
 import { findPublicTransparencyDocuments } from "@/features/transparency/transparency.repository";
 import {
@@ -16,6 +24,10 @@ export const dynamic = "force-dynamic";
 
 type SearchParams = { category?: string | string[]; period?: string | string[] };
 const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
+const categoryOptions = [
+  { value: "", label: "전체" },
+  ...transparencyCategories.map((value) => ({ value, label: transparencyCategoryLabels[value] })),
+];
 
 export default async function TransparencyPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const [raw, documents] = await Promise.all([
@@ -29,6 +41,11 @@ export default async function TransparencyPage({ searchParams }: { searchParams:
   const category = isTransparencyCategory(categoryValue) ? categoryValue : "";
   const period = (first(raw.period) ?? "").trim().slice(0, 100);
   const periods = Array.from(new Set((documents ?? []).map((document) => document.periodLabel)));
+  const periodOptions = [
+    { value: "", label: "전체" },
+    ...(period && !periods.includes(period) ? [{ value: period, label: period }] : []),
+    ...periods.map((value) => ({ value, label: value })),
+  ];
   const filtered = (documents ?? []).filter(
     (document) => (!category || document.category === category) && (!period || document.periodLabel === period),
   );
@@ -58,41 +75,34 @@ export default async function TransparencyPage({ searchParams }: { searchParams:
           className="grid grid-cols-2 items-end gap-4 filter-toolbar p-5 lg:grid-cols-[14rem_18rem_max-content] lg:justify-start sm:p-6"
         >
           <div className="min-w-0">
-            <label className="block text-small font-semibold" htmlFor="document-category">
+            <label id="document-category-label" className="block text-small font-semibold" htmlFor="document-category">
               자료 분류
             </label>
-            <select
-              id="document-category"
-              name="category"
-              defaultValue={category}
-              className="mt-2 min-h-12 w-full min-w-0 rounded-control border border-border-strong bg-surface px-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-            >
-              <option value="">전체</option>
-              {transparencyCategories.map((item) => (
-                <option key={item} value={item}>
-                  {transparencyCategoryLabels[item]}
-                </option>
-              ))}
-            </select>
+            <Select name="category" defaultValue={category} items={categoryOptions}>
+              <SelectTrigger id="document-category" aria-labelledby="document-category-label" className="mt-2">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent aria-labelledby="document-category-label">
+                {categoryOptions.map(({ value, label }) => (
+                  <SelectItem key={value} value={value}>{label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
           <div className="min-w-0">
-            <label className="block text-small font-semibold" htmlFor="document-period">
+            <label id="document-period-label" className="block text-small font-semibold" htmlFor="document-period">
               기준 기간
             </label>
-            <select
-              id="document-period"
-              name="period"
-              defaultValue={period}
-              className="mt-2 min-h-12 w-full min-w-0 rounded-control border border-border-strong bg-surface px-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-            >
-              <option value="">전체</option>
-              {period && !periods.includes(period) ? <option value={period}>{period}</option> : null}
-              {periods.map((item) => (
-                <option key={item} value={item}>
-                  {item}
-                </option>
-              ))}
-            </select>
+            <SelectWithMultilineFormValue name="period" defaultValue={period} items={periodOptions}>
+              <SelectTrigger id="document-period" aria-labelledby="document-period-label" className="mt-2">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent aria-labelledby="document-period-label">
+                {periodOptions.map(({ value, label }) => (
+                  <SelectItem key={value} value={value}>{label}</SelectItem>
+                ))}
+              </SelectContent>
+            </SelectWithMultilineFormValue>
           </div>
           <button
             type="submit"
