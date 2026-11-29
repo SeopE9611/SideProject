@@ -1,9 +1,11 @@
 "use client";
 import { useRef, useState, type FormEvent } from "react";
 import { LineIcon } from "@/components/ui/line-icon";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   inquiryKindLabels,
   inquiryKinds,
+  isInquiryKind,
   isInquiryReference,
   type InquiryKind,
 } from "@/features/inquiries/inquiry.types";
@@ -109,24 +111,34 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
       </p>
       <div className="grid grid-cols-1 gap-5 @lg:grid-cols-2">
         <div>
-          <label className="font-bold" htmlFor="inquiry-kind">
+          <label id="inquiry-kind-label" className="font-bold" htmlFor="inquiry-kind">
             문의 종류
           </label>
-          <select
-            id="inquiry-kind"
+          <Select<InquiryKind>
             name="kind"
             value={kind}
-            onChange={(e) => setKind(e.target.value as InquiryKind)}
-            aria-invalid={errors.kind ? true : undefined}
-            aria-describedby={errors.kind ? "inquiry-kind-error" : undefined}
-            className={fieldClassName}
+            items={inquiryKindLabels}
+            onValueChange={(value) => {
+              if (isInquiryKind(value)) setKind(value);
+            }}
           >
-            {inquiryKinds.map((value) => (
-              <option key={value} value={value}>
-                {inquiryKindLabels[value]}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger
+              id="inquiry-kind"
+              aria-labelledby="inquiry-kind-label"
+              aria-invalid={errors.kind ? true : undefined}
+              aria-describedby={errors.kind ? "inquiry-kind-error" : undefined}
+              className="mt-2"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent aria-labelledby="inquiry-kind-label">
+              {inquiryKinds.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {inquiryKindLabels[value]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           {error("kind", "inquiry-kind-error")}
         </div>
         <div>
