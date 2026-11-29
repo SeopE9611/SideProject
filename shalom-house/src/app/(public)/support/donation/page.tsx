@@ -52,7 +52,7 @@ export default async function DonationPage() {
             {guidance.contactDescription}
           </p>
           <Link
-            className={buttonClassName({ className: "text-safe-wrap mt-5 px-5" })}
+            className={buttonClassName({ className: "mt-5 px-5 break-keep wrap-break-word" })}
             href="/support/contact?kind=donation#inquiry-form"
           >
             {guidance.donationInquiryLabel}

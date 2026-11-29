@@ -48,7 +48,10 @@ export default async function DirectionsPage() {
               {mapLinks.map((link) => (
                 <li key={link.href}>
                   <a
-                    className={buttonClassName({ variant: "secondary", className: "group min-h-14 w-full justify-between gap-3 px-5 text-small focus-visible:outline-offset-3 focus-visible:outline-surface" })}
+                    className={buttonClassName({
+                      variant: "secondary",
+                      className: "group min-h-14 w-full justify-between gap-3 px-5 text-(length:--text-small) leading-(--text-small--line-height) focus-visible:outline-offset-3 focus-visible:outline-surface",
+                    })}
                     href={link.href}
                     target="_blank"
                     rel="noreferrer"
