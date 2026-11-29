@@ -1,5 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
+import { LineIcon } from "@/components/ui/line-icon";
 
 import { SectionPageHeader } from "@/components/layout/section-page-header";
 import { findPublicGalleryItems, type PublicGallerySummary } from "@/features/gallery/gallery.repository";
@@ -253,7 +254,7 @@ export default async function LifePage() {
                   </p>
                 )}
                 <Link className="institution-link mt-3" href="/life/programs">
-                  프로그램 안내 <span aria-hidden="true">→</span>
+                  프로그램 안내 <LineIcon name="arrow-right" size={16} className="shrink-0" />
                 </Link>
               </section>
               <nav aria-label="생활 관련 안내" className="mt-5 border-t border-accent/20 pt-4">

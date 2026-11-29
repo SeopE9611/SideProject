@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { PublicAdminEditLink } from "@/components/admin/public-admin-edit-link";
 import { SectionPageHeader } from "@/components/layout/section-page-header";
+import { LineIcon } from "@/components/ui/line-icon";
 import { createPublicPageMetadata } from "@/features/seo/metadata";
 import {
   getPublicContactInformation,
@@ -13,10 +14,6 @@ import styles from "./about-v2.module.css";
 export const metadata = createPublicPageMetadata("/about");
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function Arrow() {
-  return <span aria-hidden="true">↗</span>;
-}
 
 export default async function AboutPage() {
   const [content, contact] = await Promise.all([getPublicFacilityOverview(), getPublicContactInformation()]);
@@ -71,7 +68,7 @@ export default async function AboutPage() {
               <p className={styles.kicker}>{content.scenesEyebrow}</p>
               <h2 id="about-scenes-heading">{content.scenesTitle}</h2>
             </div>
-            <Link className={styles.inlineLink} href="/life">생활·활동 보기 <Arrow /></Link>
+            <Link className={styles.inlineLink} href="/life">생활·활동 보기 <LineIcon name="arrow-right" size={16} className="shrink-0" /></Link>
           </div>
           <p className={styles.scenesDescription}>{content.scenesDescription}</p>
           <ul className={styles.sceneGrid}>
@@ -101,15 +98,15 @@ export default async function AboutPage() {
                 </ul>
               </div>
             </details>
-            <Link className={styles.inlineLink} href="/transparency">자료공개 보기 <Arrow /></Link>
+            <Link className={styles.inlineLink} href="/transparency">자료공개 보기 <LineIcon name="arrow-right" size={16} className="shrink-0" /></Link>
           </div>
           <aside className={styles.contact} aria-labelledby="about-contact-heading">
             <p className={styles.contactKicker}>문의와 방문</p>
             <h2 id="about-contact-heading">{contact.visitInquiryTitle}</h2>
             <p>{contact.visitInquiryDescription}</p>
-            <a className={styles.phone} href={createTelephoneHref(contact.phone)}>{contact.phone} <Arrow /></a>
+            <a className={styles.phone} href={createTelephoneHref(contact.phone)}>{contact.phone} <LineIcon name="phone" size={20} className="shrink-0" /></a>
             <address>{contact.address}</address>
-            <Link className={styles.contactLink} href="/about/directions">찾아오시는 길 <Arrow /></Link>
+            <Link className={styles.contactLink} href="/about/directions">찾아오시는 길 <LineIcon name="arrow-right" size={16} className="shrink-0" /></Link>
           </aside>
         </div>
       </div>

@@ -1,5 +1,6 @@
 import { EmptyState } from "@/components/ui/empty-state";
 import Link from "next/link";
+import { LineIcon } from "@/components/ui/line-icon";
 import { GalleryCollection } from "@/components/gallery/gallery-collection";
 import { SectionPageHeader } from "@/components/layout/section-page-header";
 import { findPublicGalleryItems } from "@/features/gallery/gallery.repository";
@@ -79,7 +80,7 @@ export default async function GalleryPage() {
                 </Link>
                 {contact.showInstagram && contact.instagramUrl ? (
                   <a className="institution-link" href={contact.instagramUrl} target="_blank" rel="noreferrer">
-                    공식 인스타그램 <span className="text-xs">(새 창)</span>
+                    <span>공식 인스타그램 <span className="text-xs">(새 창)</span></span> <LineIcon name="external-link" size={16} className="shrink-0" />
                   </a>
                 ) : null}
               </div>

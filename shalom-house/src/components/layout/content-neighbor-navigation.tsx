@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { LineIcon } from "@/components/ui/line-icon";
 import type { ContentNeighbors } from "@/features/content/public-content-neighbors";
 import { formatPublicDate } from "@/lib/format-public-date";
 
@@ -14,18 +15,21 @@ export function ContentNeighborNavigation({ neighbors, hrefForSlug, backHref, ba
   children?: ReactNode;
 }) {
   const rows = [
-    { label: "다음 글", neighbor: neighbors.next },
-    { label: "이전 글", neighbor: neighbors.previous },
+    { label: "다음 글", neighbor: neighbors.next, previous: false },
+    { label: "이전 글", neighbor: neighbors.previous, previous: true },
   ];
   return (
     <nav aria-label="이전 글과 다음 글" className="mt-7 min-w-0">
       <ul className="divide-y divide-border border-y border-border">
-        {rows.map(({ label, neighbor }) => (
+        {rows.map(({ label, neighbor, previous }) => (
           <li key={label}>
             {neighbor.status === "found" ? (
               <Link href={hrefForSlug(neighbor.item.slug)} prefetch={false}
                 className={`${row} ${focus} underline-offset-4 hover:text-primary hover:underline`}>
-                <span className="whitespace-nowrap text-small font-semibold">{label}</span>
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-small font-semibold">
+                  <LineIcon name="arrow-right" size={16} className={previous ? "shrink-0 rotate-180" : "order-last shrink-0"} />
+                  {label}
+                </span>
                 <span className="text-safe-wrap min-w-0 font-medium">{neighbor.item.title}</span>
                 <time dateTime={neighbor.item.publishedAt} className="col-start-2 text-small text-muted-foreground sm:col-start-3">
                   {formatPublicDate(neighbor.item.publishedAt)}
@@ -44,7 +48,8 @@ export function ContentNeighborNavigation({ neighbors, hrefForSlug, backHref, ba
       </ul>
       <div className="mt-4 flex flex-wrap justify-between gap-x-6 gap-y-2">
         <Link className={`institution-link inline-flex min-h-11 items-center gap-1 ${focus}`} href={backHref}>
-          <span aria-hidden="true">←</span>{backLabel}
+          <LineIcon name="arrow-right" size={16} className="shrink-0 rotate-180" />
+          {backLabel}
         </Link>
         {children}
       </div>

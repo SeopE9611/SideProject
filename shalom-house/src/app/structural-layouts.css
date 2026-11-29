@@ -519,11 +519,10 @@
   color: var(--color-primary-hover);
 }
 .rail-navigation a[aria-current="page"] {
+  border-bottom-color: var(--color-accent);
+  background: var(--color-accent-soft);
   color: var(--color-primary);
   font-weight: 700;
-}
-.rail-navigation a[aria-current="page"]::after {
-  content: "↗";
 }
 .rail-notice {
   margin-top: 1.5rem;

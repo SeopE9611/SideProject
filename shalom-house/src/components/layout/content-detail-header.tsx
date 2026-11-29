@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LineIcon } from "@/components/ui/line-icon";
 
 type ContentDetailHeaderProps = {
   title: string;
@@ -23,7 +24,8 @@ export function ContentDetailHeader({
     <header className="article-intro">
       <div className="article-index">
         <Link className="institution-link" href={backHref}>
-          ← {backLabel}
+          <LineIcon name="arrow-right" size={16} className="shrink-0 rotate-180" />
+          {backLabel}
         </Link>
         <p className="article-category">{category}</p>
         <dl>

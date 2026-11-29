@@ -9,6 +9,8 @@ import type { PublicProgram } from "@/features/programs/program.types";
 import type { PublicTransparencyDocument } from "@/features/transparency/transparency.repository";
 import { transparencyCategoryLabels } from "@/features/transparency/transparency.types";
 import { formatPublicDate } from "@/lib/format-public-date";
+import { buttonClassName } from "@/components/ui/button";
+import { LineIcon, type LineIconName } from "@/components/ui/line-icon";
 import { HomeV2Hero } from "@/components/design-preview/home-v2-hero";
 import type { HomeV2Slide } from "@/components/design-preview/home-v2-realistic";
 import commonRoom from "@/components/design-preview/assets/home-v2-realistic/hero-01-common-room.webp";
@@ -29,12 +31,14 @@ type PublicHomeV2Props = {
   errors: { news: boolean; gallery: boolean; programs: boolean; transparency: boolean };
 };
 
-function Arrow() {
-  return <span aria-hidden="true">↗</span>;
+const actionMotion = "transition-[translate,background-color,border-color,color] duration-200 motion-safe:hover:-translate-y-px";
+
+function HomeLinkIcon({ name = "arrow-right", size = 18 }: { name?: LineIconName; size?: number }) {
+  return <span aria-hidden="true" className="shrink-0"><LineIcon name={name} size={size} /></span>;
 }
 
 function MoreLink({ href, children }: { href: string; children: React.ReactNode }) {
-  return <Link href={href} className={styles.moreLink}>{children}<Arrow /></Link>;
+  return <Link href={href} className={styles.moreLink}>{children}<HomeLinkIcon /></Link>;
 }
 
 export function PublicHomeV2({ overview, contact, notices, activities, programs, documents, errors }: PublicHomeV2Props) {
@@ -72,7 +76,7 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
   return (
     <div className={styles.preview}>
       <div className={styles.introBand}>
-        <HomeV2Hero photo introduction={overview.pageDescription} principles={overview.principles} slidesOverride={slides} />
+        <HomeV2Hero photo introduction={overview.pageDescription} principles={overview.principles} slidesOverride={slides} actionIcon={<HomeLinkIcon />} />
         <div className={styles.container}>
           <nav className={styles.purposeNavigation} aria-label="방문 목적별 안내">
             <div
@@ -87,10 +91,10 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
                 <span>대표 연락 경로를 확인합니다</span>
               </div>
               <div className={styles.admissionActions}>
-                <a className={styles.primaryButton} href={createTelephoneHref(contact.phone)}>
+                <a className={buttonClassName({ className: actionMotion })} href={createTelephoneHref(contact.phone)}>
                   전화 문의
                 </a>
-                <Link className={styles.secondaryButton} href="/support/contact?kind=general">
+                <Link className={buttonClassName({ variant: "secondary", className: actionMotion })} href="/support/contact?kind=general">
                   온라인 문의
                 </Link>
               </div>
@@ -100,14 +104,14 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
                 <strong>후원 안내</strong>
                 <span>후원에 관한 안내를 살펴봅니다</span>
               </div>
-              <Arrow />
+              <HomeLinkIcon />
             </Link>
             <Link href="/support/volunteer">
               <div>
                 <strong>자원봉사</strong>
                 <span>참여 전 확인할 내용을 알아봅니다</span>
               </div>
-              <Arrow />
+              <HomeLinkIcon />
             </Link>
           </nav>
         </div>
@@ -144,7 +148,7 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
                         <span className={styles.meta}>{program.category}</span>
                         <h3>{program.title}</h3>
                         <p>{program.summary}</p>
-                        <span className={styles.rowAction}>내용 보기 <Arrow /></span>
+                        <span className={styles.rowAction}>내용 보기 <HomeLinkIcon /></span>
                       </div>
                     </Link>
                   </li>
@@ -174,7 +178,7 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
                         <time dateTime={post.publishedAt}>{formatPublicDate(post.publishedAt)}</time>
                       </div>
                       <h3>{post.title}</h3>
-                      <span className={styles.recordArrow}><Arrow /></span>
+                      <span className={styles.recordArrow}><HomeLinkIcon /></span>
                     </Link>
                   </li>
                 ))}
@@ -203,7 +207,7 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
                         <span>{document.periodLabel} · {document.fileType}</span>
                       </div>
                       <h3>{document.title}<span className="sr-only"> (새 창)</span></h3>
-                      <span className={styles.recordArrow}><Arrow /></span>
+                      <span className={styles.recordArrow}><HomeLinkIcon name="external-link" /></span>
                     </a>
                   </li>
                 ))}
@@ -221,11 +225,11 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
         <div className={styles.container}>
           <div className={styles.contactInformation}>
             <a className={styles.phone} href={createTelephoneHref(contact.phone)}>
-              {contact.phone}<Arrow />
+              {contact.phone}<HomeLinkIcon name="phone" size={22} />
             </a>
             <address>{contact.address}</address>
             <div className={styles.actions}>
-              <Link href="/support/contact" className={styles.secondaryButton}>온라인 문의 <Arrow /></Link>
+              <Link href="/support/contact" className={buttonClassName({ variant: "secondary", className: actionMotion })}>온라인 문의 <HomeLinkIcon /></Link>
               <MoreLink href="/about/directions">찾아오시는 길</MoreLink>
             </div>
             <p className={styles.note}>온라인 문의에 진단·의료·가족관계 등 민감한 개인정보를 입력하지 마세요.</p>

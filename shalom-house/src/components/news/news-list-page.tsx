@@ -3,6 +3,7 @@ import Link from "next/link";
 import Image from "next/image";
 
 import { SectionPageHeader } from "@/components/layout/section-page-header";
+import { Button, buttonClassName } from "@/components/ui/button";
 import { LineIcon } from "@/components/ui/line-icon";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getNewsRepository } from "@/features/news/news.repository";
@@ -139,14 +140,14 @@ export async function NewsListPage({ basePath, title, description, fixedCategory
               </Select>
             </div>
           ) : null}
-          <button
+          <Button
             aria-label="소식 검색"
-            className="public-focus-ring inline-flex min-h-13 items-center justify-center gap-2 whitespace-nowrap bg-primary px-3 py-3 font-bold text-primary-foreground transition-colors duration-[var(--motion-duration-fast)] hover:bg-primary-hover focus-visible:outline-offset-4 sm:px-7"
+            className="min-h-13 whitespace-nowrap px-3 sm:px-7"
             type="submit"
           >
             <LineIcon name="search" size={19} />
             검색
-          </button>
+          </Button>
         </form>
 
         <section aria-labelledby="results-heading" className="mt-8 sm:mt-10">
@@ -300,9 +301,10 @@ export async function NewsListPage({ basePath, title, description, fixedCategory
               {currentPage > 1 ? (
                 <li>
                   <Link
-                    className="inline-flex min-h-11 items-center border border-border px-4 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    className={buttonClassName({ variant: "outline", className: "min-h-11 border-border px-4" })}
                     href={queryHref(basePath, currentPage - 1, q, fixedCategory ? undefined : category)}
                   >
+                    <LineIcon name="arrow-right" size={16} className="shrink-0 rotate-180" />
                     이전 페이지
                   </Link>
                 </li>
@@ -317,13 +319,13 @@ export async function NewsListPage({ basePath, title, description, fixedCategory
                     {item.page === currentPage ? (
                       <span
                         aria-current="page"
-                        className="inline-flex min-h-11 min-w-11 items-center justify-center border border-primary bg-primary px-3 font-bold text-primary-foreground"
+                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-control border border-primary bg-primary px-3 font-bold text-primary-foreground"
                       >
                         {item.page}
                       </span>
                     ) : (
                       <Link
-                        className="inline-flex min-h-11 min-w-11 items-center justify-center border border-border px-3 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                        className={buttonClassName({ variant: "outline", className: "min-h-11 min-w-11 border-border px-3" })}
                         href={queryHref(basePath, item.page, q, fixedCategory ? undefined : category)}
                         aria-label={`${item.page}페이지`}
                       >
@@ -336,10 +338,11 @@ export async function NewsListPage({ basePath, title, description, fixedCategory
               {currentPage < totalPages ? (
                 <li>
                   <Link
-                    className="inline-flex min-h-11 items-center border border-border px-4 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    className={buttonClassName({ variant: "outline", className: "min-h-11 border-border px-4" })}
                     href={queryHref(basePath, currentPage + 1, q, fixedCategory ? undefined : category)}
                   >
                     다음 페이지
+                    <LineIcon name="arrow-right" size={16} className="shrink-0" />
                   </Link>
                 </li>
               ) : null}

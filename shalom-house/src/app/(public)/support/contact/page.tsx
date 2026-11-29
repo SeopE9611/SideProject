@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LineIcon } from "@/components/ui/line-icon";
 
 import { PublicAdminEditLink } from "@/components/admin/public-admin-edit-link";
 import { SectionPageHeader } from "@/components/layout/section-page-header";
@@ -55,7 +56,7 @@ export default async function ContactPage({ searchParams }: { searchParams: Prom
           </dl>
           <div className="mt-2 flex flex-wrap gap-x-4">
             <Link className="institution-link" href="/about/directions">
-              찾아오시는 길 <span aria-hidden="true">→</span>
+              찾아오시는 길 <LineIcon name="arrow-right" size={16} className="shrink-0" />
             </Link>
             <a className="institution-link" href="#inquiry-form">
               온라인 문의 양식
@@ -64,7 +65,7 @@ export default async function ContactPage({ searchParams }: { searchParams: Prom
           {contact.showInstagram && contact.instagramUrl ? (
             <p className="mt-4 border-t border-border pt-4">
               <a className="institution-link" href={contact.instagramUrl} target="_blank" rel="noreferrer">
-                공식 인스타그램 <span className="text-xs">(새 창)</span>
+                <span>공식 인스타그램 <span className="text-xs">(새 창)</span></span> <LineIcon name="external-link" size={16} className="shrink-0" />
               </a>
             </p>
           ) : null}

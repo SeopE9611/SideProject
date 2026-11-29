@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { LineIcon } from "@/components/ui/line-icon";
+import { buttonClassName } from "@/components/ui/button";
 
 import { SectionPageHeader } from "@/components/layout/section-page-header";
 import { createPublicPageMetadata } from "@/features/seo/metadata";
@@ -56,7 +58,7 @@ export default async function VolunteerPage() {
             ))}
           </ol>
           <Link className="institution-link mt-5" href="/about/directions">
-            찾아오시는 길 <span aria-hidden="true">→</span>
+            찾아오시는 길 <LineIcon name="arrow-right" size={16} className="shrink-0" />
           </Link>
         </section>
         <aside
@@ -71,7 +73,7 @@ export default async function VolunteerPage() {
             희망 일정과 문의할 활동을 가능한 범위에서 남겨 주세요.
           </p>
           <Link
-            className="mt-5 inline-flex min-h-12 items-center justify-center rounded-control bg-primary px-5 py-3 font-semibold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus-ring"
+            className={buttonClassName({ className: "mt-5 px-5" })}
             href="/support/contact?kind=volunteer#inquiry-form"
           >
             자원봉사 문의 접수

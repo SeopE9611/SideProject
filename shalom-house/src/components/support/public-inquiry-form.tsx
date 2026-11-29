@@ -1,5 +1,6 @@
 "use client";
 import { useRef, useState, type FormEvent } from "react";
+import { Button } from "@/components/ui/button";
 import { LineIcon } from "@/components/ui/line-icon";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
@@ -311,18 +312,16 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
               개인정보 수집·이용 동의가 필요합니다.
             </p>
           ) : null}
-          <button
+          <Button
             type="submit"
             disabled={busy || !consent}
             aria-describedby={!consent ? "inquiry-submit-consent-help" : undefined}
-            className={`min-h-12 shrink-0 rounded-control border px-6 py-3 font-bold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus-ring ${
-              busy || consent
-                ? "border-transparent bg-primary text-primary-foreground enabled:hover:bg-primary-hover disabled:cursor-wait"
-                : "cursor-not-allowed border-border-strong bg-surface-subtle text-muted-foreground"
-            }`}
+            className={busy
+              ? "shrink-0 disabled:cursor-wait disabled:border-transparent disabled:bg-primary disabled:text-primary-foreground"
+              : "shrink-0"}
           >
             {busy ? "접수 중…" : "문의 접수"}
-          </button>
+          </Button>
         </div>
         <div aria-live="polite" aria-atomic="true">
           {result ? (

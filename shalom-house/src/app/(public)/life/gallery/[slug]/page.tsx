@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { LineIcon } from "@/components/ui/line-icon";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import Image from "next/image";
@@ -106,7 +107,7 @@ export default async function GalleryDetail({ params }: Props) {
         </figure>
         <div className="mt-7 flex flex-wrap justify-between gap-x-6 gap-y-2 border-t border-border pt-5">
           <Link className="institution-link" href="/life/gallery">
-            <span aria-hidden="true">←</span> 활동사진 목록으로
+            <LineIcon name="arrow-right" size={16} className="shrink-0 rotate-180" /> 활동사진 목록으로
           </Link>
           <a
             className="institution-link text-small"
@@ -114,7 +115,7 @@ export default async function GalleryDetail({ params }: Props) {
             target="_blank"
             rel="noreferrer"
           >
-            사진 원본 보기 <span className="text-xs">(새 창)</span>
+            <span>사진 원본 보기 <span className="text-xs">(새 창)</span></span> <LineIcon name="external-link" size={16} className="shrink-0" />
           </a>
         </div>
       </article>

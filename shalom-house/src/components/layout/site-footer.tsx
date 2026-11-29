@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 
+import { LineIcon } from "@/components/ui/line-icon";
 import { siteConfig } from "@/config/site";
 import { getCurrentAdmin } from "@/features/admin-auth/admin-auth.service";
 import { getPublicContactInformation } from "@/features/site-content/site-content.repository";
@@ -39,7 +40,8 @@ export async function SiteFooter() {
                   target="_blank"
                   rel="noreferrer"
                 >
-                  인스타그램 <span className="text-xs">(새 창)</span>
+                  <span>인스타그램 <span className="text-xs">(새 창)</span></span>
+                  <LineIcon name="external-link" size={16} className="shrink-0" />
                 </a>
               </li>
             ) : null}

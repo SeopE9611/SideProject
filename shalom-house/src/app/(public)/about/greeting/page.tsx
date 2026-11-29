@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LineIcon } from "@/components/ui/line-icon";
 import { SectionPageHeader } from "@/components/layout/section-page-header";
 import { PublicAdminEditLink } from "@/components/admin/public-admin-edit-link";
 import { getPublicGreeting } from "@/features/site-content/site-content.repository";
@@ -83,10 +84,10 @@ export default async function GreetingPage() {
             className={styles.navigation}
           >
             <Link className={styles.link} href="/about">
-              시설개요 <span aria-hidden="true">↗</span>
+              시설개요 <LineIcon name="arrow-right" size={16} className="shrink-0" />
             </Link>
             <Link className={styles.link} href="/about/directions">
-              찾아오시는 길 <span aria-hidden="true">↗</span>
+              찾아오시는 길 <LineIcon name="arrow-right" size={16} className="shrink-0" />
             </Link>
           </nav>
         </article>
