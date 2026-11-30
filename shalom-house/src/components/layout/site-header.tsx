@@ -14,12 +14,10 @@ export async function SiteHeader() {
         <Link aria-label={siteConfig.name + " 홈"} className={styles.logo} href="/">
           <Image src="/brand/logo-header.svg" width={1400} height={360} alt="" />
         </Link>
-        <div className={styles.actions}>
-          <SiteNavigation phone={contact.phone} />
-          <Link className={styles.contact} href="/support/contact">
-            문의·방문 <LineIcon name="arrow-right" size={16} className="shrink-0" />
-          </Link>
-        </div>
+        <SiteNavigation phone={contact.phone} />
+        <Link className={styles.contact} href="/support/contact">
+          문의·방문 <LineIcon name="arrow-right" size={16} className="shrink-0" />
+        </Link>
       </div>
     </header>
   );
