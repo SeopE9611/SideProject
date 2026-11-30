@@ -11,6 +11,7 @@ import { AdminFilterPanel } from "@/components/admin/admin-filter-panel";
 import { AdminStatusSummary } from "@/components/admin/admin-status-summary";
 import { AdminWorkflowPanel } from "@/components/admin/admin-workflow-panel";
 import { HomeJournal } from "@/components/home/home-journal";
+import { HeaderComparison } from "@/components/design-preview/header-comparison";
 import { HomeV2Preview } from "@/components/design-preview/home-v2-preview";
 import { ContentDetailHeader } from "@/components/layout/content-detail-header";
 import {
@@ -67,12 +68,17 @@ export default async function DesignPreview({
   searchParams,
 }: {
   params: Promise<{ screen?: string[] }>;
-  searchParams: Promise<{ status?: string; content?: string | string[]; photo?: string | string[]; data?: string | string[] }>;
+  searchParams: Promise<{ status?: string; content?: string | string[]; photo?: string | string[]; data?: string | string[]; current?: string | string[] }>;
 }) {
   // Separate presentation-only route. No auth service, repository, storage or mutation API is used.
   if (process.env.VERCEL_ENV !== "preview" && process.env.NODE_ENV !== "development") notFound();
   const screen = (await params).screen ?? [];
   const query = await searchParams;
+  if (screen[0] === "header") {
+    const variant = screen[1];
+    if (screen.length !== 2 || (variant !== "b" && variant !== "c")) notFound();
+    return <HeaderComparison key={variant} variant={variant} requestedPath={typeof query.current === "string" ? query.current : ""} />;
+  }
   if (screen[0] === "home-v2") {
     return <HomeV2Preview screen={screen.slice(1)} photo={query.photo !== "none"} empty={query.data === "empty"} realistic={query.content === "realistic"} />;
   }
