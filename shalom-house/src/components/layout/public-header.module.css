@@ -77,7 +77,7 @@
 .chevron {
   transform: rotate(90deg);
 }
-.menuRow button[aria-expanded="true"] .chevron {
+.mobileGroups .menuRow button[aria-expanded="true"] .chevron {
   transform: rotate(-90deg);
 }
 .desktopPanel,
@@ -253,7 +253,7 @@
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .chevron {
+  .mobileGroups .chevron {
     transition: transform var(--motion-duration-fast) var(--ease-standard);
   }
 }
