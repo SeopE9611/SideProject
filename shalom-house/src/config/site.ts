@@ -119,6 +119,14 @@ export const siteConfig = {
       href: "/support/donation",
     },
     {
+      label: "자원봉사",
+      href: "/support/volunteer",
+    },
+    {
+      label: "온라인 문의",
+      href: "/support/contact#inquiry-form",
+    },
+    {
       label: "찾아오시는 길",
       href: "/about/directions",
     },
