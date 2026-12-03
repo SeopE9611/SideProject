@@ -6,7 +6,7 @@ type SectionPageHeaderProps = {
   sectionHref: SectionHref;
   eyebrow: string;
   title: string;
-  description: string;
+  description?: string;
   breadcrumbs: readonly { label: string; href?: string }[];
   notice?: string;
   compact?: boolean;
@@ -26,7 +26,7 @@ export function SectionPageHeader({ sectionHref, title, description, breadcrumbs
         </ol>
       </nav>
       <h1 className="text-safe-wrap">{title}</h1>
-      <p className="rail-description text-safe-wrap">{description}</p>
+      {description ? <p className="rail-description text-safe-wrap">{description}</p> : null}
       <SectionLocalNavigation sectionHref={sectionHref} />
       {notice ? <p className="rail-notice text-safe-wrap">{notice}</p> : null}
       {adminAction ? <div className="rail-admin-action">{adminAction}</div> : null}
