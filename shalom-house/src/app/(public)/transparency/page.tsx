@@ -159,57 +159,60 @@ export default async function TransparencyPage({ searchParams }: { searchParams:
               variant="list"
             />
           ) : (
-            <ul className="border-b border-border">
+            <ul className="@container border-b border-border">
               {filtered.map((document) => (
-                <li
-                  key={document.slug}
-                  className="news-row grid min-w-0 gap-4 border-b border-border py-6 last:border-b-0 lg:grid-cols-[7rem_minmax(0,1fr)_13rem] lg:gap-7"
-                >
-                  <p className="text-small font-bold text-accent">{transparencyCategoryLabels[document.category]}</p>
-                  <article className="min-w-0">
-                    <h3 className="text-safe-wrap text-[1.2rem] font-bold leading-7">{document.title}</h3>
-                    {document.summary.trim() && document.summary.trim() !== document.title.trim() ? (
-                      <p className="text-safe-wrap mt-2 text-small leading-7 text-muted-foreground">
-                        {document.summary}
+                <li key={document.slug} className="news-row border-b border-border py-6 last:border-b-0">
+                  <article className="grid min-w-0 gap-3 @2xl:grid-cols-[minmax(0,1fr)_13rem] @2xl:gap-x-7">
+                    <div className="min-w-0">
+                      <p className="text-safe-wrap text-small font-bold text-accent">
+                        {transparencyCategoryLabels[document.category]}
                       </p>
-                    ) : null}
-                    <dl className="mt-4 grid gap-x-6 gap-y-3 text-small sm:grid-cols-3">
-                      <div className="min-w-0 border-l border-border pl-3">
+                      <h3 className="text-safe-wrap mt-1 text-[1.2rem] font-bold leading-7">{document.title}</h3>
+                      <dl className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-small">
                         <dt className="text-muted-foreground">기준 기간</dt>
-                        <dd className="text-safe-wrap mt-1 font-medium">{document.periodLabel}</dd>
-                      </div>
-                      <div className="border-l border-border pl-3">
-                        <dt className="text-muted-foreground">문서일</dt>
-                        <dd className="mt-1 font-medium">
-                          <time dateTime={document.documentDate}>{formatPublicDate(document.documentDate)}</time>
-                        </dd>
-                      </div>
-                      <div className="border-l border-border pl-3">
-                        <dt className="text-muted-foreground">게시일</dt>
-                        <dd className="mt-1 font-medium">
-                          <time dateTime={document.publishedAt}>{formatPublicDate(document.publishedAt)}</time>
-                        </dd>
-                      </div>
-                    </dl>
+                        <dd className="text-safe-wrap min-w-0 font-medium">{document.periodLabel}</dd>
+                      </dl>
+                    </div>
+                    <div className="min-w-0 @2xl:border-l @2xl:border-border @2xl:pl-6">
+                      <a
+                        className={buttonClassName({ variant: "outline", className: "min-h-11 max-w-full px-4" })}
+                        href={"/api/transparency/" + document.slug + "/document"}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={document.title + " PDF 열기 (새 창)"}
+                      >
+                        <span className="text-safe-wrap min-w-0">PDF 열기 <span className="text-xs">(새 창)</span></span>
+                        <LineIcon name="external-link" size={16} className="shrink-0" />
+                      </a>
+                      <p className="text-safe-wrap mt-1.5 text-small font-medium text-muted-foreground">
+                        {document.fileType} ·{" "}
+                        {document.byteSize >= 1024 * 1024
+                          ? (document.byteSize / 1024 / 1024).toFixed(1) + " MB"
+                          : Math.ceil(document.byteSize / 1024) + " KB"}
+                      </p>
+                    </div>
+                    <div className="grid min-w-0 gap-2 @2xl:col-span-full">
+                      {document.summary.trim() && document.summary.trim() !== document.title.trim() ? (
+                        <p className="text-safe-wrap max-w-prose text-small leading-7 text-muted-foreground">
+                          {document.summary}
+                        </p>
+                      ) : null}
+                      <dl className="flex flex-wrap gap-x-5 gap-y-1 text-small text-muted-foreground">
+                        <div className="flex flex-wrap items-baseline gap-x-2">
+                          <dt>문서일</dt>
+                          <dd className="text-safe-wrap min-w-0 font-medium">
+                            <time dateTime={document.documentDate}>{formatPublicDate(document.documentDate)}</time>
+                          </dd>
+                        </div>
+                        <div className="flex flex-wrap items-baseline gap-x-2">
+                          <dt>게시일</dt>
+                          <dd className="text-safe-wrap min-w-0 font-medium">
+                            <time dateTime={document.publishedAt}>{formatPublicDate(document.publishedAt)}</time>
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
                   </article>
-                  <div className="border-t border-border pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
-                    <p className="text-small font-medium text-muted-foreground">
-                      {document.fileType} ·{" "}
-                      {document.byteSize >= 1024 * 1024
-                        ? (document.byteSize / 1024 / 1024).toFixed(1) + " MB"
-                        : Math.ceil(document.byteSize / 1024) + " KB"}
-                    </p>
-                    <a
-                      className={buttonClassName({ variant: "outline", className: "mt-3 min-h-11 px-4" })}
-                      href={"/api/transparency/" + document.slug + "/document"}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label={document.title + " PDF 열기 (새 창)"}
-                    >
-                      <span>PDF 열기 <span className="text-xs">(새 창)</span></span>
-                      <LineIcon name="external-link" size={16} className="shrink-0" />
-                    </a>
-                  </div>
                 </li>
               ))}
             </ul>
