@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 export type GalleryCollectionItem = {
   slug: string;
@@ -41,10 +41,11 @@ function ListIcon() {
 }
 
 export function GalleryCollection({ items }: { items: readonly GalleryCollectionItem[] }) {
+  const collectionId = useId();
   const [view, setView] = useState<"grid" | "list">("grid");
 
   return (
-    <>
+    <div className="@container/activity-gallery">
       <div className="gallery-list-toolbar border-b border-border pb-3">
         <h2 id="gallery-list-heading" className="text-heading font-bold">
           활동 기록 <span className="text-base font-medium text-muted-foreground">{items.length}건</span>
@@ -53,50 +54,50 @@ export function GalleryCollection({ items }: { items: readonly GalleryCollection
           <Link className="institution-link text-small" href="/news/activities">
             활동소식 보기
           </Link>
-          <div className="gallery-view-control" aria-label="활동사진 표시 방식">
-            <button type="button" aria-label="그리드 보기" aria-pressed={view === "grid"} onClick={() => setView("grid")}>
+          <div className="gallery-view-control" role="group" aria-label="활동사진 표시 방식">
+            <button type="button" aria-pressed={view === "grid"} onClick={() => setView("grid")}>
               <GridIcon />
+              <span className="text-safe-wrap min-w-0">격자형</span>
             </button>
-            <button type="button" aria-label="리스트 보기" aria-pressed={view === "list"} onClick={() => setView("list")}>
+            <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}>
               <ListIcon />
+              <span className="text-safe-wrap min-w-0">목록형</span>
             </button>
           </div>
         </div>
       </div>
       <ul className="gallery-collection" data-view={view}>
         {items.map((item, index) => {
-          const href = `/life/gallery/${item.slug}`;
+          const titleId = `${collectionId}-${index}`;
           return (
             <li key={item.slug} className="gallery-item min-w-0">
-              <Link className="photo-link gallery-media-link block" href={href} aria-label={item.title + " 사진 보기"}>
-                <Image
-                  src={`/api/gallery/${item.slug}/media`}
-                  alt={item.altText}
-                  width={item.width}
-                  height={item.height}
-                  loading={index < 3 ? "eager" : "lazy"}
-                  fetchPriority={index === 0 ? "high" : "auto"}
-                  className="aspect-[4/3] w-full bg-surface-subtle object-cover"
-                  unoptimized
-                />
+              <Link className="gallery-record-link" href={`/life/gallery/${item.slug}`} aria-labelledby={titleId}>
+                <div className="photo-link">
+                  <Image
+                    src={`/api/gallery/${item.slug}/media`}
+                    alt={item.altText}
+                    width={item.width}
+                    height={item.height}
+                    loading={index < 3 ? "eager" : "lazy"}
+                    fetchPriority={index === 0 ? "high" : "auto"}
+                    className="aspect-[4/3] w-full bg-surface-subtle object-cover"
+                    unoptimized
+                  />
+                </div>
+                <div className="gallery-item-content min-w-0">
+                  <h3 id={titleId} className="text-safe-wrap">{item.title}</h3>
+                  <p className="text-safe-wrap text-small text-muted-foreground">
+                    {item.category} · <time dateTime={item.activityDate}>{item.dateLabel}</time>
+                  </p>
+                  {view === "list" ? (
+                    <p className="text-safe-wrap text-small leading-7 text-muted-foreground">{item.description}</p>
+                  ) : null}
+                </div>
               </Link>
-              <div className="gallery-item-content">
-                <p className="text-safe-wrap text-small text-muted-foreground">
-                  {item.category} · <time dateTime={item.activityDate}>{item.dateLabel}</time>
-                </p>
-                <h3>
-                  <Link className="gallery-title-link text-safe-wrap" href={href}>
-                    {item.title}
-                  </Link>
-                </h3>
-                <p className="text-safe-wrap gallery-description text-small leading-7 text-muted-foreground">
-                  {item.description}
-                </p>
-              </div>
             </li>
           );
         })}
       </ul>
-    </>
+    </div>
   );
 }

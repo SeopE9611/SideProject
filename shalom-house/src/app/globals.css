@@ -604,24 +604,36 @@
   }
   .gallery-view-control {
     display: inline-flex;
+    flex-wrap: wrap;
+    gap: 1px;
+    max-width: 100%;
     overflow: hidden;
     border: 1px solid var(--color-border-strong);
     border-radius: var(--radius-control);
-    background: var(--color-surface);
+    background: var(--color-border-strong);
   }
   .gallery-view-control button {
     display: inline-flex;
-    width: 44px;
-    height: 44px;
+    flex: 1 1 auto;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
     align-items: center;
     justify-content: center;
+    gap: 0.375rem;
+    padding: 0.375rem 0.625rem;
+    background: var(--color-surface);
     color: var(--color-muted-foreground);
+    font-size: 0.875rem;
+    font-weight: 650;
+    line-height: 1.3;
+    cursor: pointer;
     transition:
       color var(--motion-duration-fast) var(--ease-standard),
       background-color var(--motion-duration-fast) var(--ease-standard);
   }
-  .gallery-view-control button + button {
-    border-left: 1px solid var(--color-border-strong);
+  .gallery-view-control svg {
+    flex-shrink: 0;
   }
   .gallery-view-control button[aria-pressed="true"] {
     background: var(--color-primary);
@@ -638,38 +650,37 @@
     outline-color: var(--color-primary-foreground);
   }
   .gallery-item-content {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
     padding-top: 0.75rem;
   }
-  .gallery-collection h3 {
-    font-size: 1.25rem;
+  .gallery-record-link {
+    display: block;
+    border-radius: var(--radius-control);
+  }
+  .gallery-record-link h3 {
+    font-size: 1.125rem;
     font-weight: 600;
-    margin-top: 0.5rem;
-  }
-  .gallery-description {
-    margin-top: 0.5rem;
-  }
-  .gallery-title-link {
+    line-height: 1.35;
     text-underline-offset: 0.25rem;
     transition: color var(--motion-duration-fast) var(--ease-standard);
   }
-  .gallery-title-link:focus-visible {
+  .gallery-record-link:focus-visible {
     outline: 2px solid var(--color-focus-ring);
     outline-offset: 3px;
+  }
+  .gallery-record-link:focus-visible h3 {
+    text-decoration: underline;
   }
   .gallery-collection[data-view="list"] {
     display: block;
   }
   .gallery-collection[data-view="list"] .gallery-item {
-    display: grid;
-    grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
-    gap: 1.5rem;
     padding-block: 1.5rem;
     border-bottom: 1px solid var(--color-border);
   }
   .gallery-collection[data-view="list"] .gallery-item:first-child {
-    padding-top: 0;
-  }
-  .gallery-collection[data-view="list"] .gallery-item-content {
     padding-top: 0;
   }
   .program-index-row article > div {
@@ -752,8 +763,37 @@
   }
 }
 @media (min-width: 640px) {
-  .gallery-collection:not([data-view="list"]) {
+  .gallery-collection:not([data-view]) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container activity-gallery (min-width: 17rem) {
+  .gallery-collection[data-view="list"] .gallery-record-link {
+    display: grid;
+    grid-template-columns: 6rem minmax(0, 1fr);
+    align-items: start;
+    gap: 0.875rem;
+  }
+  .gallery-collection[data-view="list"] .gallery-item-content {
+    padding-top: 0;
+  }
+}
+@container activity-gallery (min-width: 19rem) {
+  .gallery-collection[data-view="grid"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem 1rem;
+  }
+}
+@container activity-gallery (min-width: 38rem) {
+  .gallery-collection[data-view="grid"] {
+    gap: 2.5rem 1.5rem;
+  }
+  .gallery-collection[data-view="list"] .gallery-record-link {
+    grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+    gap: 1.5rem;
+  }
+  .gallery-record-link h3 {
+    font-size: 1.25rem;
   }
 }
 @media (max-width: 639px) {
@@ -771,12 +811,6 @@
   .gallery-list-actions {
     width: 100%;
   }
-  .gallery-collection[data-view="list"] .gallery-item {
-    display: block;
-  }
-  .gallery-collection[data-view="list"] .gallery-item-content {
-    padding-top: 0.75rem;
-  }
   .home-photo-frame {
     border-radius: 4rem 1rem 1rem 1rem;
     aspect-ratio: 1.25;
@@ -792,8 +826,7 @@
     background: var(--color-primary-soft);
     color: var(--color-primary);
   }
-  .gallery-title-link:hover,
-  .gallery-item:has(.gallery-media-link:hover) .gallery-title-link {
+  .gallery-record-link:hover h3 {
     color: var(--color-primary-hover);
     text-decoration: underline;
   }
