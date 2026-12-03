@@ -64,6 +64,7 @@ function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigati
   const desktopMenuId = `${id}-desktop`;
   const mobileButtonRef = useRef<HTMLButtonElement>(null);
   const navigationRef = useRef<HTMLDivElement>(null);
+  const desktopPanelRef = useRef<HTMLDivElement>(null);
   const desktopButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const keyboardGroup = useRef<number | null>(null);
   const activeExpandableItem = siteConfig.mainNavigation.find(
@@ -173,7 +174,7 @@ function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigati
         aria-label="주요 메뉴"
         className={styles.desktopNav}
         onPointerLeave={(event) => {
-          if (event.pointerType === "mouse" && !event.currentTarget.contains(document.activeElement)) {
+          if (event.pointerType === "mouse" && !desktopPanelRef.current?.contains(document.activeElement)) {
             setDesktopPanel((panel) => panel?.source === "hover" ? null : panel);
           }
         }}
@@ -218,6 +219,7 @@ function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigati
         </ul>
         <div
           id={desktopMenuId}
+          ref={desktopPanelRef}
           className={styles.desktopPanel}
           hidden={desktopPanel === null}
           role="group"
