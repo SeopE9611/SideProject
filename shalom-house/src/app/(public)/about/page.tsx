@@ -24,18 +24,13 @@ export default async function AboutPage() {
         sectionHref="/about"
         eyebrow="시설소개"
         title="시설개요"
-        description={content.pageDescription}
         breadcrumbs={[{ label: "홈", href: "/" }, { label: "기관소개" }]}
         adminAction={<PublicAdminEditLink href="/admin/site-content/facility-overview" label="시설개요 수정" />}
       />
       <div className={styles.page}>
         <section className={styles.facts} aria-labelledby="about-summary-heading">
-          <div className={styles.sectionLead}>
-            <div>
-              <p className={styles.kicker}>샬롬의집 안내</p>
-              <h2 id="about-summary-heading">시설 기본정보</h2>
-            </div>
-          </div>
+          <h2 id="about-summary-heading">시설 기본정보</h2>
+          <p className={styles.summaryDescription}>{content.pageDescription}</p>
           <dl className={styles.factGrid}>
             {content.facts.map((item, index) => (
               <div key={index} className={styles.fact}>

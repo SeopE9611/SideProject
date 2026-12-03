@@ -13,10 +13,30 @@
 .kicker { font-size: .875rem; font-weight: 700; color: var(--color-accent); margin-bottom: .625rem; }
 .sectionLead { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 1rem 2rem; }
 .sectionHint { max-width: 29rem; font-size: .9375rem; color: var(--color-muted-foreground); line-height: 1.7; }
-.factGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin-top: 1.75rem; }
-.fact { min-width: 0; border: 1px solid var(--color-border); background: var(--color-paper); border-radius: 1rem; padding: clamp(1.25rem, 2.5vw, 2rem); }
+.facts {
+  border: 1px solid var(--color-border);
+  background: var(--color-paper);
+  border-radius: 1rem;
+  padding: clamp(1.125rem, 3vw, 2.5rem);
+}
+.summaryDescription {
+  max-width: 64ch;
+  margin-top: .625rem;
+  color: var(--color-muted-foreground);
+  line-height: 1.75;
+  word-break: keep-all;
+}
+.factGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--color-border);
+  padding-top: 1rem;
+}
+.fact { min-width: 0; }
 .fact dt { color: var(--color-muted-foreground); font-size: .875rem; font-weight: 600; }
-.fact dd { color: var(--color-primary); font-size: clamp(1.125rem, 1.65vw, 1.375rem); font-weight: 750; line-height: 1.5; margin-top: .875rem; word-break: keep-all; }
+.fact dd { color: var(--color-primary); font-size: clamp(1.125rem, 1.65vw, 1.375rem); font-weight: 750; line-height: 1.5; margin-top: .375rem; word-break: keep-all; }
 .principles { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.4fr); gap: clamp(2rem, 5vw, 5rem); margin-top: clamp(3.5rem, 6vw, 6.5rem); padding-block: clamp(2.75rem, 5vw, 4.5rem); border-top: 1px solid var(--color-border); border-bottom: 1px solid var(--color-border); }
 .principleIntro { max-width: 30rem; }
 .introDescription { margin-top: 1.25rem; color: var(--color-muted-foreground); font-size: 1.0625rem; line-height: 1.85; word-break: keep-all; }
@@ -62,8 +82,7 @@
 }
 @media (max-width: 599px) {
   .factGrid, .sceneGrid { grid-template-columns: 1fr; gap: .75rem; }
-  .fact { padding: 1.125rem 1.25rem; }
-  .fact dd { margin-top: .5rem; }
+  .fact + .fact { border-top: 1px solid var(--color-border); padding-top: .75rem; }
   .principles { margin-top: 3rem; padding-block: 2.5rem; }
   .principleList li { grid-template-columns: 1fr; gap: .5rem; }
   .sceneGrid li { padding: 1.25rem; }
