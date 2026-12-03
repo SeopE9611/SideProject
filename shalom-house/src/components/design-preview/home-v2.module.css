@@ -740,15 +740,32 @@
 .carousel { position: relative; isolation: isolate;  background: var(--ink); color: white; }
 .heroImages { position: absolute; inset: 0; pointer-events: none; }
 .heroImage { position: absolute; inset: 0; opacity: 0; transition: opacity 550ms ease; }
-.slides { display: grid; position: relative; z-index: 2; }
+.heroStory {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  align-content: center;
+  gap: .75rem;
+  min-height: 25rem;
+  padding-block: clamp(3rem, 6vw, 5rem) 2rem;
+}
+.carousel .heroIdentity {
+  color: white;
+  font-size: clamp(1rem, 2vw, 1.375rem);
+  font-weight: 650;
+}
+.slides { display: grid; }
 .slide { grid-area: 1 / 1; min-width: 0; position: relative; opacity: 0; pointer-events: none; transition: opacity 550ms ease; }
 .slideActive { opacity: 1; pointer-events: auto; z-index: 1; }
 .slideImage { object-fit: cover; }
 .heroShade { position: absolute; inset: 0; background: linear-gradient(90deg, rgb(15 41 56 / 97%) 0%, rgb(15 41 56 / 94%) 36%, rgb(23 56 77 / 72%) 55%, rgb(23 56 77 / 12%) 80%, transparent); }
-.slideContent { position: relative; display: flex; flex-direction: column; justify-content: center; min-height: 25rem; padding-block: clamp(3rem, 6vw, 5rem) 2rem; }
 .carousel .heroCopy { max-width: 36rem; }
-.carousel :is(h1, h2) { color: white; font-size: clamp(2.5rem, 5vw, 4.5rem); line-height: 1.2; font-weight: 750; }
-.carousel .heroDescription { font-size: clamp(1.125rem, 1.7vw, 1.4rem); margin-block: 1.5rem 2rem; }
+.carousel h2 { color: white; font-size: clamp(2.5rem, 5vw, 4.5rem); line-height: 1.2; font-weight: 750; }
+.carousel .heroDescription { font-size: clamp(1.125rem, 1.7vw, 1.4rem); margin-block: .75rem 0; }
+.carousel .heroDescription:first-child {
+  font-size: clamp(1.125rem, 2.5vw, 1.75rem);
+  margin-block-start: 0;
+}
 .heroButton { display: inline-flex; align-items: center; gap: 2rem; min-height: 3rem; padding: .8rem 1.25rem; background: var(--paper); color: var(--ink); font-weight: 650; border-radius: var(--radius-button); }
 .heroButton:hover { background: white; }
 .heroFooter {
@@ -761,14 +778,19 @@
   padding-bottom: 1.5rem;
 }
 .heroPrimaryAction { min-width: 0; }
-.heroCaption {
+.heroCaptions {
   grid-column: 1 / -1;
-  width: fit-content;
+  display: grid;
+  place-items: start;
+}
+.heroCaption {
+  grid-area: 1 / 1;
   padding: .3rem .6rem;
   background: rgb(15 41 56 / 95%);
   border-radius: .375rem;
   font-size: .75rem;
 }
+.heroCaption[aria-hidden="true"] { visibility: hidden; }
 .heroControls {
   display: flex;
   align-items: center;
@@ -796,7 +818,7 @@
 .screenReaderOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .lifeSection { padding-block: clamp(2.5rem, 5vw, 4rem); }
 .lifeSection .sectionHeading { margin-bottom: 1rem; align-items: baseline; }
-.updates { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(2rem, 4vw, 3.5rem); padding-block: clamp(2.5rem, 5vw, 4rem); border-top: 1px solid var(--line); }
+.updates { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(2rem, 4vw, 3.5rem); padding-block: clamp(2.5rem, 5vw, 4rem); }
 .updates .sectionHeading { border-bottom: 2px solid var(--ink); margin-bottom: .5rem; padding-bottom: 1rem; }
 .contactBand { background: var(--ink); color: white; padding-block: clamp(3rem, 6vw, 5rem); }
 .preview .contactBand h2 { color: white; }
@@ -809,14 +831,29 @@
   .heroShade { background: linear-gradient(90deg, rgb(15 41 56 / 97%) 0%, rgb(15 41 56 / 94%) 48%, rgb(23 56 77 / 65%) 80%, rgb(23 56 77 / 20%)); }
 }
 @media (max-width: 599px) {
-  .slideContent { min-height: 24rem; padding-block: 5rem 1.5rem; }
-  .heroFooter { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
-  .heroControls { justify-self: end; }
-  .heroCaption { min-height: calc(3.6em + .6rem); }
+  .heroStory { min-height: 20rem; padding-block: clamp(3rem, 14vw, 4.25rem) 1.25rem; }
+  .carousel h2 { font-size: clamp(1.75rem, 6.5vw, 2.25rem); }
+  .carousel .heroDescription { font-size: 1.0625rem; line-height: 1.65; }
+  .heroFooter {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .625rem;
+    padding-bottom: 1rem;
+  }
+  .heroButton { gap: .375rem; padding-inline: .625rem; font-size: .875rem; }
+  .heroControls {
+    flex-wrap: wrap;
+    justify-content: center;
+    min-width: 0;
+    margin-inline-start: auto;
+    padding: .125rem;
+  }
+  .slideNumber { min-width: 2.5rem; }
+  .heroCaptions { flex-basis: 100%; min-width: 0; }
   .updates { grid-template-columns: 1fr; }
-  .heroShade { background: linear-gradient(0deg, rgb(15 41 56 / 98%) 0%, rgb(15 41 56 / 94%) 70%, rgb(23 56 77 / 45%) 90%, rgb(23 56 77 / 15%)); }
+  .heroShade { background: linear-gradient(180deg, rgb(23 56 77 / 15%) 0, rgb(23 56 77 / 72%) 3rem, rgb(15 41 56 / 94%) 7rem, rgb(15 41 56 / 98%) 100%); }
   .slideImage { object-position: 65% top !important; }
-  .carousel .heroDescription { font-size: 1.125rem; }
   .lifeSection .sectionHeading { margin-bottom: 1.5rem; }
 }
 /* Shared interaction language: cards lift, text links move only their arrow. */

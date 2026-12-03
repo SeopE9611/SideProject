@@ -118,50 +118,6 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
       </div>
 
       <div className={styles.container}>
-        <section className={`${styles.section} ${styles.lifeSection}`} aria-labelledby="home-v2-life-heading">
-          <div className={styles.sectionHeading}>
-            <h2 id="home-v2-life-heading">생활과 활동</h2>
-            <MoreLink href="/life">생활·활동 보기</MoreLink>
-          </div>
-          <div className={styles.programArea}>
-            {programs.length ? (
-              <ul className={styles.programList}>
-                {programs.map((program) => (
-                  <li key={program.slug}>
-                    <Link
-                      href={`/life/programs/${program.slug}`}
-                      className={program.coverImage ? styles.programWithImage : undefined}
-                    >
-                      {program.coverImage && (
-                        <figure className={styles.programImage}>
-                          <Image
-                            src={program.coverImage.src}
-                            alt={program.coverImage.altText}
-                            width={program.coverImage.width}
-                            height={program.coverImage.height}
-                            sizes="(min-width: 600px) 224px, 100vw"
-                            unoptimized
-                          />
-                        </figure>
-                      )}
-                      <div className={styles.programText}>
-                        <span className={styles.meta}>{program.category}</span>
-                        <h3>{program.title}</h3>
-                        <p>{program.summary}</p>
-                        <span className={styles.rowAction}>내용 보기 <HomeLinkIcon /></span>
-                      </div>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className={styles.empty}>
-                {errors.programs ? "프로그램을 불러오지 못했습니다." : "현재 공개된 프로그램이 없습니다."}
-              </p>
-            )}
-          </div>
-        </section>
-
         <section className={`${styles.section} ${styles.updates}`} aria-label="최근 소식과 운영 자료">
           <div>
             <div className={styles.sectionHeading}>
@@ -215,6 +171,50 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
             ) : (
               <p className={styles.empty}>
                 {errors.transparency ? "운영 자료를 불러오지 못했습니다." : "현재 공개된 운영 자료가 없습니다."}
+              </p>
+            )}
+          </div>
+        </section>
+
+        <section className={`${styles.section} ${styles.lifeSection}`} aria-labelledby="home-v2-life-heading">
+          <div className={styles.sectionHeading}>
+            <h2 id="home-v2-life-heading">생활과 활동</h2>
+            <MoreLink href="/life">생활·활동 보기</MoreLink>
+          </div>
+          <div className={styles.programArea}>
+            {programs.length ? (
+              <ul className={styles.programList}>
+                {programs.map((program) => (
+                  <li key={program.slug}>
+                    <Link
+                      href={`/life/programs/${program.slug}`}
+                      className={program.coverImage ? styles.programWithImage : undefined}
+                    >
+                      {program.coverImage && (
+                        <figure className={styles.programImage}>
+                          <Image
+                            src={program.coverImage.src}
+                            alt={program.coverImage.altText}
+                            width={program.coverImage.width}
+                            height={program.coverImage.height}
+                            sizes="(min-width: 600px) 224px, 100vw"
+                            unoptimized
+                          />
+                        </figure>
+                      )}
+                      <div className={styles.programText}>
+                        <span className={styles.meta}>{program.category}</span>
+                        <h3>{program.title}</h3>
+                        <p>{program.summary}</p>
+                        <span className={styles.rowAction}>내용 보기 <HomeLinkIcon /></span>
+                      </div>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className={styles.empty}>
+                {errors.programs ? "프로그램을 불러오지 못했습니다." : "현재 공개된 프로그램이 없습니다."}
               </p>
             )}
           </div>
