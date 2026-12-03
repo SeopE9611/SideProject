@@ -3,6 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { siteConfig } from "@/config/site";
 import stillLife from "@/content/fixtures/assets/home-still-life.png";
 import landscape from "@/content/fixtures/assets/landscape.webp";
 import square from "@/content/fixtures/assets/square.webp";
@@ -15,7 +16,7 @@ export function HomeV2Hero({ photo, introduction, principles, slidesOverride, ac
   photo: boolean; introduction: string; principles: readonly { title: string; description: string }[];
 }) {
   const slides = slidesOverride ?? [
-    { title: "샬롬의집", description: introduction, image: stillLife,
+    { title: siteConfig.name, description: introduction, image: stillLife,
       alt: "붓과 수채화 종이를 배치한 AI 생성 테스트 이미지. 실제 시설·활동사진이 아닙니다.", label: "AI 생성 테스트 이미지 · 실제 기관 사진 아님", position: "65% center" },
     { title: principles[0].title, description: principles[0].description, image: landscape,
       alt: "가로 비율과 크롭 확인용 도형 테스트 이미지. 실제 시설·활동사진이 아닙니다.", label: "가로형 도형 테스트 이미지 · 실제 기관 사진 아님", position: "center" },
@@ -72,7 +73,7 @@ export function HomeV2Hero({ photo, introduction, principles, slidesOverride, ac
   );
 
   return (
-    <section className={styles.carousel} aria-label="샬롬의집 주요 안내" aria-roledescription="캐러셀"
+    <section className={styles.carousel} aria-label="주요 안내" aria-roledescription="캐러셀"
       onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
       onFocusCapture={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setPaused(true);
@@ -80,7 +81,6 @@ export function HomeV2Hero({ photo, introduction, principles, slidesOverride, ac
       <span id="v2-rotation-status" className={styles.screenReaderOnly}>
         {!motionAllowed ? "모션 제한 · 자동 전환 안 함" : paused ? "자동 전환 정지" : hovered ? "마우스 머무는 동안 일시 정지" : !visible ? "페이지 비활성 동안 일시 정지" : "7.5초마다 자동 전환"}
       </span>
-      <h1 className={styles.screenReaderOnly}>샬롬의집</h1>
       <div className={styles.heroImages}>
         {slides.map((slide, index) => (
           <div key={slide.title} className={`${styles.heroImage} ${index === current ? styles.slideActive : ""}`}
@@ -91,19 +91,27 @@ export function HomeV2Hero({ photo, introduction, principles, slidesOverride, ac
           </div>
         ))}
       </div>
-      <div className={styles.slides} aria-live="off">
-        {slides.map((slide, index) => (
-          <div key={slide.title} className={`${styles.slide} ${index === current ? styles.slideActive : ""}`}
-            role="group" aria-roledescription="슬라이드" aria-label={`${index + 1} / 3, ${slide.title}`}
-            aria-hidden={index !== current} inert={index !== current}>
-            <div className={`${styles.container} ${styles.slideContent}`}>
-              <div className={styles.heroCopy}>
-                <h2>{slide.title}</h2>
-                <p className={styles.heroDescription}>{slide.description}</p>
+      <div className={styles.heroStory}>
+        <h1 className={`${styles.container} ${styles.heroIdentity}`}>
+          {siteConfig.name} <span aria-hidden="true">·</span> 장애인거주시설
+        </h1>
+        <div className={styles.slides} aria-live="off">
+          {slides.map((slide, index) => {
+            const isIntroduction = index === 0 && slide.title === siteConfig.name;
+            return (
+              <div key={slide.title} className={`${styles.slide} ${index === current ? styles.slideActive : ""}`}
+                role="group" aria-roledescription="슬라이드" aria-label={`${index + 1} / 3, ${isIntroduction ? "시설 소개" : slide.title}`}
+                aria-hidden={index !== current} inert={index !== current}>
+                <div className={styles.container}>
+                  <div className={styles.heroCopy}>
+                    {isIntroduction ? null : <h2>{slide.title}</h2>}
+                    <p className={styles.heroDescription}>{slide.description}</p>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-        ))}
+            );
+          })}
+        </div>
       </div>
       <div className={`${styles.container} ${styles.heroFooter}`}>
         <div className={styles.heroPrimaryAction}>
@@ -127,7 +135,11 @@ export function HomeV2Hero({ photo, introduction, principles, slidesOverride, ac
               {playing ? <path d="M5 4h3v12H5zm7 0h3v12h-3z" /> : <path d="M6 3l11 7-11 7z" />}
             </svg></button>
         </div>
-        <p className={styles.heroCaption}>{slides[current].label}</p>
+        <div className={styles.heroCaptions}>
+          {slides.map((slide, index) => (
+            <p key={slide.title} className={styles.heroCaption} aria-hidden={index !== current}>{slide.label}</p>
+          ))}
+        </div>
       </div>
       <p className={styles.screenReaderOnly} role="status" aria-live="polite" aria-atomic="true">{announcement}</p>
     </section>

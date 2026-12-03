@@ -133,47 +133,6 @@ function Home({ photo, empty, realistic, query }: { photo: boolean; empty: boole
         </div>
       </div>
       <div className={styles.container}>
-        <section className={`${styles.section} ${styles.lifeSection}`} aria-labelledby="v2-life-heading">
-          <div className={styles.sectionHeading}>
-            <h2 id="v2-life-heading">생활과 활동</h2>
-            <MoreLink href="/life">생활·활동 보기</MoreLink>
-          </div>
-          <p className={styles.programNote}>{realistic ? "프로그램 · 가상 시안 · 실제 운영 프로그램 아님" : "프로그램 · 고정 테스트 데이터 · 실제 운영 기록 아님"}</p>
-          <div className={styles.programArea}>
-            {programs.length > 0 ? (
-              <ul className={styles.programList}>
-                {programs.map((program) => {
-                  // The fixture API is development-only; reuse its exact static asset in this isolated Preview.
-                  const cover = program.coverImage;
-                  const previewImage = realistic ? cover?.src ?? null : cover?.src === "/api/gallery/fixture-landscape/media" ? programSample : null;
-                  return (
-                    <li key={program.slug}>
-                      <Link href={`${base}/programs/${program.slug}${query}`}
-                        className={previewImage ? styles.programWithImage : undefined}>
-                        {previewImage && cover && (
-                          <figure className={styles.programImage}>
-                            <Image src={previewImage} alt={cover.altText} width={cover.width} height={cover.height}
-                              sizes="(min-width: 600px) 224px, 100vw" unoptimized />
-                            <figcaption>{realistic ? "AI 생성 이미지 · 실제 샬롬의집 사진 아님" : "도형 테스트 이미지 · 실제 기관 사진 아님"}</figcaption>
-                          </figure>
-                        )}
-                        <div className={styles.programText}>
-                          <span className={styles.meta}>{program.category}</span>
-                          <h3>{program.title}</h3>
-                          <p>{program.summary}</p>
-                          {realistic && <span className={styles.meta}>가상 시안 · 실제 운영 프로그램 아님</span>}
-                          <span className={styles.rowAction}>내용 보기 <Arrow /></span>
-                        </div>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className={styles.empty}>현재 표시할 프로그램이 없습니다.</p>
-            )}
-          </div>
-        </section>
         <section className={`${styles.section} ${styles.updates}`} aria-label="최근 소식과 운영 자료">
           <div>
             <div className={styles.sectionHeading}>
@@ -225,6 +184,47 @@ function Home({ photo, empty, realistic, query }: { photo: boolean; empty: boole
               </ul>
             ) : (
               <p className={styles.empty}>현재 표시할 운영 자료가 없습니다.</p>
+            )}
+          </div>
+        </section>
+        <section className={`${styles.section} ${styles.lifeSection}`} aria-labelledby="v2-life-heading">
+          <div className={styles.sectionHeading}>
+            <h2 id="v2-life-heading">생활과 활동</h2>
+            <MoreLink href="/life">생활·활동 보기</MoreLink>
+          </div>
+          <p className={styles.programNote}>{realistic ? "프로그램 · 가상 시안 · 실제 운영 프로그램 아님" : "프로그램 · 고정 테스트 데이터 · 실제 운영 기록 아님"}</p>
+          <div className={styles.programArea}>
+            {programs.length > 0 ? (
+              <ul className={styles.programList}>
+                {programs.map((program) => {
+                  // The fixture API is development-only; reuse its exact static asset in this isolated Preview.
+                  const cover = program.coverImage;
+                  const previewImage = realistic ? cover?.src ?? null : cover?.src === "/api/gallery/fixture-landscape/media" ? programSample : null;
+                  return (
+                    <li key={program.slug}>
+                      <Link href={`${base}/programs/${program.slug}${query}`}
+                        className={previewImage ? styles.programWithImage : undefined}>
+                        {previewImage && cover && (
+                          <figure className={styles.programImage}>
+                            <Image src={previewImage} alt={cover.altText} width={cover.width} height={cover.height}
+                              sizes="(min-width: 600px) 224px, 100vw" unoptimized />
+                            <figcaption>{realistic ? "AI 생성 이미지 · 실제 샬롬의집 사진 아님" : "도형 테스트 이미지 · 실제 기관 사진 아님"}</figcaption>
+                          </figure>
+                        )}
+                        <div className={styles.programText}>
+                          <span className={styles.meta}>{program.category}</span>
+                          <h3>{program.title}</h3>
+                          <p>{program.summary}</p>
+                          {realistic && <span className={styles.meta}>가상 시안 · 실제 운영 프로그램 아님</span>}
+                          <span className={styles.rowAction}>내용 보기 <Arrow /></span>
+                        </div>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className={styles.empty}>현재 표시할 프로그램이 없습니다.</p>
             )}
           </div>
         </section>
