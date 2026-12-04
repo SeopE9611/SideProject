@@ -62,10 +62,17 @@ export function HomeV2Hero({ photo, introduction, principles, slidesOverride, ac
     setAnnouncement(`${index + 1} / 3, ${slides[index].title}`);
   }
 
+  const identity = (
+    <div className={styles.heroIdentity}>
+      <p className={styles.heroFacilityType}>장애인거주시설</p>
+      <h1 id="v2-home-heading">{siteConfig.name}</h1>
+    </div>
+  );
+
   if (!photo) return (
     <section className={`${styles.container} ${styles.hero} ${styles.textHero}`} aria-labelledby="v2-home-heading">
       <div className={styles.heroCopy}>
-        <h1 id="v2-home-heading">샬롬의집</h1>
+        {identity}
         <p className={styles.heroDescription}>{introduction}</p>
         <Link className={styles.primaryButton} href="/about">샬롬의집 알아보기 {actionIcon}</Link>
       </div>
@@ -91,10 +98,8 @@ export function HomeV2Hero({ photo, introduction, principles, slidesOverride, ac
           </div>
         ))}
       </div>
-      <div className={styles.heroStory}>
-        <h1 className={`${styles.container} ${styles.heroIdentity}`}>
-          {siteConfig.name} <span aria-hidden="true">·</span> 장애인거주시설
-        </h1>
+      <div className={`${styles.container} ${styles.heroStory}`}>
+        {identity}
         <div className={styles.slides} aria-live="off">
           {slides.map((slide, index) => {
             const isIntroduction = index === 0 && slide.title === siteConfig.name;
@@ -102,11 +107,9 @@ export function HomeV2Hero({ photo, introduction, principles, slidesOverride, ac
               <div key={slide.title} className={`${styles.slide} ${index === current ? styles.slideActive : ""}`}
                 role="group" aria-roledescription="슬라이드" aria-label={`${index + 1} / 3, ${isIntroduction ? "시설 소개" : slide.title}`}
                 aria-hidden={index !== current} inert={index !== current}>
-                <div className={styles.container}>
-                  <div className={styles.heroCopy}>
-                    {isIntroduction ? null : <h2>{slide.title}</h2>}
-                    <p className={styles.heroDescription}>{slide.description}</p>
-                  </div>
+                <div className={styles.heroCopy}>
+                  {isIntroduction ? null : <h2>{slide.title}</h2>}
+                  <p className={styles.heroDescription}>{slide.description}</p>
                 </div>
               </div>
             );
