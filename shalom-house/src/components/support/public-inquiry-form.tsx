@@ -105,7 +105,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
     ) : null;
   const described = (key: string) => (errors[key] ? `${key}-error` : undefined);
   return (
-    <form onSubmit={submit} aria-busy={busy} className="@container mt-6 space-y-6 border-t border-border pt-6">
+    <form onSubmit={submit} aria-busy={busy} className="@container mt-3 space-y-6">
       <p className="text-safe-wrap text-small text-muted-foreground">
         필수 항목을 입력해 주세요. <span className="font-bold text-foreground">(필수)</span>로 표시된 항목은 반드시
         입력해야 합니다.
@@ -235,7 +235,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
         </div>
         {error("contact", "inquiry-contact-error")}
       </fieldset>
-      <div>
+      <div className="border-t border-border pt-5">
         <label className="font-bold" htmlFor="inquiry-message">
           문의 내용 (필수)
         </label>
@@ -261,6 +261,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
         <input id="inquiry-website" name="website" tabIndex={-1} autoComplete="off" />
       </div>
       <div className="rounded-control bg-surface-subtle p-5 text-small">
+        <h3 className="mb-3 text-base font-bold">개인정보 수집·이용 안내</h3>
         <dl className="text-safe-wrap space-y-2">
           <div>
             <dt className="font-bold">수집 목적</dt>

@@ -4,6 +4,7 @@ import { LineIcon } from "@/components/ui/line-icon";
 import { PublicAdminEditLink } from "@/components/admin/public-admin-edit-link";
 import { SectionPageHeader } from "@/components/layout/section-page-header";
 import { PublicInquiryForm } from "@/components/support/public-inquiry-form";
+import { buttonClassName } from "@/components/ui/button";
 import { inquiryKinds, type InquiryKind } from "@/features/inquiries/inquiry.types";
 import { createPublicPageMetadata } from "@/features/seo/metadata";
 import { getPublicContactInformation } from "@/features/site-content/site-content.repository";
@@ -29,50 +30,49 @@ export default async function ContactPage({ searchParams }: { searchParams: Prom
         breadcrumbs={[{ label: "홈", href: "/" }, { label: "후원·봉사", href: "/support" }, { label: "문의하기" }]}
         adminAction={<PublicAdminEditLink href="/admin/site-content/contact-information" label="연락처 정보 수정" />}
       />
-      <div className="mx-auto grid max-w-site items-start gap-9 px-page py-9 sm:px-page-wide sm:py-12 lg:grid-cols-12 lg:gap-12">
-        <aside
-          aria-labelledby="contact-paths-heading"
-          className="min-w-0 rounded-panel bg-paper p-6 sm:p-8 lg:col-span-4"
-        >
-          <h2 id="contact-paths-heading" className="text-heading font-bold">
-            전화·방문 안내
-          </h2>
-          <p className="text-safe-wrap mt-3 text-small leading-7 text-muted-foreground">
-            {contact.contactIntroduction}
-          </p>
-          <dl className="mt-5 space-y-5">
-            <div>
-              <dt className="text-small text-muted-foreground">대표 전화</dt>
-              <dd>
-                <a className="institution-link text-heading" href={createTelephoneHref(contact.phone)}>
-                  {contact.phone}
-                </a>
-              </dd>
+      <div className="grid gap-5">
+        <section aria-labelledby="contact-paths-heading" className="@container min-w-0 max-w-[60rem] rounded-panel bg-paper p-4">
+          <div className="grid gap-3 @xl:grid-cols-[minmax(0,1fr)_auto] @xl:items-center @xl:gap-6">
+            <div className="min-w-0">
+              <h2 id="contact-paths-heading" className="text-lg font-bold text-primary">
+                문의 경로 안내
+              </h2>
+              <p className="text-safe-wrap mt-1 text-small leading-6 text-muted-foreground">
+                {contact.contactIntroduction}
+              </p>
+              <dl className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-small">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  <dt className="text-muted-foreground">대표 전화</dt>
+                  <dd className="min-w-0">
+                    <a className="institution-link text-safe-wrap text-heading" href={createTelephoneHref(contact.phone)}>
+                      {contact.phone}
+                    </a>
+                  </dd>
+                </div>
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <dt className="text-muted-foreground">주소</dt>
+                  <dd className="min-w-0 text-safe-wrap leading-6">{contact.address}</dd>
+                </div>
+              </dl>
+              <div className="flex flex-wrap gap-x-4 text-small">
+                <Link className="institution-link" href="/about/directions">
+                  찾아오시는 길 <LineIcon name="arrow-right" size={16} className="shrink-0" />
+                </Link>
+                {contact.showInstagram && contact.instagramUrl ? (
+                  <a className="institution-link" href={contact.instagramUrl} target="_blank" rel="noreferrer">
+                    <span className="text-safe-wrap min-w-0">공식 인스타그램 <span className="text-xs">(새 창)</span></span> <LineIcon name="external-link" size={16} className="shrink-0" />
+                  </a>
+                ) : null}
+              </div>
             </div>
-            <div className="border-t border-border pt-4">
-              <dt className="text-small text-muted-foreground">주소</dt>
-              <dd className="text-safe-wrap mt-2 leading-7">{contact.address}</dd>
-            </div>
-          </dl>
-          <div className="mt-2 flex flex-wrap gap-x-4">
-            <Link className="institution-link" href="/about/directions">
-              찾아오시는 길 <LineIcon name="arrow-right" size={16} className="shrink-0" />
-            </Link>
-            <a className="institution-link" href="#inquiry-form">
-              온라인 문의 양식
+            <a className={buttonClassName({ className: "min-h-11 max-w-full justify-self-start" })} href="#inquiry-form">
+              <span className="text-safe-wrap min-w-0">온라인 문의 양식으로 이동</span>
+              <LineIcon name="arrow-right" size={16} className="shrink-0" />
             </a>
           </div>
-          {contact.showInstagram && contact.instagramUrl ? (
-            <p className="mt-4 border-t border-border pt-4">
-              <a className="institution-link" href={contact.instagramUrl} target="_blank" rel="noreferrer">
-                <span>공식 인스타그램 <span className="text-xs">(새 창)</span></span> <LineIcon name="external-link" size={16} className="shrink-0" />
-              </a>
-            </p>
-          ) : null}
-        </aside>
-        <section id="inquiry-form" tabIndex={-1} aria-labelledby="inquiry-heading" className="min-w-0 lg:col-span-8">
-          <p className="text-small font-bold text-accent">온라인 접수</p>
-          <h2 id="inquiry-heading" className="mt-2 text-[1.75rem] font-bold tracking-[-0.025em]">
+        </section>
+        <section id="inquiry-form" tabIndex={-1} aria-labelledby="inquiry-heading" className="min-w-0 max-w-[60rem] scroll-mt-6 border-t border-border pt-4">
+          <h2 id="inquiry-heading" className="text-[1.75rem] font-bold tracking-[-0.025em]">
             문의 내용을 남겨 주세요
           </h2>
           <PublicInquiryForm key={initialKind} initialKind={initialKind} phoneFallback={contact.phone} />
