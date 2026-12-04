@@ -45,6 +45,7 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
   const posts = [...notices, ...activities]
     .toSorted((a, b) => b.publishedAt.localeCompare(a.publishedAt))
     .slice(0, 3);
+  const [featuredProgram, ...otherPrograms] = programs;
 
   const slides: readonly HomeV2Slide[] = [
     {
@@ -181,33 +182,39 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
             <h2 id="home-v2-life-heading">생활과 활동</h2>
             <MoreLink href="/life">생활·활동 보기</MoreLink>
           </div>
-          <div className={styles.programArea}>
-            {programs.length ? (
+          <div className={`${styles.programArea} ${styles.homePrograms}`}>
+            {featuredProgram ? (
               <ul className={styles.programList}>
-                {programs.map((program) => (
+                <li key={featuredProgram.slug}>
+                  <Link href={`/life/programs/${featuredProgram.slug}`} className={styles.homeProgramFeature}>
+                    {featuredProgram.coverImage && (
+                      <figure className={styles.programImage}>
+                        <Image
+                          src={featuredProgram.coverImage.src}
+                          alt={featuredProgram.coverImage.altText}
+                          width={featuredProgram.coverImage.width}
+                          height={featuredProgram.coverImage.height}
+                          sizes="(min-width: 360px) 288px, calc(100vw - 4.5rem)"
+                          unoptimized
+                        />
+                      </figure>
+                    )}
+                    <div className={styles.programText}>
+                      <span className={styles.meta}>{featuredProgram.category}</span>
+                      <h3>{featuredProgram.title}</h3>
+                      <p>{featuredProgram.summary}</p>
+                      <span className={styles.rowAction}>내용 보기 <HomeLinkIcon /></span>
+                    </div>
+                  </Link>
+                </li>
+                {otherPrograms.map((program) => (
                   <li key={program.slug}>
-                    <Link
-                      href={`/life/programs/${program.slug}`}
-                      className={program.coverImage ? styles.programWithImage : undefined}
-                    >
-                      {program.coverImage && (
-                        <figure className={styles.programImage}>
-                          <Image
-                            src={program.coverImage.src}
-                            alt={program.coverImage.altText}
-                            width={program.coverImage.width}
-                            height={program.coverImage.height}
-                            sizes="(min-width: 600px) 224px, 100vw"
-                            unoptimized
-                          />
-                        </figure>
-                      )}
+                    <Link href={`/life/programs/${program.slug}`} className={styles.homeProgramRow}>
                       <div className={styles.programText}>
                         <span className={styles.meta}>{program.category}</span>
                         <h3>{program.title}</h3>
-                        <p>{program.summary}</p>
-                        <span className={styles.rowAction}>내용 보기 <HomeLinkIcon /></span>
                       </div>
+                      <HomeLinkIcon />
                     </Link>
                   </li>
                 ))}
@@ -218,6 +225,13 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
               </p>
             )}
           </div>
+          <nav aria-label="생활과 활동 관련 목록" className={styles.homeLifeLinks}>
+            <ul>
+              <li><MoreLink href="/life/gallery">활동사진</MoreLink></li>
+              <li><MoreLink href="/news/activities">활동소식</MoreLink></li>
+              <li><MoreLink href="/life/programs">프로그램</MoreLink></li>
+            </ul>
+          </nav>
         </section>
       </div>
 
