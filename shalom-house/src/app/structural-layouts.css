@@ -534,36 +534,6 @@
   margin-top: 1.5rem;
 }
 
-.section-layout.contact-page {
-  grid-template-columns: minmax(0, 1fr);
-  max-width: 62rem;
-  row-gap: 1.5rem;
-  padding-top: clamp(1.25rem, 3vw, 2.5rem);
-}
-.contact-page .section-rail {
-  position: static;
-  padding: 0;
-}
-.contact-page .section-rail h1 {
-  margin: 0.75rem 0 0.5rem;
-}
-.contact-page .rail-description {
-  max-width: 68ch;
-}
-.contact-page .rail-navigation,
-.contact-page .rail-admin-action {
-  margin-top: 0.75rem;
-}
-.contact-page .rail-navigation ul {
-  flex-flow: row wrap;
-  gap: 0.25rem clamp(0.375rem, 1vw, 0.625rem);
-}
-.contact-page .rail-navigation a {
-  min-height: 44px;
-  padding-block: 0.375rem;
-  padding-inline: 0.5rem;
-}
-
 .home-cover-note .cover-link span,
 .home-cover-index a span,
 .journal-directory li a > span:last-child {
