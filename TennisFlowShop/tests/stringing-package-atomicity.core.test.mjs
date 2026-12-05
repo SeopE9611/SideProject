@@ -97,9 +97,10 @@ function model(seed) {
       if (name === "service_pass_consumptions" && table(name, options).some((d) => equal(d.passId, doc.passId) && equal(d.applicationId, doc.applicationId))) {
         throw Object.assign(new Error("duplicate consumption"), { code: 11000 });
       }
-      table(name, options).push(clone(doc));
+      const insertedId = doc._id ?? new ObjectId();
+      table(name, options).push(clone({ ...doc, _id: insertedId }));
       if (!options?.session) m.version++;
-      return { insertedId: doc._id, acknowledged: true };
+      return { insertedId, acknowledged: true };
     },
     async deleteOne(filter, options) {
       const docs = table(name, options), i = docs.findIndex((d) => matches(d, filter));
