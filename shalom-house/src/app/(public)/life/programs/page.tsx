@@ -49,15 +49,15 @@ export default async function ProgramsPage() {
             </a>
           </div>
         ) : programs.length > 0 ? (
-          <ul className="divide-y divide-border border-b border-border">
+          <ul className="@container/program-list divide-y divide-border border-b border-border">
             {programs.map((program) => (
-              <li key={program.id} className="program-index-row min-w-0 py-7 sm:py-9">
+              <li key={program.id} className="program-index-row min-w-0 py-5 sm:py-7">
                 <article
-                  className={`grid items-start gap-6 md:gap-10 ${program.coverImage ? "md:grid-cols-[minmax(0,1fr)_16rem] lg:grid-cols-[minmax(0,1fr)_20rem]" : ""}`}
+                  className={`grid items-start gap-4 ${program.coverImage ? "@2xl/program-list:grid-cols-[minmax(0,1fr)_14rem] @2xl/program-list:gap-6 @4xl/program-list:grid-cols-[minmax(0,1fr)_17rem]" : ""}`}
                 >
                   <div className="min-w-0 max-w-3xl">
                     <p className="text-small font-bold text-accent">{program.category}</p>
-                    <h3 className="mt-3 text-xl leading-relaxed font-bold tracking-tight sm:text-2xl">
+                    <h3 className="mt-1 text-xl leading-snug font-bold tracking-tight sm:text-2xl">
                       <Link
                         className="text-safe-wrap underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                         href={"/life/programs/" + program.slug}
@@ -65,20 +65,20 @@ export default async function ProgramsPage() {
                         {program.title}
                       </Link>
                     </h3>
-                    <p className="text-safe-wrap mt-3 text-body text-muted-foreground">{program.summary}</p>
-                    <dl className="mt-5 space-y-3 text-small leading-7">
-                      <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-3">
+                    <p className="text-safe-wrap mt-2 text-body text-muted-foreground">{program.summary}</p>
+                    <dl className="mt-3 space-y-2 text-small leading-7">
+                      <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-2">
                         <dt className="font-semibold">목적</dt>
                         <dd className="text-safe-wrap">{program.purpose}</dd>
                       </div>
                       {program.operationStatusLabel ? (
-                        <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-3">
+                        <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-2">
                           <dt className="font-semibold">운영 상태</dt>
                           <dd className="text-safe-wrap">{program.operationStatusLabel}</dd>
                         </div>
                       ) : null}
                     </dl>
-                    {program.attachment ? <p className="mt-3 text-small text-muted-foreground">PDF 첨부</p> : null}
+                    {program.attachment ? <p className="mt-2 text-small text-muted-foreground">PDF 첨부</p> : null}
                   </div>
                   {program.coverImage ? (
                     <Image
@@ -86,7 +86,7 @@ export default async function ProgramsPage() {
                       alt={program.coverImage.altText}
                       width={program.coverImage.width}
                       height={program.coverImage.height}
-                      className="aspect-[4/3] w-full rounded-panel max-w-sm bg-surface-subtle object-cover"
+                      className="aspect-[4/3] w-full max-w-xs rounded-panel bg-surface-subtle object-cover"
                       unoptimized
                     />
                   ) : null}
