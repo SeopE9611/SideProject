@@ -1,4 +1,4 @@
-import type { Db, Document } from "mongodb";
+import type { Db, Document, Filter } from "mongodb";
 import { OFFLINE_PACKAGE_ORDER_FILTER, isOfflinePackageOrder } from "./packageOrderOffline";
 import {
   isPaidPaymentStatus,
@@ -12,6 +12,9 @@ import type {
   OfflineRevenueKindBucket,
 } from "@/types/admin/offline";
 import { parseKstYmdBoundary, toKstYmd } from "@/lib/date/kst";
+import { mongoPaymentEventDate, parsePaymentEventDate } from "@/lib/date/payment-event-date";
+import { effectiveOfflinePayment, isExcludedOfflinePayment } from "@/lib/offline/payment-accounting";
+import type { OfflinePaymentAccounting } from "@/types/admin/offline";
 
 const PAYMENT_METHODS: OfflinePaymentMethod[] = ["cash", "card", "bank_transfer", "etc"];
 const KIND_KEYS = ["stringing", "package_sale", "etc"] as const;
@@ -59,25 +62,74 @@ function normalizePaymentStatus(value: unknown): "paid" | "refunded" | "pending"
   const raw = String(value ?? "").trim();
   const lower = raw.toLowerCase();
   if (isPaidPaymentStatus(raw)) return "paid";
-  if (lower === "refunded" || lower.includes("refund") || raw.includes("환불")) return "refunded";
+  if (lower.includes("refund") || raw.includes("환불") || raw === "결제취소") return "refunded";
   return "pending";
 }
 
-function effectiveRecordDate(doc: Document): Date | null {
-  const value = doc.occurredAt ?? doc.createdAt;
-  const date = value instanceof Date ? value : new Date(String(value ?? ""));
-  return Number.isNaN(date.getTime()) ? null : date;
+const recordDates = [
+  "occurredAt", "createdAt", "payment.paidAt",
+  "paymentAccounting.paid.occurredAt", "paymentAccounting.refund.occurredAt",
+  "paymentAccounting.corrected.paid.occurredAt", "paymentAccounting.corrected.refund.occurredAt",
+];
+const packageDates = [
+  "createdAt", "paymentInfo.approvedAt", "meta.paidAt", "refundedAt", "meta.offlineRefundedAt",
+];
+
+function candidateDates(fields: string[], range: DateRange): Filter<Document> {
+  if (!range.from && !range.to) return {};
+  const bounds = {
+    ...(range.from ? { $gte: range.from } : {}),
+    ...(range.to ? { $lte: range.to } : {}),
+  };
+  return {
+    $or: [
+      ...fields.map((field) => ({ [field]: bounds })),
+      { $expr: { $or: fields.map((field) => ({
+        $cond: [
+          { $eq: [{ $type: `$${field}` }, "string"] },
+          { $let: { vars: { at: mongoPaymentEventDate(`$${field}`) }, in: { $and: [
+            { $ne: ["$$at", null] },
+            ...Object.entries(bounds).map(([operator, bound]) => ({ [operator]: ["$$at", bound] })),
+          ] } } },
+          false,
+        ],
+      })) } },
+    ],
+  };
 }
 
-function effectivePackageOrderDate(doc: Document): Date | null {
-  const meta = doc.meta as Record<string, unknown> | undefined;
-  const paymentInfo = doc.paymentInfo as Record<string, unknown> | undefined;
-  const value = paymentInfo?.approvedAt ?? meta?.paidAt ?? doc.createdAt;
-  const date = value instanceof Date ? value : new Date(String(value ?? ""));
-  return Number.isNaN(date.getTime()) ? null : date;
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
-function inRange(date: Date | null, range: DateRange): boolean {
+function hasSlots(value: unknown): value is Record<string, unknown> {
+  return isObject(value) && ["paid", "refund"].every((field) =>
+    Object.hasOwn(value, field) && (value[field] === null || isObject(value[field])),
+  );
+}
+
+type Occurrence = { amount: number; at: Date };
+function occurrence(amount: unknown, date: unknown, allowZero = false): Occurrence | null {
+  const at = parsePaymentEventDate(date);
+  return typeof amount === "number" && Number.isSafeInteger(amount) && (allowZero ? amount >= 0 : amount > 0) && at
+    ? { amount, at }
+    : null;
+}
+
+function recordEvents(value: unknown) {
+  if (!hasSlots(value) || value.version !== 1 ||
+      typeof value.revision !== "number" || !Number.isSafeInteger(value.revision) || value.revision < 0 ||
+      (Object.hasOwn(value, "corrected") && !hasSlots(value.corrected))) return null;
+  const { paid, refund } = effectiveOfflinePayment(value as OfflinePaymentAccounting<Date | string>);
+  const payment = paid && occurrence(paid.amount, paid.occurredAt, paid.dateBasis === "legacy_record_date");
+  const refundEvent = refund && occurrence(refund.amount, refund.occurredAt);
+  if ((paid && (!payment || !paid.key || !PAYMENT_METHODS.includes(paid.method) ||
+       (paid.dateBasis !== "confirmed" && paid.dateBasis !== "legacy_record_date"))) ||
+      (refund && (!refundEvent || !refund.key || !paid || refund.paidKey !== paid.key || refund.amount !== paid.amount))) return null;
+  return { payment, refund: refundEvent, method: paid?.method };
+}
+
+function inRange(date: Date | null, range: DateRange): date is Date {
   if (!date) return false;
   if (range.from && date < range.from) return false;
   if (range.to && date > range.to) return false;
@@ -95,7 +147,6 @@ function addStatusAmount(
   amount: number,
   method: OfflinePaymentMethod,
 ) {
-  bucket.totalCount += 1;
   if (status === "paid") {
     bucket.paidAmount += amount;
     bucket.paidCount += 1;
@@ -110,23 +161,25 @@ function addStatusAmount(
   bucket.netAmount = bucket.paidAmount - bucket.refundedAmount;
 }
 
-function getPackageOrderStatus(doc: Document): "paid" | "refunded" | "pending" {
-  const paymentInfo = doc.paymentInfo as Record<string, unknown> | undefined;
-  return normalizePaymentStatus(doc.paymentStatus ?? paymentInfo?.status ?? doc.status);
+function packageEvents(doc: Document) {
+  const status = normalizePaymentStatus(doc.paymentStatus);
+  const refunded = status === "refunded" || doc.meta?.offlineRefund === true;
+  const approvedAt = doc.paymentInfo?.approvedAt ?? doc.meta?.paidAt;
+  const amount = doc.totalPrice ?? doc.packageInfo?.price;
+  // 판매 삽입 시에도 approvedAt이 들어간다. 환불 후에는 결제완료 이력이 원결제의 근거다.
+  const confirmed = status === "paid" || (refunded && Array.isArray(doc.history) &&
+    doc.history.some((entry: unknown) => isObject(entry) && entry.status === "결제완료"));
+  const payment = confirmed ? occurrence(amount, approvedAt) : null;
+  const refund = refunded
+    ? occurrence(doc.refundAmount ?? doc.meta?.offlineRefundAmount, doc.refundedAt ?? doc.meta?.offlineRefundedAt)
+    : null;
+  const consistentRefund = refund && (!payment ||
+    (refund.amount === payment.amount && toKstYmd(refund.at) >= toKstYmd(payment.at)));
+  return { confirmed, refunded, payment, refund: consistentRefund ? refund : null };
 }
 
-function getPackageOrderAmount(doc: Document, status?: "paid" | "refunded" | "pending"): number {
-  const packageInfo = doc.packageInfo as Record<string, unknown> | undefined;
-  const meta = doc.meta as Record<string, unknown> | undefined;
-  if (status === "refunded") {
-    const offlineRefundAmount = toNumber(meta?.offlineRefundAmount);
-    if (offlineRefundAmount > 0) return offlineRefundAmount;
-    const refundAmount = toNumber((doc as Record<string, unknown>).refundAmount);
-    if (refundAmount > 0) return refundAmount;
-  }
-  const paidOrTotal = orderPaidAmount(doc);
-  if (paidOrTotal > 0) return paidOrTotal;
-  return toNumber(packageInfo?.price);
+function packageExpectedAmount(doc: Document) {
+  return Math.max(0, orderPaidAmount(doc) || toNumber(doc.packageInfo?.price));
 }
 
 function getPackageOrderMethod(doc: Document): OfflinePaymentMethod {
@@ -192,71 +245,53 @@ export async function buildOfflineRevenueSummary(
     return entry;
   };
 
-  const recordFilter =
-    range.from || range.to
-      ? {
-          $or: [
-            {
-              occurredAt: {
-                ...(range.from ? { $gte: range.from } : {}),
-                ...(range.to ? { $lte: range.to } : {}),
-              },
-            },
-            {
-              occurredAt: { $exists: false },
-              createdAt: {
-                ...(range.from ? { $gte: range.from } : {}),
-                ...(range.to ? { $lte: range.to } : {}),
-              },
-            },
-            {
-              occurredAt: null,
-              createdAt: {
-                ...(range.from ? { $gte: range.from } : {}),
-                ...(range.to ? { $lte: range.to } : {}),
-              },
-            },
-          ],
-        }
-      : {};
-  const revenueRecordFilter = {
-    ...recordFilter,
-    source: { $ne: "private_payment" },
-    revenueExcluded: { $ne: true },
-    privatePaymentId: { $exists: false },
-  };
-
   const recordDocs = await db
     .collection("offline_service_records")
-    .find(revenueRecordFilter, {
+    .find({
+      ...candidateDates(recordDates, range),
+      source: { $ne: "private_payment" },
+      revenueExcluded: { $ne: true },
+      privatePaymentId: { $exists: false },
+    }, {
       projection: {
-        occurredAt: 1,
-        createdAt: 1,
-        kind: 1,
-        payment: 1,
-        source: 1,
-        revenueExcluded: 1,
-        privatePaymentId: 1,
+        occurredAt: 1, createdAt: 1, kind: 1, payment: 1, paymentAccounting: 1,
+        source: 1, revenueExcluded: 1, privatePaymentId: 1, privatePaymentSync: 1,
       },
     })
     .toArray();
+
   for (const doc of recordDocs) {
-    const date = effectiveRecordDate(doc);
-    if (!inRange(date, range)) continue;
-    const payment = doc.payment as Record<string, unknown> | undefined;
-    const status = normalizePaymentStatus(payment?.status);
-    const amount = Math.max(0, toNumber(payment?.amount));
-    const method = normalizePaymentMethod(payment?.method);
-    const kind = KIND_KEYS.includes(doc.kind as (typeof KIND_KEYS)[number])
-      ? (doc.kind as keyof OfflineRevenueKindBucket)
-      : "etc";
-    addStatusAmount(records, status, amount, method);
-    if (status === "paid") {
-      records.byKind[kind] += amount;
-      if (date) {
-        const daily = ensureDaily(date);
-        daily.recordsPaidAmount += amount;
-        daily.totalPaidAmount += amount;
+    if (isExcludedOfflinePayment(doc)) continue;
+    const status = normalizePaymentStatus(doc.payment?.status);
+    const method = normalizePaymentMethod(doc.payment?.method);
+    const amount = Math.max(0, toNumber(doc.payment?.amount));
+    const workDate = parsePaymentEventDate(doc.occurredAt ?? doc.createdAt);
+    let events: ReturnType<typeof recordEvents>;
+    if (Object.hasOwn(doc, "paymentAccounting")) {
+      events = recordEvents(doc.paymentAccounting);
+    } else if (status === "paid") {
+      const at = doc.payment?.paidAt == null ? workDate : parsePaymentEventDate(doc.payment.paidAt);
+      events = { payment: at ? { at, amount } : null, refund: null, method };
+    } else {
+      if (status === "pending" && inRange(workDate, range)) {
+        addStatusAmount(records, "pending", amount, method);
+        records.totalCount += 1;
+      }
+      continue;
+    }
+    if (!events) continue;
+    const paid = events.payment && inRange(events.payment.at, range) ? events.payment : null;
+    const refund = events.refund && inRange(events.refund.at, range) ? events.refund : null;
+    if (paid || refund) records.totalCount += 1;
+    if (refund) addStatusAmount(records, "refunded", refund.amount, "etc");
+    if (paid) {
+      addStatusAmount(records, "paid", paid.amount, events.method ?? "etc");
+      const kind = KIND_KEYS.includes(doc.kind) ? doc.kind as keyof OfflineRevenueKindBucket : "etc";
+      records.byKind[kind] += paid.amount;
+      if (options.groupBy) {
+        const daily = ensureDaily(paid.at);
+        daily.recordsPaidAmount += paid.amount;
+        daily.totalPaidAmount += paid.amount;
       }
     }
   }
@@ -264,37 +299,37 @@ export async function buildOfflineRevenueSummary(
   if (includePackageSales) {
     const packageDocs = await db
       .collection("packageOrders")
-      .find(OFFLINE_PACKAGE_ORDER_FILTER, {
+      .find({ $and: [OFFLINE_PACKAGE_ORDER_FILTER, candidateDates(packageDates, range)] }, {
         projection: {
-          createdAt: 1,
-          status: 1,
-          paymentStatus: 1,
-          paymentInfo: 1,
-          paidAmount: 1,
-          totalPrice: 1,
-          refundAmount: 1,
-          packageInfo: 1,
-          meta: 1,
+          createdAt: 1, paymentStatus: 1, paymentInfo: 1, paidAmount: 1, totalPrice: 1,
+          refundedAt: 1, refundAmount: 1, packageInfo: 1, meta: 1, "history.status": 1,
         },
       })
       .toArray();
     for (const doc of packageDocs) {
       if (!isOfflinePackageOrder(doc)) continue;
-      const date = effectivePackageOrderDate(doc);
-      if (!inRange(date, range)) continue;
-      const status = getPackageOrderStatus(doc);
-      const amount = Math.max(0, getPackageOrderAmount(doc, status));
+      const events = packageEvents(doc);
+      const paid = events.payment && inRange(events.payment.at, range) ? events.payment : null;
+      const refund = events.refund && inRange(events.refund.at, range) ? events.refund : null;
+      const referenceDate = parsePaymentEventDate(doc.paymentInfo?.approvedAt ?? doc.meta?.paidAt ?? doc.createdAt);
       const method = getPackageOrderMethod(doc);
-      addStatusAmount(packageSales, status, amount, method);
-      const meta = doc.meta as Record<string, unknown> | undefined;
-      if (meta?.requiresOfflineIssueReconcile === true) {
+      const inReferenceRange = inRange(referenceDate, range);
+      const pending = !events.confirmed && !events.refunded && inReferenceRange;
+      const expectedAmount = packageExpectedAmount(doc);
+      if (inReferenceRange && doc.meta?.requiresOfflineIssueReconcile === true) {
         packageSales.issueFailedCount += 1;
-        packageSales.issueFailedAmount += amount;
+        packageSales.issueFailedAmount += events.refund?.amount ?? expectedAmount;
       }
-      if (status === "paid" && date) {
-        const daily = ensureDaily(date);
-        daily.packageSalesPaidAmount += amount;
-        daily.totalPaidAmount += amount;
+      if (paid || refund || pending) packageSales.totalCount += 1;
+      if (pending) addStatusAmount(packageSales, "pending", expectedAmount, method);
+      if (refund) addStatusAmount(packageSales, "refunded", refund.amount, method);
+      if (paid) {
+        addStatusAmount(packageSales, "paid", paid.amount, method);
+        if (options.groupBy) {
+          const daily = ensureDaily(paid.at);
+          daily.packageSalesPaidAmount += paid.amount;
+          daily.totalPaidAmount += paid.amount;
+        }
       }
     }
   }

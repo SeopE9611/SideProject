@@ -897,11 +897,13 @@ test("오프라인 패키지 환불은 확인된 결제와 미사용 패스를 �
   assert.equal(m.data.service_passes[0].status, "cancelled");
 });
 
-test("P1-A의 기존 집계로 결제일 없는 작업 기록 4건은 94,000원을 유지한다", async () => {
+test("발생일 집계는 결제일 근거가 없는 기존 작업 기록 4건의 94,000원을 유지한다", async () => {
   const summary = load("app/api/admin/offline/_lib/revenueSummary.ts", {
     "./packageOrderOffline": offlinePackage,
     "@/app/api/settlements/_lib/settlementPolicy": load("app/api/settlements/_lib/settlementPolicy.ts"),
     "@/lib/date/kst": offlineKst,
+    "@/lib/date/payment-event-date": load("lib/date/payment-event-date.ts"),
+    "@/lib/offline/payment-accounting": offlineAccounting,
   });
   const records = [10000, 19000, 25000, 40000].map((amount) => ({
     occurredAt: new Date(saleDate), payment: { status: "paid", method: "cash", amount },

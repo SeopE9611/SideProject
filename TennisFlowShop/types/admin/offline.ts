@@ -159,6 +159,7 @@ export type OfflineRevenueBucket = {
   paidCount: number;
   refundedCount: number;
   pendingCount: number;
+  /** 조회 기간의 결제·환불·미결제 중 하나 이상에 해당하는 기록 수입니다. */
   totalCount: number;
   byMethod: Record<OfflinePaymentMethod, number>;
 };

@@ -852,6 +852,11 @@ export default function OfflineAdminClient() {
           </div>
         </CardHeader>
         <CardContent className="pt-4 space-y-4">
+          {summary && (
+            <p className={adminTypography.caption}>
+              결제와 환불은 각각 발생일에 반영합니다. 발생일이나 금액 근거가 부족한 이력은 집계에서 제외될 수 있습니다.
+            </p>
+          )}
           {summaryLoading && (
             <div className="rounded-xl border border-border/60 bg-background/70 p-4 text-sm text-muted-foreground">
               집계 불러오는 중...
