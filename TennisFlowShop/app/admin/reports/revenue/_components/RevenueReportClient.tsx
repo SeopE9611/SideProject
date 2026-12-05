@@ -99,7 +99,7 @@ function buildSnapshotDiffRows(
     snapshot?: number | null;
   }> = [
     {
-      label: "온라인 정산 기준 매출",
+      label: "온라인 총결제액",
       unit: "currency",
       current: current.online.paidAmount,
       snapshot: snapshot.online.paidAmount,
@@ -117,7 +117,7 @@ function buildSnapshotDiffRows(
       snapshot: snapshot.online.netAmount,
     },
     {
-      label: "오프라인 운영 매출",
+      label: "오프라인 결제금액",
       unit: "currency",
       current: current.offline.paidAmount,
       snapshot: snapshot.offline.paidAmount,
@@ -141,13 +141,13 @@ function buildSnapshotDiffRows(
       snapshot: snapshot.offline.pendingAmount,
     },
     {
-      label: "온라인 + 오프라인 참고 합계",
+      label: "합산 총결제액",
       unit: "currency",
       current: current.combinedPreview.paidAmount,
       snapshot: snapshot.combinedPreview.paidAmount,
     },
     {
-      label: "참고 합계 순매출",
+      label: "합산 순매출",
       unit: "currency",
       current: current.combinedPreview.netAmount,
       snapshot: snapshot.combinedPreview.netAmount,
@@ -230,29 +230,32 @@ const METHOD_LABELS = {
 
 function SummaryCard({
   title,
-  value,
+  amounts,
+  paidLabel,
+  refundLabel,
   sub,
-  tone = "default",
+  reference = false,
 }: {
   title: string;
-  value: string;
+  amounts: Pick<RevenueReportResponse["online"], "netAmount" | "paidAmount" | "refundedAmount">;
+  paidLabel: string;
+  refundLabel: string;
   sub?: string;
-  tone?: "default" | "primary" | "warning" | "danger";
+  reference?: boolean;
 }) {
   return (
-    <Card
-      className={cn(
-        adminSurface.kpiCard,
-        tone === "warning" && "border-warning/40 bg-warning/10",
-        tone === "danger" && "border-destructive/40 bg-destructive/10",
-      )}
-    >
-      <CardContent className="p-5">
-        <p className={adminTypography.metaMuted}>{title}</p>
-        <p className={cn("mt-2 whitespace-nowrap", adminTypography.kpiValue)}>
-          {value}
-        </p>
-        {sub ? <p className={cn("mt-1", adminTypography.caption)}>{sub}</p> : null}
+    <Card className={cn(adminSurface.kpiCard, "min-w-0", reference && "border-warning/30 bg-warning/5")}>
+      <CardContent className="space-y-3 p-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className={adminTypography.metaMuted}>{title}</h2>
+          {reference && <Badge tone="warning">운영 참고용</Badge>}
+        </div>
+        <p className={cn("break-words", adminTypography.kpiValue)}>{formatKRW(amounts.netAmount)}</p>
+        <dl className={cn("space-y-2 border-t border-border/60 pt-3", adminTypography.body)}>
+          <Row label={paidLabel} value={formatKRW(amounts.paidAmount)} />
+          <Row label={refundLabel} value={formatKRW(amounts.refundedAmount)} />
+        </dl>
+        {sub && <p className={adminTypography.caption}>{sub}</p>}
       </CardContent>
     </Card>
   );
@@ -269,28 +272,28 @@ function SnapshotSummaryCard({ snapshot }: { snapshot: RevenueReportSnapshot }) 
       <CardContent className="space-y-4">
         <dl className="grid grid-cols-1 gap-x-4 md:grid-cols-2 xl:grid-cols-3">
           <div className="space-y-1 border-b border-border/60 py-3">
-            <dt className={adminTypography.caption}>온라인 매출</dt>
+            <dt className={adminTypography.caption}>온라인 총결제액</dt>
             <dd className={adminTypography.money}>
               {formatKRW(snapshot.report.online.paidAmount)}
             </dd>
             <dd className={adminTypography.caption}>저장 당시 값</dd>
           </div>
           <div className="space-y-1 border-b border-border/60 py-3">
-            <dt className={adminTypography.caption}>오프라인 매출</dt>
+            <dt className={adminTypography.caption}>오프라인 결제금액</dt>
             <dd className={adminTypography.money}>
               {formatKRW(snapshot.report.offline.paidAmount)}
             </dd>
             <dd className={adminTypography.caption}>저장 당시 값</dd>
           </div>
           <div className="space-y-1 border-b border-border/60 py-3">
-            <dt className={adminTypography.caption}>참고 합계</dt>
+            <dt className={adminTypography.caption}>합산 총결제액</dt>
             <dd className={adminTypography.money}>
               {formatKRW(snapshot.report.combinedPreview.paidAmount)}
             </dd>
             <dd className={adminTypography.caption}>정산 지급액 계산 미사용</dd>
           </div>
           <div className="space-y-1 border-b border-border/60 py-3">
-            <dt className={adminTypography.caption}>개인결제 환불</dt>
+            <dt className={adminTypography.caption}>온라인 환불</dt>
             <dd className={adminTypography.money}>
               {formatKRW(snapshot.report.online.refundedAmount)}
             </dd>
@@ -369,7 +372,7 @@ function SnapshotDiffCard({
               ? "변동 없음"
               : `주요 항목 변동 ${changedCount.toLocaleString("ko-KR")}건`}
           </span>
-          <span>참고 순매출 차이 {formatSnapshotDiff(combinedNetDiff, "currency")}</span>
+          <span>합산 순매출 차이 {formatSnapshotDiff(combinedNetDiff, "currency")}</span>
         </span>
       </summary>
       <div className="border-t border-border px-5 py-4">
@@ -596,9 +599,9 @@ export default function RevenueReportClient() {
         variant="compact"
         className="flex-wrap"
         title="온라인/오프라인 매출 리포트"
-        description="온라인 정산 기준 매출과 오프라인 운영 매출을 분리해 비교합니다. 참고 합계는 정산 지급액 계산에 사용되지 않습니다."
+        description="온라인과 오프라인의 결제금액, 환불액, 순매출을 비교합니다."
         icon={BarChartBig}
-        scope="범위: 온라인 정산 기준 매출 · 오프라인 운영 매출"
+        scope="범위: 온라인 · 오프라인 매출"
         helperText="오프라인 현금/계좌이체/매장 카드 매출은 별도 운영 정산 대상입니다."
         actions={
           <>
@@ -716,42 +719,28 @@ export default function RevenueReportClient() {
       {report ? (
         <>
           {report.online.notice && <p className={adminTypography.caption}>{report.online.notice}</p>}
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             <SummaryCard
-              title="온라인 매출"
-              value={formatKRW(report.online.paidAmount)}
-              sub={`${report.online.count.toLocaleString("ko-KR")}건 · 현재 DB 기준 실시간 리포트`}
-              tone="primary"
+              title="온라인 순매출"
+              amounts={report.online}
+              paidLabel="온라인 총결제액"
+              refundLabel="온라인 환불"
+              sub={`결제 발생 ${formatCount(report.online.count)}`}
             />
             <SummaryCard
-              title="오프라인 매출"
-              value={formatKRW(report.offline.paidAmount)}
-              sub="현재 DB 기준 실시간 리포트"
-              tone="primary"
+              title="오프라인 순매출"
+              amounts={report.offline}
+              paidLabel="오프라인 결제금액"
+              refundLabel="오프라인 환불"
             />
-          </div>
-
-          <div className="rounded-lg border border-warning/30 bg-warning/5 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                <Badge tone="warning">참고값</Badge>
-                <p className={adminTypography.caption}>{report.combinedPreview.note}</p>
-              </div>
-              <dl className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
-                <div>
-                  <dt className={adminTypography.caption}>온라인 + 오프라인 참고 합계</dt>
-                  <dd className={adminTypography.money}>
-                    {formatKRW(report.combinedPreview.paidAmount)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className={adminTypography.caption}>참고 순매출</dt>
-                  <dd className={adminTypography.money}>
-                    {formatKRW(report.combinedPreview.netAmount)}
-                  </dd>
-                </div>
-              </dl>
-            </div>
+            <SummaryCard
+              title="합산 순매출"
+              amounts={report.combinedPreview}
+              paidLabel="합산 총결제액"
+              refundLabel="합산 환불"
+              sub={report.combinedPreview.note}
+              reference
+            />
           </div>
 
           <Card className={cn(adminSurface.card, "border-warning/30 bg-warning/5")}>
@@ -759,16 +748,14 @@ export default function RevenueReportClient() {
               <div className="mr-auto">
                 <p className={adminTypography.panelTitle}>확인할 금액·예외</p>
                 <p className={adminTypography.caption}>
-                  정상 매출 합계와 분리해 환불·미결제·발급 보정만 모았습니다.
+                  미결제와 패키지 발급 보정 대상을 확인합니다.
                 </p>
               </div>
               {[
                 [
-                  "발급 보정",
+                  "패키지 발급 보정",
                   `${Number(report.offline.issueFailedCount ?? 0).toLocaleString("ko-KR")}건`,
                 ],
-                ["온라인 환불", formatKRW(report.online.refundedAmount)],
-                ["오프라인 환불", formatKRW(report.offline.refundedAmount)],
                 ["오프라인 미결제", formatKRW(report.offline.pendingAmount)],
               ].map(([label, value]) => (
                 <div key={label} className="min-w-[120px] text-right">
@@ -1005,8 +992,7 @@ export default function RevenueReportClient() {
                 <div>
                   <h2 className={adminTypography.sectionTitle}>실시간 온라인/오프라인 비교</h2>
                   <p className={cn("mt-1", adminTypography.metaMuted)}>
-                    현재 DB 기준 리포트입니다. 저장된 스냅샷과 다를 수 있으며, 참고 합계는 정산
-                    지급액처럼 사용하지 않습니다.
+                    현재 데이터 기준 리포트로, 저장된 스냅샷과 다를 수 있습니다.
                   </p>
                 </div>
                 <span className={adminTypography.caption}>
@@ -1016,7 +1002,8 @@ export default function RevenueReportClient() {
               </div>
               <div className="mt-5 grid grid-cols-1 gap-4 xl:grid-cols-2">
                 <div className={cn(adminSurface.fieldPanel, "p-4")}>
-                  <h3 className="font-semibold">온라인 매출 세부</h3>
+                  <h3 className="font-semibold">온라인 총결제액 세부</h3>
+                  <p className={adminTypography.caption}>결제 유형별 금액은 환불 차감 전입니다. 개인결제 환불은 별도로 표시합니다.</p>
                   <dl className={cn("mt-3 space-y-2", adminTypography.body)}>
                     <Row
                       label="일반 온라인 주문"
@@ -1049,7 +1036,7 @@ export default function RevenueReportClient() {
                   </dl>
                 </div>
                 <div className={cn(adminSurface.fieldPanel, "p-4")}>
-                  <h3 className="font-semibold">오프라인 매출 세부</h3>
+                  <h3 className="font-semibold">오프라인 결제금액 세부</h3>
                   <dl className={cn("mt-3 space-y-2", adminTypography.body)}>
                     <Row
                       label="오프라인 작업/매출 기록"
@@ -1059,8 +1046,6 @@ export default function RevenueReportClient() {
                       label="오프라인 패키지 판매"
                       value={formatKRW(report.offline.packageSalesPaidAmount)}
                     />
-                    <Row label="미결제" value={formatKRW(report.offline.pendingAmount)} />
-                    <Row label="환불" value={formatKRW(report.offline.refundedAmount)} />
                   </dl>
                 </div>
               </div>
@@ -1070,7 +1055,7 @@ export default function RevenueReportClient() {
           <Card className={adminSurface.card}>
             <CardHeader>
               <CardTitle className={cn("flex items-center gap-2", adminTypography.panelTitle)}>
-                <WalletCards className="h-4 w-4" /> 결제수단별 오프라인 매출
+                <WalletCards className="h-4 w-4" /> 결제수단별 오프라인 결제금액
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -1081,7 +1066,6 @@ export default function RevenueReportClient() {
                     <dd className={adminTypography.money}>
                       {formatKRW(report.offline.byMethod[key as keyof typeof METHOD_LABELS])}
                     </dd>
-                    <dd className={adminTypography.caption}>오프라인 결제완료 매출</dd>
                   </div>
                 ))}
               </dl>
@@ -1100,19 +1084,19 @@ export default function RevenueReportClient() {
                   <tr>
                     <th className={adminDataTable.head}>날짜</th>
                     <th className={adminDataTable.headRight}>
-                      온라인 매출
+                      온라인 총결제액
                     </th>
                     <th className={adminDataTable.headRight}>
-                      개인결제 환불
+                      온라인 환불
                     </th>
                     <th className={adminDataTable.headRight}>
                       온라인 순매출
                     </th>
                     <th className={adminDataTable.headRight}>
-                      오프라인 매출
+                      오프라인 결제금액
                     </th>
                     <th className={adminDataTable.headRight}>
-                      참고 합계
+                      합산 결제금액
                     </th>
                   </tr>
                 </thead>
@@ -1147,7 +1131,7 @@ export default function RevenueReportClient() {
                   )}
                 </tbody>
               </table>
-              <p className={cn("mt-4", adminTypography.caption)}>{report.combinedPreview.note}</p>
+              <p className={cn("mt-4", adminTypography.caption)}>일별·월별 오프라인 추이에는 결제금액만 제공됩니다. 합산 결제금액은 환불 차감 전입니다.</p>
             </CardContent>
           </Card>
         </>
