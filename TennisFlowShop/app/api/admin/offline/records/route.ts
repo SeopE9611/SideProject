@@ -257,7 +257,7 @@ export async function POST(req: Request) {
   if (inputPayment.status === "refunded") {
     return NextResponse.json({ message: "새 기록을 환불 상태로 등록할 수 없습니다." }, { status: 400 });
   }
-  let paid;
+  let paid: ReturnType<typeof newOfflinePayment> | undefined;
   if (inputPayment.status === "paid") {
     if (!Number.isSafeInteger(inputPayment.amount) || inputPayment.amount <= 0 || !inputPayment.paidAt) {
       return NextResponse.json({ message: "결제금액과 실제 결제일을 입력해 주세요." }, { status: 400 });
