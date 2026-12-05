@@ -1,5 +1,6 @@
 "use client";
 
+import OfflineRecordPaymentEditor from "./OfflineRecordPaymentEditor";
 import AdminInlineEmpty from "@/components/admin/AdminInlineEmpty";
 import AdminFilterBar from "@/components/admin/AdminFilterBar";
 import {
@@ -391,7 +392,10 @@ export default function OfflineAdminClient() {
   const [registerMessage, setRegisterMessage] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveMessageType, setSaveMessageType] = useState<"success" | "error" | null>(null);
+  const [moneyBusy, setMoneyBusy] = useState(false);
   const [editingRecord, setEditingRecord] = useState<any | null>(null);
+  const canEditPendingPayment = editingRecord?.payment?.status === "pending" &&
+    !editingRecord.paymentAccounting && !editingRecord.paymentExcluded;
   const [editForm, setEditForm] = useState({
     kind: "stringing",
     occurredAt: "",
@@ -432,6 +436,7 @@ export default function OfflineAdminClient() {
     amount: 0,
     method: "cash",
     payStatus: "pending",
+    paidDate: "",
   });
   const [newCustomer, setNewCustomer] = useState({
     name: "",
@@ -475,6 +480,7 @@ export default function OfflineAdminClient() {
     mutate: mutateRecords,
   } = useSWR<{
     items: any[];
+    canCorrectPayment?: boolean;
     page?: number;
     limit?: number;
     total?: number;
@@ -1579,7 +1585,7 @@ export default function OfflineAdminClient() {
                           value={form.payStatus}
                           onChange={(e) => setForm({ ...form, payStatus: e.target.value })}
                         >
-                          {Object.entries(PAYMENT_STATUS_LABELS).map(([k, v]) => (
+                          {Object.entries(PAYMENT_STATUS_LABELS).filter(([key]) => key !== "refunded").map(([k, v]) => (
                             <option key={k} value={k}>
                               {v}
                             </option>
@@ -1587,6 +1593,11 @@ export default function OfflineAdminClient() {
                         </Select>
                       </FormField>
 
+                      {form.payStatus === "paid" && (
+                        <FormField label="실제 결제일" htmlFor="record-paid-date">
+                          <Input id="record-paid-date" type="date" value={form.paidDate} onChange={(e) => setForm({ ...form, paidDate: e.target.value })} />
+                        </FormField>
+                      )}
                       <FormField label="결제수단" htmlFor="method">
                         <Select
                           id="method"
@@ -1750,6 +1761,7 @@ export default function OfflineAdminClient() {
                               status: form.payStatus,
                               method: form.method,
                               amount: form.amount,
+                              paidAt: form.payStatus === "paid" ? parseKstYmdBoundary(form.paidDate, "from")?.toISOString() : undefined,
                             },
                             memo: form.memo,
                           });
@@ -1779,6 +1791,7 @@ export default function OfflineAdminClient() {
                             amount: 0,
                             method: "cash",
                             payStatus: "pending",
+                            paidDate: "",
                           });
                           setSaveMessage("작업/매출 기록이 저장되었습니다.");
                           setSaveMessageType("success");
@@ -2127,6 +2140,7 @@ export default function OfflineAdminClient() {
           <div
             className="absolute inset-0 bg-overlay/60 backdrop-blur-sm"
             onClick={() => {
+              if (moneyBusy) return;
               setEditingRecord(null);
               setEditMessage(null);
             }}
@@ -2142,6 +2156,7 @@ export default function OfflineAdminClient() {
                   variant="ghost"
                   size="sm"
                   className="h-8 w-8 shrink-0 p-0"
+                  disabled={moneyBusy}
                   onClick={() => {
                     setEditingRecord(null);
                     setEditMessage(null);
@@ -2358,56 +2373,42 @@ export default function OfflineAdminClient() {
                       ))}
                     </Select>
                   </FormField>
-                  <FormField label="결제 상태" htmlFor="edit-paymentStatus">
-                    <Select
-                      id="edit-paymentStatus"
-                      value={editForm.paymentStatus}
-                      onChange={(e) =>
-                        setEditForm({
-                          ...editForm,
-                          paymentStatus: e.target.value,
-                        })
-                      }
-                    >
-                      {Object.entries(PAYMENT_STATUS_LABELS).map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {v}
-                        </option>
-                      ))}
-                    </Select>
-                  </FormField>
-                  <FormField label="결제수단" htmlFor="edit-paymentMethod">
-                    <Select
-                      id="edit-paymentMethod"
-                      value={editForm.paymentMethod}
-                      onChange={(e) =>
-                        setEditForm({
-                          ...editForm,
-                          paymentMethod: e.target.value,
-                        })
-                      }
-                    >
-                      {Object.entries(PAYMENT_METHOD_LABELS).map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {v}
-                        </option>
-                      ))}
-                    </Select>
-                  </FormField>
-                  <FormField label="결제 금액" htmlFor="edit-paymentAmount">
-                    <FormattedNumberInput
-                      id="edit-paymentAmount"
-                      min={0}
-                      value={editForm.paymentAmount}
-                      onValueChange={(paymentAmount) =>
-                        setEditForm({
-                          ...editForm,
-                          paymentAmount,
-                        })
-                      }
-                      className="h-10"
-                    />
-                  </FormField>
+                  {canEditPendingPayment && (
+                    <>
+                      <FormField label="결제수단" htmlFor="edit-paymentMethod">
+                        <Select
+                          id="edit-paymentMethod"
+                          value={editForm.paymentMethod}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              paymentMethod: e.target.value,
+                            })
+                          }
+                        >
+                          {Object.entries(PAYMENT_METHOD_LABELS).map(([k, v]) => (
+                            <option key={k} value={k}>
+                              {v}
+                            </option>
+                          ))}
+                        </Select>
+                      </FormField>
+                      <FormField label="결제 금액" htmlFor="edit-paymentAmount">
+                        <FormattedNumberInput
+                          id="edit-paymentAmount"
+                          min={0}
+                          value={editForm.paymentAmount}
+                          onValueChange={(paymentAmount) =>
+                            setEditForm({
+                              ...editForm,
+                              paymentAmount,
+                            })
+                          }
+                          className="h-10"
+                        />
+                      </FormField>
+                    </>
+                  )}
                 </div>
               </div>
               <div className="rounded-xl border border-border/60 bg-background px-4 py-3">
@@ -2444,6 +2445,19 @@ export default function OfflineAdminClient() {
                   추가비가 있으면 차액으로 관리하세요.
                 </p>
               </div>
+              <OfflineRecordPaymentEditor
+                key={editingRecord.id}
+                record={editingRecord}
+                canCorrect={records?.canCorrectPayment === true}
+                disabled={isEditingSubmit}
+                onBusyChange={setMoneyBusy}
+                onSaved={(result) => {
+                  setEditingRecord({ ...editingRecord, ...result });
+                  setEditForm((value) => ({ ...value, paymentStatus: result.payment.status, paymentMethod: result.payment.method, paymentAmount: result.payment.amount }));
+                  void mutateRecords();
+                  void mutateSummary();
+                }}
+              />
               {/* Memo */}
               <FormField label="작업 메모" htmlFor="edit-memo">
                 <textarea
@@ -2459,6 +2473,7 @@ export default function OfflineAdminClient() {
               <div className="flex justify-end gap-2 pt-2">
                 <Button
                   variant="outline"
+                  disabled={moneyBusy}
                   onClick={() => {
                     setEditingRecord(null);
                     setEditMessage(null);
@@ -2467,9 +2482,9 @@ export default function OfflineAdminClient() {
                   취소
                 </Button>
                 <Button
-                  disabled={isEditingSubmit}
+                  disabled={isEditingSubmit || moneyBusy}
                   onClick={async () => {
-                    if (!editingRecord || isEditingSubmit) return;
+                    if (!editingRecord || isEditingSubmit || moneyBusy) return;
                     setIsEditingSubmit(true);
                     setEditMessage(null);
                     try {
@@ -2521,11 +2536,9 @@ export default function OfflineAdminClient() {
                                 ].some((value) => String(value ?? "").trim().length > 0) ||
                                 Number(line.amount) > 0,
                             ),
-                          payment: {
-                            status: editForm.paymentStatus,
-                            method: editForm.paymentMethod,
-                            amount: Number(editForm.paymentAmount || 0),
-                          },
+                          payment: canEditPendingPayment
+                            ? { status: "pending", method: editForm.paymentMethod, amount: Number(editForm.paymentAmount || 0) }
+                            : undefined,
                           memo: editForm.memo,
                         }),
                       });

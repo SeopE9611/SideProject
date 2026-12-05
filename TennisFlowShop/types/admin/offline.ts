@@ -184,3 +184,37 @@ export type OfflineRevenueSummary = {
     totalPaidAmount: number;
   }>;
 };
+
+export type OfflinePaymentFact<TDate = string> = {
+  key: string;
+  amount: number;
+  method: OfflinePaymentMethod;
+  occurredAt: TDate | null;
+  dateBasis: "confirmed" | "legacy_record_date";
+  recordedAt: TDate | null;
+  recordedBy: string | null;
+};
+
+export type OfflineRefundFact<TDate = string> = {
+  key: string;
+  paidKey: string;
+  amount: number;
+  occurredAt: TDate;
+  reason: string;
+  recordedAt: TDate;
+  recordedBy: string;
+};
+
+export type OfflinePaymentAccounting<TDate = string> = {
+  version: 1;
+  revision: number;
+  paid: OfflinePaymentFact<TDate> | null;
+  refund: OfflineRefundFact<TDate> | null;
+  corrected?: {
+    paid: OfflinePaymentFact<TDate> | null;
+    refund: OfflineRefundFact<TDate> | null;
+    reason: string;
+    recordedAt: TDate;
+    recordedBy: string;
+  };
+};

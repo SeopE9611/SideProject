@@ -1,3 +1,4 @@
+import { protectsOfflinePayment } from "@/lib/offline/payment-accounting";
 import { NextResponse } from "next/server";
 import { ObjectId, type ClientSession } from "mongodb";
 import { requireAdmin } from "@/lib/admin.guard";
@@ -123,6 +124,11 @@ export async function DELETE(req: Request) {
               offlineCustomerId: 1,
               customerSnapshot: 1,
               payment: 1,
+              paymentAccounting: 1,
+              source: 1,
+              revenueExcluded: 1,
+              privatePaymentId: 1,
+              privatePaymentSync: 1,
               points: 1,
               packageUsage: 1,
             },
@@ -134,7 +140,7 @@ export async function DELETE(req: Request) {
         return { status: "not_found" as const };
       }
 
-      const blockedRecords = records.filter(hasActiveLinkedAccounting);
+      const blockedRecords = records.filter((record) => protectsOfflinePayment(record) || hasActiveLinkedAccounting(record));
       if (blockedRecords.length > 0) {
         return { status: "blocked" as const };
       }
@@ -182,7 +188,7 @@ export async function DELETE(req: Request) {
     return NextResponse.json(
       {
         message:
-          "포인트 또는 패키지 사용 처리 이력이 있는 기록은 먼저 사용/적립 처리를 취소한 뒤 삭제해주세요.",
+          "결제·환불·개인결제 연결 기록은 삭제할 수 없습니다. 활성 포인트·패키지 처리가 있다면 먼저 해당 처리를 취소해 주세요.",
       },
       { status: 409 },
     );

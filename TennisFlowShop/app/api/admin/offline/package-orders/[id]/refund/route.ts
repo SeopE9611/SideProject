@@ -1,17 +1,18 @@
+import { toKstYmd } from "@/lib/date/kst";
 import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/admin.guard";
 import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
 import { appendAdminAudit } from "@/lib/admin/appendAdminAudit";
-import { isOfflinePackageOrder } from "@/app/api/admin/offline/_lib/packageOrderOffline";
+import { isOfflinePackageOrder, offlinePackagePaidBasis } from "@/app/api/admin/offline/_lib/packageOrderOffline";
 import type { PackageOrder } from "@/lib/types/package-order";
 import type { ServicePass, ServicePassConsumption } from "@/lib/types/pass";
 
 const refundSchema = z.object({
   reason: z.string().trim().min(1, "reason required").max(500),
   refundAmount: z.number().finite().min(0).optional(),
-  refundedAt: z.string().datetime().optional(),
+  refundedAt: z.string().datetime(),
 });
 
 class OfflinePackageRefundError extends Error {
@@ -25,11 +26,6 @@ class OfflinePackageRefundError extends Error {
 
 function toObjectId(value: string) {
   return ObjectId.isValid(value) ? new ObjectId(value) : null;
-}
-
-function toAmount(value: unknown): number {
-  const amount = Number(value ?? 0);
-  return Number.isFinite(amount) ? amount : 0;
 }
 
 function isRefundedPackageOrder(order: Record<string, any>) {
@@ -78,7 +74,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     );
 
   const reason = parsed.data.reason;
-  const refundedAt = parsed.data.refundedAt ? new Date(parsed.data.refundedAt) : new Date();
+  const refundedAt = new Date(parsed.data.refundedAt);
   if (Number.isNaN(refundedAt.getTime()))
     return NextResponse.json({ message: "invalid refundedAt" }, { status: 400 });
 
@@ -110,7 +106,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       if (isRefundedPackageOrder(order as any))
         throw new OfflinePackageRefundError(409, "package order already refunded");
 
-      refundAmount = toAmount(order.totalPrice ?? order.packageInfo?.price);
+      const paid = offlinePackagePaidBasis(order);
+      if (!paid) throw new OfflinePackageRefundError(409, "confirmed offline payment required");
+      if (toKstYmd(refundedAt) < toKstYmd(paid.paidAt) || toKstYmd(refundedAt) > toKstYmd()) {
+        throw new OfflinePackageRefundError(400, "invalid refund date range");
+      }
+      refundAmount = paid.amount;
       const requestedRefundAmount = parsed.data.refundAmount;
       if (requestedRefundAmount !== undefined && requestedRefundAmount !== refundAmount) {
         throw new OfflinePackageRefundError(400, "refund amount must equal paid amount");

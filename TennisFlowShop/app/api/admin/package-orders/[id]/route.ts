@@ -1,3 +1,4 @@
+import { isOfflinePackageOrder } from "@/app/api/admin/offline/_lib/packageOrderOffline";
 import { NextResponse } from "next/server";
 import clientPromise from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
@@ -80,6 +81,10 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
     const pkgOrder = await packageOrders.findOne({ _id });
     if (!pkgOrder) return NextResponse.json({ error: "Not Found" }, { status: 404 });
+
+    if (isOfflinePackageOrder(pkgOrder) && (willSetPayment || statusStr === "환불")) {
+      return NextResponse.json({ error: "오프라인 패키지 결제·환불은 전용 처리 화면을 사용해 주세요." }, { status: 409 });
+    }
 
     const prevPayment = pkgOrder.paymentStatus ?? "결제대기";
     const adminLabel = String(guard.admin.email ?? guard.admin._id.toHexString());

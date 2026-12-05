@@ -1,3 +1,6 @@
+import { appendAudit } from "@/lib/audit";
+import { isSuperAdminRole } from "@/lib/admin/roles";
+import { isExcludedOfflinePayment, newOfflinePayment, OfflinePaymentConflict } from "@/lib/offline/payment-accounting";
 import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
 import { requireAdmin } from "@/lib/admin.guard";
@@ -99,6 +102,8 @@ function serializeRecord(d: Record<string, any>) {
         }
       : undefined,
     payment: d.payment,
+    paymentAccounting: d.paymentAccounting,
+    paymentExcluded: isExcludedOfflinePayment(d),
     points: {
       earn: typeof d.points?.earn === "number" ? d.points.earn : null,
       use: typeof d.points?.use === "number" ? d.points.use : null,
@@ -203,6 +208,7 @@ export async function GET(req: Request) {
     updatedAt: 1,
     status: 1,
     payment: 1,
+    paymentAccounting: 1,
     points: 1,
     packageUsage: 1,
     lines: 1,
@@ -223,6 +229,7 @@ export async function GET(req: Request) {
 
   return NextResponse.json({
     items: items.map(serializeRecord),
+    canCorrectPayment: isSuperAdminRole(guard.admin.role),
     page,
     limit,
     total,
@@ -246,6 +253,22 @@ export async function POST(req: Request) {
       { message: "invalid body", issues: parsed.error.flatten() },
       { status: 400 },
     );
+  const inputPayment = parsed.data.payment;
+  if (inputPayment.status === "refunded") {
+    return NextResponse.json({ message: "새 기록을 환불 상태로 등록할 수 없습니다." }, { status: 400 });
+  }
+  let paid;
+  if (inputPayment.status === "paid") {
+    if (!Number.isSafeInteger(inputPayment.amount) || inputPayment.amount <= 0 || !inputPayment.paidAt) {
+      return NextResponse.json({ message: "결제금액과 실제 결제일을 입력해 주세요." }, { status: 400 });
+    }
+    try {
+      paid = newOfflinePayment(idempotencyKey, { ...inputPayment, paidAt: inputPayment.paidAt }, String(guard.admin._id), new Date());
+    } catch (error) {
+      if (error instanceof OfflinePaymentConflict) return NextResponse.json({ message: error.message }, { status: 400 });
+      throw error;
+    }
+  }
   if (!ObjectId.isValid(parsed.data.offlineCustomerId))
     return NextResponse.json({ message: "invalid customer" }, { status: 400 });
   const records = guard.db.collection("offline_service_records");
@@ -288,8 +311,9 @@ export async function POST(req: Request) {
         occurredAt: parsed.data.occurredAt ? new Date(parsed.data.occurredAt) : now,
         payment: {
           ...parsed.data.payment,
-          paidAt: parsed.data.payment.paidAt ? new Date(parsed.data.payment.paidAt) : undefined,
+          paidAt: paid?.occurredAt ?? undefined,
         },
+        ...(paid ? { paymentAccounting: { version: 1, revision: 1, paid, refund: null } } : {}),
         createdAt: now,
         updatedAt: now,
         createdBy: guard.admin._id,
@@ -312,6 +336,16 @@ export async function POST(req: Request) {
         },
         { session },
       );
+      if (paid) {
+        await appendAudit(guard.db, {
+          type: "offline_record_create",
+          actorId: guard.admin._id,
+          targetId: result.insertedId,
+          requestId: idempotencyKey,
+          message: "오프라인 결제완료 기록 등록",
+          diff: { paid },
+        }, req, session);
+      }
       recordId = result.insertedId;
       created = true;
     });
@@ -328,7 +362,7 @@ export async function POST(req: Request) {
   if (!recordId) {
     return NextResponse.json({ message: "offline customer not found" }, { status: 404 });
   }
-  if (created) {
+  if (created && !paid) {
     await appendAdminAudit(
       guard.db,
       {
