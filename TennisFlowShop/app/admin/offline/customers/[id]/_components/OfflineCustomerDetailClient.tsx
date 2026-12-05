@@ -1,5 +1,6 @@
 "use client";
 
+import { parseKstYmdBoundary } from "@/lib/date/kst";
 import { AdminSemanticBadge as Badge } from "@/components/admin/AdminSemanticBadge";
 import {
   AdminListBody,
@@ -550,6 +551,7 @@ type PackageFormState = {
 
 type PackageRefundFormState = {
   reason: string;
+  refundDate?: string;
   message?: string | null;
   messageType?: "success" | "error" | null;
 };
@@ -1052,6 +1054,12 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
   }
 
   async function handlePackageRefund(sale: OfflinePackageSaleSummary) {
+    if (!sale.canRefund || refundingPackageOrderId) return;
+    const refundedAt = parseKstYmdBoundary(packageRefundForms[sale.id]?.refundDate ?? "", "from")?.toISOString();
+    if (!refundedAt) {
+      updatePackageRefundForm(sale.id, { message: "실제 환불일을 입력해주세요.", messageType: "error" });
+      return;
+    }
     const reason = (packageRefundForms[sale.id]?.reason ?? "").trim();
     if (!reason) {
       updatePackageRefundForm(sale.id, {
@@ -1062,7 +1070,7 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
     }
     if (
       !window.confirm(
-        "이 오프라인 패키지 판매건을 환불 처리하시겠습니까? 실제 환불은 매장에서 별도로 처리해야 합니다.",
+        `매장에서 환불을 완료하셨나요? 원결제 ${formatCurrency(sale.price)}의 전액을 환불로 기록합니다.`,
       )
     )
       return;
@@ -1073,7 +1081,7 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
       await adminMutator(`/api/admin/offline/package-orders/${sale.id}/refund`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason }),
+        body: JSON.stringify({ reason, refundedAt, refundAmount: sale.price }),
       });
       updatePackageRefundForm(sale.id, {
         reason: "",
@@ -2143,6 +2151,12 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
                                               disabled={!sale.canRefund || isRefunding}
                                             />
                                           </div>
+                                          <label className="block">
+                                            <span className={adminTypography.bodyStrong}>실제 환불일</span>
+                                            <Input type="date" value={refundForm.refundDate ?? ""}
+                                              onChange={(event) => updatePackageRefundForm(sale.id, { refundDate: event.target.value })}
+                                              disabled={!sale.canRefund || isRefunding} />
+                                          </label>
                                           <Button
                                             type="button"
                                             size="sm"

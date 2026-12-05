@@ -159,6 +159,7 @@ export type OfflineRevenueBucket = {
   paidCount: number;
   refundedCount: number;
   pendingCount: number;
+  /** 조회 기간의 결제·환불·미결제 중 하나 이상에 해당하는 기록 수입니다. */
   totalCount: number;
   byMethod: Record<OfflinePaymentMethod, number>;
 };
@@ -183,4 +184,38 @@ export type OfflineRevenueSummary = {
     packageSalesPaidAmount: number;
     totalPaidAmount: number;
   }>;
+};
+
+export type OfflinePaymentFact<TDate = string> = {
+  key: string;
+  amount: number;
+  method: OfflinePaymentMethod;
+  occurredAt: TDate | null;
+  dateBasis: "confirmed" | "legacy_record_date";
+  recordedAt: TDate | null;
+  recordedBy: string | null;
+};
+
+export type OfflineRefundFact<TDate = string> = {
+  key: string;
+  paidKey: string;
+  amount: number;
+  occurredAt: TDate;
+  reason: string;
+  recordedAt: TDate;
+  recordedBy: string;
+};
+
+export type OfflinePaymentAccounting<TDate = string> = {
+  version: 1;
+  revision: number;
+  paid: OfflinePaymentFact<TDate> | null;
+  refund: OfflineRefundFact<TDate> | null;
+  corrected?: {
+    paid: OfflinePaymentFact<TDate> | null;
+    refund: OfflineRefundFact<TDate> | null;
+    reason: string;
+    recordedAt: TDate;
+    recordedBy: string;
+  };
 };

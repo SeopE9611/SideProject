@@ -1,4 +1,4 @@
-import { Db, ObjectId } from "mongodb";
+import { Db, ObjectId, type ClientSession } from "mongodb";
 
 export function parseClientMeta(req?: Request) {
   const xf = req?.headers.get("x-forwarded-for") ?? "";
@@ -16,7 +16,7 @@ type AuditBase = {
   requestId?: string | null;
 };
 
-export async function appendAudit(db: Db, entry: AuditBase, req?: Request) {
+export async function appendAudit(db: Db, entry: AuditBase, req?: Request, session?: ClientSession) {
   const { ip, ua } = parseClientMeta(req);
   const toId = (v: any) => (typeof v === "string" ? new ObjectId(v) : v);
   await db.collection("audits").insertOne({
@@ -29,5 +29,5 @@ export async function appendAudit(db: Db, entry: AuditBase, req?: Request) {
     ip,
     ua,
     createdAt: new Date(),
-  });
+  }, session ? { session } : undefined);
 }

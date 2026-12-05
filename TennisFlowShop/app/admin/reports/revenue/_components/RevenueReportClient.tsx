@@ -1131,7 +1131,7 @@ export default function RevenueReportClient() {
                   )}
                 </tbody>
               </table>
-              <p className={cn("mt-4", adminTypography.caption)}>일별·월별 오프라인 추이에는 결제금액만 제공됩니다. 합산 결제금액은 환불 차감 전입니다.</p>
+              <p className={cn("mt-4", adminTypography.caption)}>일별·월별 오프라인 추이에는 결제금액만 제공됩니다. 합산 결제금액은 환불 차감 전입니다. 오프라인 결제·환불 중 발생일이나 금액 근거가 부족한 이력은 집계에서 제외될 수 있습니다.</p>
             </CardContent>
           </Card>
         </>
