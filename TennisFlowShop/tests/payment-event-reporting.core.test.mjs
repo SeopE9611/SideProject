@@ -321,3 +321,65 @@ test("정산 live와 매출 리포트의 공개 금액 응답 계약을 유지�
   assert.equal(result.series[0].date, "2026-11-14");
   assert.equal(result.series[0].onlineRefundAmount, 35000);
 });
+
+test("실시간·스냅샷 CSV는 결제액·환불·순매출을 구분하고 추이 값 순서를 유지한다", () => {
+  const csv = load("app/api/admin/reports/revenue/_lib/revenueReportCsv.ts");
+  const report = {
+    range: { from: "2026-11-01", to: "2026-11-30", groupBy: "day" },
+    online: {
+      accountingBasis: "payment_events_v1",
+      paidAmount: 35000,
+      refundedAmount: 35000,
+      netAmount: 0,
+      count: 1,
+      bySource: { orders: 35000, stringingApplications: 0, packageOrders: 0, rentals: 0 },
+    },
+    offline: {
+      paidAmount: 94000,
+      refundedAmount: 0,
+      netAmount: 94000,
+      pendingAmount: 0,
+      recordsPaidAmount: 94000,
+      packageSalesPaidAmount: 0,
+      byMethod: { cash: 94000, card: 0, bank_transfer: 0, etc: 0 },
+    },
+    combinedPreview: { paidAmount: 129000, refundedAmount: 35000, netAmount: 94000, note: "정산 지급액 계산 미사용" },
+    series: [
+      { date: "2026-11-14", onlinePaidAmount: 35000, onlineRefundAmount: 10000, onlineNetAmount: 25000, offlinePaidAmount: 94000, combinedPaidAmount: 129000 },
+      { date: "2026-11-15", onlinePaidAmount: 0, onlineRefundAmount: 25000, onlineNetAmount: -25000, offlinePaidAmount: 0, combinedPaidAmount: 0 },
+    ],
+  };
+  const live = csv.buildRevenueReportCsv(report);
+  const snapshot = csv.buildRevenueReportSnapshotCsv(
+    { ...report, online: { ...report.online, accountingBasis: undefined } },
+    { yyyymm: "202611", status: "finalized" },
+  );
+  for (const exported of [live, snapshot]) {
+    assert.match(exported, /온라인 총결제액,35000,1,/);
+    assert.match(exported, /온라인 환불,35000,,/);
+    assert.match(exported, /온라인 순매출,0,,/);
+    assert.match(exported, /오프라인 순매출,94000,,/);
+    assert.match(exported, /합산 총결제액,129000,,/);
+    assert.match(exported, /합산 순매출,94000,,/);
+    assert.doesNotMatch(exported, /개인결제 환불/);
+    assert.deepEqual(exported.split("\r\n").slice(-4), [
+      "날짜,온라인 총결제액(원),온라인 환불(원),온라인 순매출(원),오프라인 결제금액(원),합산 결제금액(원)",
+      "2026-11-14,35000,10000,25000,94000,129000",
+      "2026-11-15,0,25000,-25000,0,0",
+      "",
+    ]);
+  }
+  assert.match(snapshot, /온라인 환불,35000,,저장 당시 집계 기준/);
+  const emptyAmounts = { paidAmount: 0, refundedAmount: 0, netAmount: 0 };
+  const monthly = csv.buildRevenueReportCsv({
+    ...report,
+    range: { ...report.range, groupBy: "month" },
+    online: { ...report.online, ...emptyAmounts, count: 0, bySource: { ...report.online.bySource, orders: 0 } },
+    offline: { ...report.offline, ...emptyAmounts, recordsPaidAmount: 0, byMethod: { ...report.offline.byMethod, cash: 0 } },
+    combinedPreview: { ...report.combinedPreview, ...emptyAmounts },
+    series: [],
+  });
+  assert.match(monthly, /그룹 기준,월별/);
+  assert.match(monthly, /합산 순매출,0,,/);
+  assert.deepEqual(monthly.split("\r\n").slice(-2), [live.split("\r\n").at(-4), ""]);
+});
