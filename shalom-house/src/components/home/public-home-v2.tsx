@@ -45,7 +45,9 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
   const posts = [...notices, ...activities]
     .toSorted((a, b) => b.publishedAt.localeCompare(a.publishedAt))
     .slice(0, 3);
-  const [featuredProgram, ...otherPrograms] = programs;
+  const featuredIndex = Math.max(0, programs.findIndex((program) => program.coverImage !== null));
+  const featuredProgram = programs[featuredIndex];
+  const otherPrograms = programs.filter((_, index) => index !== featuredIndex);
 
   const slides: readonly HomeV2Slide[] = [
     {
@@ -207,17 +209,25 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
                     </div>
                   </Link>
                 </li>
-                {otherPrograms.map((program) => (
-                  <li key={program.slug}>
-                    <Link href={`/life/programs/${program.slug}`} className={styles.homeProgramRow}>
-                      <div className={styles.programText}>
-                        <span className={styles.meta}>{program.category}</span>
-                        <h3>{program.title}</h3>
-                      </div>
-                      <HomeLinkIcon />
-                    </Link>
-                  </li>
-                ))}
+                {otherPrograms.map((program) => {
+                  const summary = program.summary.trim();
+                  const showSummary = summary !== "" && summary !== program.title.trim() && programs.some(
+                    (other) =>
+                      other.slug !== program.slug && other.category === program.category && other.title === program.title,
+                  );
+                  return (
+                    <li key={program.slug}>
+                      <Link href={`/life/programs/${program.slug}`} className={styles.homeProgramRow}>
+                        <div className={styles.programText}>
+                          <span className={styles.meta}>{program.category}</span>
+                          <h3>{program.title}</h3>
+                          {showSummary ? <p>{program.summary}</p> : null}
+                        </div>
+                        <HomeLinkIcon />
+                      </Link>
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p className={styles.empty}>
