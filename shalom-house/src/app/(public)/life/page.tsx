@@ -25,13 +25,11 @@ function GalleryStory({
   return (
     <article
       className={`grid min-w-0 grid-cols-1 items-start ${
-        featured
-          ? (single ? "gap-6 @2xl/gallery:grid-cols-2 @2xl/gallery:gap-9" : "gap-4")
-          : "gap-4 @2xs:grid-cols-[6rem_minmax(0,1fr)] @sm:grid-cols-[9rem_minmax(0,1fr)] @sm:gap-5"
+        single ? "gap-6 @2xl/gallery:grid-cols-2 @2xl/gallery:gap-9" : "gap-3"
       }`}
     >
       <Image
-        className={`w-full rounded-panel bg-surface-subtle object-cover ${featured ? "aspect-[3/2]" : "aspect-[4/3]"}`}
+        className="aspect-[3/2] w-full rounded-panel bg-surface-subtle object-cover"
         src={"/api/gallery/" + item.slug + "/media"}
         alt={item.altText}
         width={item.width}
@@ -44,7 +42,7 @@ function GalleryStory({
         <p className="text-safe-wrap text-small text-muted-foreground">
           {item.category} · <time dateTime={item.activityDate}>{formatPublicDate(item.activityDate)}</time>
         </p>
-        <h3 className={`mt-2 font-bold tracking-tight ${featured ? "text-xl sm:text-2xl" : "text-lg"}`}>
+        <h3 className={`mt-2 font-bold tracking-tight ${single ? "text-xl sm:text-2xl" : "text-lg sm:text-xl"}`}>
           <Link
             className="text-safe-wrap underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             href={"/life/gallery/" + item.slug}
@@ -103,22 +101,19 @@ export default async function LifePage() {
                 활동사진 전체보기
               </Link>
             </div>
-            <div
-              className={`mt-5 grid grid-cols-1 items-start gap-7 ${
-                galleries.length > 1 ? "@4xl/gallery:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] @4xl/gallery:gap-9" : ""
-              }`}
-            >
-              <GalleryStory item={galleries[0]} featured single={galleries.length === 1} />
-              {galleries.length > 1 ? (
-                <ul className="@container divide-y divide-border border-y border-border">
-                  {galleries.slice(1).map((item) => (
-                    <li key={item.slug} className="min-w-0 py-5 @max-sm:first:pt-0">
-                      <GalleryStory item={item} />
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
+            {galleries.length === 1 ? (
+              <div className="mt-5 grid grid-cols-1 items-start gap-7">
+                <GalleryStory item={galleries[0]} featured single />
+              </div>
+            ) : (
+              <ul className="mt-5 grid grid-cols-1 items-start gap-x-6 gap-y-7 @2xl/gallery:grid-cols-2">
+                {galleries.map((item, index) => (
+                  <li key={item.slug} className="min-w-0">
+                    <GalleryStory item={item} featured={index === 0} />
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         ) : galleryResult.status === "rejected" ? (
           <p className="text-safe-wrap border-b border-border pb-4 text-small" role="status">
