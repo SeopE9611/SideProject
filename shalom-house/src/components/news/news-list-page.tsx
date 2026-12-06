@@ -242,56 +242,76 @@ export async function NewsListPage({ basePath, title, description, fixedCategory
             />
           ) : (
             <ul>
-              {posts.map((post) => (
-                <li key={post.id} className="news-row border-b border-border">
-                  <article className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-5 gap-y-3 py-6 lg:grid-cols-[6rem_minmax(0,1fr)_7.5rem] lg:px-2 lg:py-7">
-                    <p className="min-w-0 text-small font-bold text-primary">
-                      {getNewsCategoryLabel(post.category)}
-                    </p>
-                    <time
-                      className="text-small text-muted-foreground tabular-nums lg:col-start-3 lg:row-start-1 lg:text-right"
-                      dateTime={post.publishedAt}
-                    >
-                      {formatPublicDate(post.publishedAt)}
-                    </time>
-                    <div
-                      className={`col-span-2 grid min-w-0 items-start gap-4 lg:col-span-1 lg:col-start-2 lg:row-start-1 ${post.category === "activity" && post.coverImage ? "sm:grid-cols-[minmax(0,1fr)_7rem]" : ""}`}
-                    >
-                      <div className="min-w-0">
-                        <h3 className="text-[1.2rem] leading-relaxed font-bold tracking-[-0.015em] sm:text-[1.35rem]">
-                          <Link
-                            className="text-safe-wrap underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                            href={`/news/${post.slug}?returnTo=${encodeURIComponent(queryHref(basePath, currentPage, q, fixedCategory ? undefined : category))}`}
-                          >
-                            {post.title}
-                          </Link>
-                        </h3>
-                        {post.summary.trim() && post.summary.trim() !== post.title.trim() ? (
-                          <p className="text-safe-wrap mt-2 max-w-3xl text-small leading-7 text-muted-foreground">
-                            {post.summary}
+              {posts.map((post) => {
+                const coverImage = fixedCategory !== "notice" && post.category === "activity" ? post.coverImage : null;
+                const rowClass = fixedCategory
+                  ? `grid gap-2 py-5 @lg:px-2 @lg:py-6 ${fixedCategory === "notice" ? "@lg:grid-cols-[minmax(0,1fr)_auto] @lg:items-start @lg:gap-x-6" : ""}`
+                  : "grid grid-cols-[minmax(0,1fr)_auto] gap-x-5 gap-y-3 py-6 lg:grid-cols-[6rem_minmax(0,1fr)_7.5rem] lg:px-2 lg:py-7";
+                const contentClass = fixedCategory
+                  ? `grid min-w-0 items-start gap-3 ${coverImage ? "@lg:grid-cols-[minmax(0,1fr)_9rem] @lg:gap-6" : ""}`
+                  : `col-span-2 grid min-w-0 items-start gap-4 lg:col-span-1 lg:col-start-2 lg:row-start-1 ${coverImage ? "sm:grid-cols-[minmax(0,1fr)_7rem]" : ""}`;
+                const publishedDate = (
+                  <time
+                    className={fixedCategory
+                      ? "text-safe-wrap block text-small text-muted-foreground tabular-nums"
+                      : "text-small text-muted-foreground tabular-nums lg:col-start-3 lg:row-start-1 lg:text-right"}
+                    dateTime={post.publishedAt}
+                  >
+                    {formatPublicDate(post.publishedAt)}
+                  </time>
+                );
+                return (
+                  <li key={post.id} className="news-row border-b border-border">
+                    <article className={rowClass}>
+                      {!fixedCategory ? (
+                        <>
+                          <p className="min-w-0 text-small font-bold text-primary">
+                            {getNewsCategoryLabel(post.category)}
                           </p>
-                        ) : null}
-                        {post.attachment ? (
-                          <p className="mt-2 inline-flex items-center gap-2 text-small font-semibold text-muted-foreground">
-                            <LineIcon name="file-text" size={17} />
-                            PDF 첨부
-                          </p>
+                          {publishedDate}
+                        </>
+                      ) : null}
+                      <div className={contentClass}>
+                        <div className="min-w-0">
+                          <h3 className="text-[1.2rem] leading-relaxed font-bold tracking-[-0.015em] sm:text-[1.35rem]">
+                            <Link
+                              className="text-safe-wrap underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                              href={`/news/${post.slug}?returnTo=${encodeURIComponent(queryHref(basePath, currentPage, q, fixedCategory ? undefined : category))}`}
+                            >
+                              {post.title}
+                            </Link>
+                          </h3>
+                          {fixedCategory === "activity" ? publishedDate : null}
+                          {post.summary.trim() && post.summary.trim() !== post.title.trim() ? (
+                            <p className="text-safe-wrap mt-2 max-w-3xl text-small leading-7 text-muted-foreground">
+                              {post.summary}
+                            </p>
+                          ) : null}
+                          {post.attachment ? (
+                            <p className="mt-2 inline-flex items-center gap-2 text-small font-semibold text-muted-foreground">
+                              <LineIcon name="file-text" size={17} />
+                              PDF 첨부
+                            </p>
+                          ) : null}
+                        </div>
+                        {coverImage ? (
+                          <Image
+                            className={fixedCategory === "activity"
+                              ? "aspect-[4/3] w-32 max-w-full object-cover @lg:w-full"
+                              : "aspect-[4/3] w-24 object-cover sm:w-28"}
+                            src={coverImage.src}
+                            alt={coverImage.altText}
+                            width={coverImage.width}
+                            height={coverImage.height}
+                            unoptimized
+                          />
                         ) : null}
                       </div>
-                      {post.category === "activity" && post.coverImage ? (
-                        <Image
-                          className="aspect-[4/3] w-24 object-cover sm:w-28"
-                          src={post.coverImage.src}
-                          alt={post.coverImage.altText}
-                          width={post.coverImage.width}
-                          height={post.coverImage.height}
-                          unoptimized
-                        />
-                      ) : null}
-                    </div>
-                  </article>
-                </li>
-              ))}
+                      {fixedCategory === "notice" ? publishedDate : null}
+                    </article>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
