@@ -169,9 +169,15 @@ function packageEvents(doc: Document) {
   // 판매 삽입 시에도 approvedAt이 들어간다. 환불 후에는 결제완료 이력이 원결제의 근거다.
   const confirmed = status === "paid" || (refunded && Array.isArray(doc.history) &&
     doc.history.some((entry: unknown) => isObject(entry) && entry.status === "결제완료"));
-  const payment = confirmed ? occurrence(amount, approvedAt) : null;
-  const refund = refunded
-    ? occurrence(doc.refundAmount ?? doc.meta?.offlineRefundAmount, doc.refundedAt ?? doc.meta?.offlineRefundedAt)
+  // 패키지 판매는 일반 작업과 달리 무료 및 유한한 소수 금액을 허용한다.
+  const at = parsePaymentEventDate(approvedAt);
+  const payment = confirmed && at && typeof amount === "number" && Number.isFinite(amount) && amount >= 0
+    ? { amount, at }
+    : null;
+  const refundAt = parsePaymentEventDate(doc.refundedAt ?? doc.meta?.offlineRefundedAt);
+  const refundAmount = doc.refundAmount ?? doc.meta?.offlineRefundAmount;
+  const refund = refunded && refundAt && typeof refundAmount === "number" && Number.isFinite(refundAmount) && refundAmount > 0
+    ? { amount: refundAmount, at: refundAt }
     : null;
   const consistentRefund = refund && (!payment ||
     (refund.amount === payment.amount && toKstYmd(refund.at) >= toKstYmd(payment.at)));

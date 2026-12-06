@@ -532,6 +532,21 @@ test("패키지 환불 후에도 확인된 원결제를 유지하며 발급 실�
   assert.equal(dec.packageSales.issueFailedCount, 0);
 });
 
+test("무료 패키지는 결제 건수에 남기고 0원 환불은 금전 이벤트에 포함하지 않는다", async () => {
+  const base = { meta: { source: "offline_admin" }, paymentInfo: { approvedAt: novemberPaid.occurredAt } };
+  const packages = [
+    { ...base, totalPrice: 0, paymentStatus: "결제완료" },
+    { ...base, totalPrice: 0, paymentStatus: "환불", history: [{ status: "결제완료" }], refundedAt: decemberRefund.occurredAt, refundAmount: 0 },
+    { ...base, totalPrice: 12.5, paymentStatus: "환불", history: [{ status: "결제완료" }], refundedAt: decemberRefund.occurredAt, refundAmount: 12.5 },
+  ];
+  const nov = await offlinePeriod("2026-11-01", "2026-11-30", { packages });
+  const dec = await offlinePeriod("2026-12-01", "2026-12-31", { packages });
+  assert.deepEqual(figures(nov.total), [12.5, 0, 12.5, 3]);
+  assert.equal(nov.total.paidCount, 3);
+  assert.deepEqual(figures(dec.total), [0, 12.5, -12.5, 1]);
+  assert.equal(dec.total.refundedCount, 1);
+});
+
 test("실시간 리포트와 CSV는 환불만 있는 오프라인 월의 음수 순매출을 사용하고 추이 계약을 유지한다", async () => {
   const liveReport = load("app/api/admin/reports/revenue/_lib/buildRevenueReport.ts", {
     "@/app/api/admin/offline/_lib/revenueSummary": offline,
