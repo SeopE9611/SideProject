@@ -102,6 +102,12 @@ export default async function ProgramDetailPage({ params }: { params: Promise<{ 
           metadata={metadata}
         />
         <div className="max-w-content">
+          <section className="mt-6 rounded-panel bg-paper p-4 sm:p-5" aria-labelledby="program-purpose">
+            <h2 id="program-purpose" className="text-heading font-bold">
+              목적
+            </h2>
+            <p className="text-safe-wrap mt-2 whitespace-pre-wrap text-body leading-8">{program.purpose}</p>
+          </section>
           {program.coverImage ? (
             <Image
               src={program.coverImage.src}
@@ -112,12 +118,6 @@ export default async function ProgramDetailPage({ params }: { params: Promise<{ 
               unoptimized
             />
           ) : null}
-          <section className="mt-7" aria-labelledby="program-purpose">
-            <h2 id="program-purpose" className="text-heading font-bold">
-              목적
-            </h2>
-            <p className="text-safe-wrap mt-3 whitespace-pre-wrap text-body leading-8">{program.purpose}</p>
-          </section>
           <section className="my-7" aria-labelledby="program-body">
             <h2 id="program-body" className="text-heading font-bold">
               활동 내용
