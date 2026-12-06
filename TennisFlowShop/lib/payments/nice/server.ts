@@ -182,6 +182,7 @@ export async function approveNicePaymentByTid(params: {
   clientKey: string;
   secretKey: string;
   apiBaseUrl?: string;
+  quiet?: boolean;
 }): Promise<Record<string, string>> {
   if (process.env.PORTFOLIO_DEMO_MODE === "true") throw Object.assign(new Error("포트폴리오 데모에서는 실제 결제를 진행하지 않습니다."), { code: "PORTFOLIO_DEMO_PAYMENT_DISABLED", status: 403 });
   const raw = await requestNicePayment({
@@ -191,6 +192,7 @@ export async function approveNicePaymentByTid(params: {
     clientKey: params.clientKey,
     secretKey: params.secretKey,
     apiBaseUrl: params.apiBaseUrl,
+    quiet: params.quiet,
   });
   return raw;
 }
@@ -200,6 +202,7 @@ export async function getNicePaymentByTid(params: {
   clientKey: string;
   secretKey: string;
   apiBaseUrl?: string;
+  quiet?: boolean;
 }): Promise<Record<string, string>> {
   if (process.env.PORTFOLIO_DEMO_MODE === "true") throw Object.assign(new Error("포트폴리오 데모에서는 실제 결제를 진행하지 않습니다."), { code: "PORTFOLIO_DEMO_PAYMENT_DISABLED", status: 403 });
   return requestNicePayment({
@@ -208,7 +211,20 @@ export async function getNicePaymentByTid(params: {
     clientKey: params.clientKey,
     secretKey: params.secretKey,
     apiBaseUrl: params.apiBaseUrl,
+    quiet: params.quiet,
   });
+}
+
+export async function getNicePaymentByOrderId(params: {
+  orderId: string;
+  orderDate: string;
+  clientKey: string;
+  secretKey: string;
+  apiBaseUrl?: string;
+}) {
+  if (process.env.PORTFOLIO_DEMO_MODE === "true") throw Object.assign(new Error("포트폴리오 데모에서는 실제 결제를 진행하지 않습니다."), { code: "PORTFOLIO_DEMO_PAYMENT_DISABLED", status: 403 });
+  if (!/^\d{8}$/.test(params.orderDate)) throw new Error("NICE_ORDER_DATE_REQUIRED");
+  return requestNicePayment({ ...params, method: "GET", quiet: true });
 }
 
 export async function cancelNicePaymentByTid(params: {
@@ -219,6 +235,7 @@ export async function cancelNicePaymentByTid(params: {
   clientKey: string;
   secretKey: string;
   apiBaseUrl?: string;
+  quiet?: boolean;
 }): Promise<Record<string, string>> {
   if (process.env.PORTFOLIO_DEMO_MODE === "true") throw Object.assign(new Error("포트폴리오 데모에서는 실제 결제를 진행하지 않습니다."), { code: "PORTFOLIO_DEMO_PAYMENT_DISABLED", status: 403 });
   const body: Record<string, unknown> = {
@@ -242,20 +259,22 @@ export async function cancelNicePaymentByTid(params: {
     clientKey: params.clientKey,
     secretKey: params.secretKey,
     apiBaseUrl: params.apiBaseUrl,
+    quiet: params.quiet,
   });
 }
 
 async function requestNicePayment(params: {
   method: "GET" | "POST";
-  tid: string;
   body?: Record<string, unknown>;
   action?: "cancel";
   clientKey: string;
   secretKey: string;
   apiBaseUrl?: string;
-}): Promise<Record<string, string>> {
+  quiet?: boolean;
+} & ({ tid: string; orderId?: never } | { orderId: string; orderDate: string; method: "GET"; tid?: never; action?: never })): Promise<Record<string, string>> {
   const tid = String(params.tid ?? "").trim();
-  if (!tid) throw new Error("NICE_TID_REQUIRED");
+  const orderId = params.orderId?.trim();
+  if (!tid && !orderId) throw new Error(params.orderId === undefined ? "NICE_TID_REQUIRED" : "NICE_ORDER_ID_REQUIRED");
 
   const endpointBase = (
     params.apiBaseUrl ||
@@ -265,11 +284,13 @@ async function requestNicePayment(params: {
     .trim()
     .replace(/\/+$/, "");
   const actionSuffix = params.action ? `/${params.action}` : "";
-  const url = `${endpointBase}/${encodeURIComponent(tid)}${actionSuffix}`;
+  const url = params.orderId !== undefined
+    ? `${endpointBase}/find/${encodeURIComponent(params.orderId.trim())}?orderDate=${params.orderDate}`
+    : `${endpointBase}/${encodeURIComponent(tid)}${actionSuffix}`;
 
   const requestBody = params.method === "POST" ? (params.body ?? {}) : undefined;
 
-  if (process.env.NODE_ENV !== "production") {
+  if (!params.quiet && process.env.NODE_ENV !== "production") {
     console.info("[nicepay][request]", {
       method: params.method,
       action: params.action ?? null,
@@ -305,7 +326,7 @@ async function requestNicePayment(params: {
 
   const raw = toRecordString(parsed);
 
-  if (process.env.NODE_ENV !== "production") {
+  if (!params.quiet && process.env.NODE_ENV !== "production") {
     console.info("[nicepay][response]", {
       httpStatus: response.status,
       ok: response.ok,

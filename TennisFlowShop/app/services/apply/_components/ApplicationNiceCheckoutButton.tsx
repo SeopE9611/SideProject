@@ -124,7 +124,7 @@ export default function ApplicationNiceCheckoutButton({
         buyerEmail: prepared.nice.buyerEmail,
         fnError: (result: any) => {
           onPaymentFlowEnd?.();
-          setInlineError(String(result?.errorMsg || result?.message || "결제가 취소되었습니다."));
+          setInlineError(String(result?.errorMsg || result?.message || "결제창이 종료되었습니다. 신청 내역을 확인해주세요."));
           setLoading(false);
         },
       });

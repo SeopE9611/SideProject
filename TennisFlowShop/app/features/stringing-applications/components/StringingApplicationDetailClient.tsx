@@ -79,6 +79,7 @@ import {
 import { readCancelRequestError } from "@/lib/cancel-request/refund-account-client";
 import { bankLabelMap, stringColorLabel } from "@/lib/constants";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
+import { adminMutator } from "@/lib/admin/adminFetcher";
 import { formatGaugeLabel } from "@/lib/formatGaugeLabel";
 import { normalizeOrderShippingMethod } from "@/lib/order-shipping";
 import { getStringingPaymentMethodDisplayLabel } from "@/lib/payments/stringing-payment-method-display";
@@ -163,6 +164,7 @@ interface ApplicationDetail {
   submittedAt?: string;
   status: string;
   paymentStatus?: string | null;
+  nicePaymentCheckAvailable?: boolean;
   paymentSource?: string | null;
   linkedPayment?: {
     source: "order" | "rental" | "application" | "package" | null;
@@ -770,13 +772,15 @@ export default function StringingApplicationDetailClient({
     if (!data?.id || isSyncingNice) return;
     setIsSyncingNice(true);
     try {
-      const res = await fetch(`/api/applications/stringing/${data.id}/payment-sync`, {
+      const json = await adminMutator<{ success?: boolean; code?: string; pgStatus?: string; error?: string }>(`/api/applications/stringing/${data.id}/payment-sync`, {
         method: "POST",
-        credentials: "include",
       });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json?.success) {
+      if (!json?.success) {
         throw new Error(json?.error || "PG 상태 재동기화에 실패했습니다.");
+      }
+      if (json.code === "PAYMENT_LOOKUP_ONLY") {
+        showSuccessToast(`PG 조회 결과: ${json.pgStatus || "확인 필요"}. 신청서 결제 상태는 변경되지 않았습니다.`);
+        return;
       }
       await mutate();
       showSuccessToast("결제 상태 재동기화를 완료했습니다.");
@@ -1173,7 +1177,7 @@ export default function StringingApplicationDetailClient({
     !readOnly &&
     !isLinkedPayment &&
     normalizedPaymentProvider === "nicepay" &&
-    Boolean(String(linkedPayment?.tid ?? "").trim());
+    (Boolean(String(linkedPayment?.tid ?? "").trim()) || data.nicePaymentCheckAvailable === true);
   const needsCancelRefundAccount =
     !packageApplied && paymentStatus === "결제완료" && normalizedPaymentProvider !== "nicepay";
   const noCancelRefundAccountMessage = packageApplied

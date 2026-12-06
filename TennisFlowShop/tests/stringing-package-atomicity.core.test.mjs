@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Buffer } from "node:buffer";
 import { Socket } from "node:net";
 import vm from "node:vm";
 import ts from "typescript";
@@ -22,7 +23,7 @@ function load(path, stubs = {}) {
   });
   const compiledModule = { exports: {} };
   vm.runInNewContext(`(function(require,module,exports){${outputText}\n})`, {
-    Response, Request, URL, Date, console: { error() {}, warn() {}, log() {} },
+    Response, Request, URL, URLSearchParams, Date, console: { error() {}, warn() {}, log() {} },
     process: { env: { NICEPAY_CLIENT_KEY: "synthetic", NICEPAY_SECRET_KEY: "synthetic" } },
   })((id) => {
     assert.ok(Object.hasOwn(stubs, id), `unstubbed dependency: ${id}`);
@@ -742,6 +743,293 @@ test("관리자 수동 재고 수정은 저장된 최신 값과 비교한다", a
 });
 
 const offlineKst = load("lib/date/kst.ts");
+
+function stringingNiceFixture(overrides = {}) {
+  const routeRoot = "app/api/payments/nice/stringing";
+  const amount = 12000;
+  const tid = "syntheticApprovalTid";
+  const authToken = "syntheticAuthentication";
+  const clientId = "synthetic";
+  const sign = (material) => createHash("sha256").update(material + "synthetic").digest("hex");
+  const m = model({
+    stringing_applications: [{
+      _id: appId, userId, status: "검토 중", totalPrice: amount, servicePaid: false,
+      paymentStatus: "결제대기", paymentMethod: "nicepay", paymentInfo: { provider: "nicepay", status: "결제대기" },
+      nicePaymentAttempt: { status: "unstarted" }, ...overrides,
+    }],
+    toss_payment_sessions: [],
+  });
+  const collection = (name) => m.db.collection(name);
+  const sessions = { tossPaymentSessions: () => collection("toss_payment_sessions"), ensureTossPaymentSessionIndexes: async () => {} };
+  const app = () => m.data.stringing_applications[0];
+  const response = (orderId, data = {}) => {
+    const raw = {
+      resultCode: "0000", tid, orderId, amount: String(amount), balanceAmt: String(amount), status: "paid",
+      ediDate: "2026-11-30T15:01:00+09:00", paidAt: "2026-11-30T15:00:00+09:00", ...data,
+    };
+    return { ...raw, signature: sign(raw.tid + raw.amount + raw.ediDate) };
+  };
+  const state = {
+    approve: async () => response(app().nicePaymentAttempt.orderId),
+    cancel: async () => response(app().nicePaymentAttempt.orderId, {
+      status: "cancelled", balanceAmt: "0", cancelledAt: "2026-11-30T15:01:00+09:00",
+    }),
+    allowAccess: true,
+    allowCsrf: true,
+    lookups: [],
+  };
+  const nice = {
+    createNiceOrderId: () => String(new ObjectId()),
+    buildNiceOrderName: () => "스트링 장착 서비스",
+    approveNicePaymentByTid: async () => {
+      m.pg++;
+      assert.equal(app().nicePaymentAttempt.status, "approving");
+      assert.equal(app().nicePaymentAttempt.tid, tid);
+      assert.ok(app().nicePaymentAttempt.approvalStartedAt instanceof Date);
+      assert.equal(m.data.toss_payment_sessions.at(-1).paymentKey, tid);
+      return state.approve();
+    },
+    cancelNicePaymentByTid: async () => {
+      m.effects++;
+      assert.equal(app().nicePaymentAttempt.status, "cancel_pending");
+      return state.cancel();
+    },
+    extractNiceCardInfo: () => null,
+    extractNiceEasyPayProvider: () => "",
+    getNicePaymentByOrderId: async ({ orderId, orderDate }) => {
+      state.lookups.push({ orderId, orderDate });
+      return response(orderId);
+    },
+    getNicePaymentByTid: async ({ tid }) => {
+      state.lookups.push({ tid });
+      return response(app().nicePaymentAttempt.orderId);
+    },
+  };
+  const attempt = load("lib/payments/nice/stringing-attempt.ts", {
+    "node:crypto": { createHash, timingSafeEqual }, "node:buffer": { Buffer }, mongodb: { ObjectId },
+    "@/app/features/stringing-applications/lib/collection": load("app/features/stringing-applications/lib/collection.ts"),
+    "@/app/features/stringing-applications/lib/visitReservationGuard": { guardVisitReservation: async ({ session }) => assert.ok(session.inTransaction()) },
+    "@/lib/date/payment-event-date": load("lib/date/payment-event-date.ts"),
+    "@/lib/payments/toss/session": sessions,
+  });
+  const dependencies = {
+    "@/lib/mongodb": { default: Promise.resolve(m.db.client) },
+    "@/lib/payments/nice/server": nice,
+    "@/lib/payments/nice/stringing-attempt": attempt,
+    "@/lib/payments/toss/session": sessions,
+    "next/server": { NextResponse: { json: Response.json, redirect: (url, options) => Response.redirect(url, options.status) } },
+    mongodb: { ObjectId },
+  };
+  const prepareRoute = load(`${routeRoot}/prepare/route.ts`, {
+    ...dependencies,
+    "@/app/api/applications/stringing/_helpers/access-gate": {
+      canAccessStringingApplicationById: async () => state.allowAccess
+        ? { ok: true, ownerUserId: String(userId) } : { ok: false, response: Response.json({}, { status: 403 }) },
+    },
+    "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
+    "@/lib/getBaseUrl": { getBaseUrl: () => "https://synthetic.invalid" },
+  }).POST;
+  const returnRoute = load(`${routeRoot}/return/route.ts`, {
+    ...dependencies, "@/lib/status/flow-status": load("lib/status/flow-status.ts"),
+  }).POST;
+  const syncRoute = load("app/api/applications/stringing/[id]/payment-sync/route.ts", {
+    ...dependencies,
+    "next/headers": { cookies: async () => new Map([["accessToken", { value: "test-access" }]]) },
+    "@/lib/auth.utils": { verifyAccessToken: () => ({ sub: String(userId), role: "admin" }) },
+    "@/lib/admin/portfolio-demo-readonly.server": { getPortfolioDemoAdminMutationBlock: () => null },
+    "@/lib/admin/verifyAdminCsrf": { verifyAdminCsrf: () => state.allowCsrf
+      ? { ok: true } : { ok: false, res: Response.json({}, { status: 403 }) } },
+    "@/lib/date/kst": offlineKst,
+  }).POST;
+  const post = (body) => new Request("https://synthetic.invalid/payment", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const prepare = () => prepareRoute(post({ applicationId: String(appId) }));
+  const returned = (orderId, fields = {}) => returnRoute(post({
+    authResultCode: "0000", clientId, tid, orderId, amount, authToken,
+    signature: sign(authToken + clientId + amount), ...fields,
+  }));
+  const expire = () => {
+    const expired = new Date(Date.now() - 1000);
+    app().nicePaymentAttempt.expiresAt = expired;
+    m.data.toss_payment_sessions.at(-1).expiresAt = expired;
+  };
+  const sync = () => syncRoute(post({}), { params: Promise.resolve({ id: String(appId) }) });
+  return { m, app, prepare, returned, expire, state, response, sync };
+}
+
+const returnCode = (res) => new URL(res.headers.get("location")).searchParams.get("paymentError");
+
+test("동시 Prepare는 한 세션만 만들고 응답 유실이나 결제창 종료로 새 시도를 발급하지 않는다", async () => {
+  const { m, prepare, app } = stringingNiceFixture();
+  const responses = await Promise.all([prepare(), prepare()]);
+  assert.deepEqual(responses.map((res) => res.status).sort(), [200, 409]);
+  assert.equal((await responses.find((res) => res.status === 409).json()).code, "PAYMENT_ATTEMPT_ACTIVE");
+  assert.equal((await (await prepare()).json()).code, "PAYMENT_ATTEMPT_ACTIVE");
+  assert.equal(m.data.toss_payment_sessions.length, 1);
+  assert.equal(app().nicePaymentAttempt.status, "ready");
+  assert.equal(m.pg, 0);
+});
+
+test("결제 세션 삽입 실패 시 신청서 선점도 롤백된다", async () => {
+  const { m, app, prepare } = stringingNiceFixture();
+  m.fail = (name) => name === "toss_payment_sessions";
+  assert.equal((await prepare()).status, 500);
+  assert.equal(app().nicePaymentAttempt.status, "unstarted");
+  assert.equal(m.data.toss_payment_sessions.length, 0);
+  m.fail = null;
+  assert.equal((await prepare()).status, 200);
+});
+
+test("승인 전 증거 저장 실패와 인증 가맹점·주문·금액·서명 불일치는 PG에 도달하지 않는다", async () => {
+  const { m, app, prepare, returned } = stringingNiceFixture();
+  const { nice } = await (await prepare()).json();
+  for (const fields of [{ clientId: "other" }, { orderId: "other" }, { amount: 12000.1 }, { signature: "wrong" }]) {
+    assert.ok(returnCode(await returned(nice.orderId, fields)));
+    assert.equal(app().nicePaymentAttempt.status, "ready");
+  }
+  m.fail = (name, update) => name === "toss_payment_sessions" && update.$set?.status === "approving";
+  assert.equal(returnCode(await returned(nice.orderId)), "PAYMENT_CHECK_REQUIRED");
+  assert.equal(app().nicePaymentAttempt.status, "ready");
+  assert.equal(m.pg, 0);
+});
+
+test("검증된 승인 거절과 응답 유실·불일치를 구분해 결과 불명은 재결제를 막는다", async () => {
+  for (const scenario of ["declined", "network", "identity", "amount", "missing"]) {
+    const { m, app, prepare, returned, state, response } = stringingNiceFixture();
+    const { nice } = await (await prepare()).json();
+    state.approve = async () => {
+      if (scenario === "network") throw new Error("network");
+      if (scenario === "declined") return response(nice.orderId, {
+        resultCode: "3001", status: "failed", failedAt: "2026-11-30T15:00:00+09:00",
+      });
+      if (scenario === "identity") return response("other-order");
+      if (scenario === "amount") return response(nice.orderId, { amount: "12001" });
+      return { resultCode: "0000" };
+    };
+    assert.equal(returnCode(await returned(nice.orderId)), scenario === "declined" ? "APPROVAL_DECLINED" : "APPROVAL_RESULT_UNKNOWN");
+    assert.equal(app().nicePaymentAttempt.status, scenario === "declined" ? "declined" : "approval_unknown");
+    assert.equal(app().servicePaid, false);
+    assert.equal((await prepare()).status, scenario === "declined" ? 200 : 409);
+    assert.equal(m.pg, 1);
+  }
+});
+
+test("승인 후 내부 반영 오류는 승인 증거를 유지하며 재승인과 자동 취소를 막는다", async () => {
+  const { m, app, prepare, returned } = stringingNiceFixture();
+  const { nice } = await (await prepare()).json();
+  m.fail = (name, update) => name === "toss_payment_sessions" && update.$set?.status === "approved";
+  assert.equal(returnCode(await returned(nice.orderId)), "PAYMENT_CHECK_REQUIRED");
+  assert.equal(app().nicePaymentAttempt.status, "approved_unapplied");
+  assert.ok(app().nicePaymentAttempt.approvedAt instanceof Date);
+  assert.equal(app().servicePaid, false);
+  assert.equal((await prepare()).status, 409);
+  assert.equal(returnCode(await returned(nice.orderId)), "PAYMENT_CHECK_REQUIRED");
+  assert.equal(m.pg, 1);
+  assert.equal(m.effects, 0);
+});
+
+test("자동 취소는 승인 증거와 전체 취소 확인을 요구하며 결과 불명 시 재시도를 막는다", async () => {
+  for (const scenario of ["success", "declined", "network"]) {
+    const { m, app, prepare, returned, state, response } = stringingNiceFixture();
+    const { nice } = await (await prepare()).json();
+    state.approve = async () => {
+      app().totalPrice += 1;
+      return response(nice.orderId);
+    };
+    if (scenario === "declined") state.cancel = async () => response(nice.orderId, { resultCode: "9999" });
+    if (scenario === "network") state.cancel = async () => { throw new Error("network"); };
+    const expected = { success: ["AUTO_CANCEL_CONFIRMED", "canceled"], declined: ["AUTO_CANCEL_FAILED", "cancel_failed"], network: ["AUTO_CANCEL_RESULT_UNKNOWN", "cancel_unknown"] }[scenario];
+    assert.equal(returnCode(await returned(nice.orderId)), expected[0]);
+    assert.equal(app().nicePaymentAttempt.status, expected[1]);
+    assert.equal(app().servicePaid, false);
+    assert.equal((await prepare()).status, scenario === "success" ? 200 : 409);
+    assert.equal(m.pg, 1);
+    assert.equal(m.effects, 1);
+  }
+});
+
+test("만료·Prepare·늦은 Return 경합에서 이전 결제 시도는 승인되지 않는다", async () => {
+  const { m, app, prepare, returned, expire } = stringingNiceFixture();
+  const { nice } = await (await prepare()).json();
+  expire();
+  const [oldReturn, replacement] = await Promise.all([returned(nice.orderId), prepare()]);
+  assert.ok(["SESSION_EXPIRED", "PAYMENT_CHECK_REQUIRED"].includes(returnCode(oldReturn)));
+  assert.equal(replacement.status, 200);
+  assert.equal(m.data.toss_payment_sessions[0].status, "expired");
+  assert.equal(app().nicePaymentAttempt.status, "ready");
+  assert.notEqual(app().nicePaymentAttempt.orderId, nice.orderId);
+  assert.equal(returnCode(await returned(nice.orderId)), "PAYMENT_CHECK_REQUIRED");
+  assert.equal(m.pg, 0);
+});
+
+test("승인·취소 요청·새 시도가 경합해도 오래된 결과가 신청서를 덮어쓰지 않는다", async () => {
+  const { m, app, prepare, returned, state, response } = stringingNiceFixture();
+  const { nice } = await (await prepare()).json();
+  state.approve = async () => {
+    assert.equal((await prepare()).status, 409);
+    assert.equal(returnCode(await returned(nice.orderId)), "PAYMENT_CHECK_REQUIRED");
+    app().cancelRequest = { status: "requested" };
+    return response(nice.orderId);
+  };
+  assert.equal(returnCode(await returned(nice.orderId)), "PAYMENT_CHECK_REQUIRED");
+  assert.equal(app().nicePaymentAttempt.status, "approved_unapplied");
+  assert.equal(app().cancelRequest.status, "requested");
+  assert.equal(app().servicePaid, false);
+  assert.equal(m.pg, 1);
+  assert.equal(m.effects, 0);
+});
+
+test("정상 승인은 한 번만 반영하고 레거시·세션 유실·권한 없음은 새 시도를 막는다", async () => {
+  const { m, app, prepare, returned, state } = stringingNiceFixture();
+  state.allowAccess = false;
+  assert.equal((await prepare()).status, 403);
+  state.allowAccess = true;
+  const { nice } = await (await prepare()).json();
+  const results = await Promise.all([returned(nice.orderId), returned(nice.orderId)]);
+  assert.ok(results.some((res) => new URL(res.headers.get("location")).pathname === "/services/success"));
+  assert.equal(new URL((await returned(nice.orderId)).headers.get("location")).pathname, "/services/success");
+  assert.equal(m.pg, 1);
+  assert.equal(app().servicePaid, true);
+  assert.equal(app().paymentInfo.approvedAt.toISOString(), "2026-11-30T06:00:00.000Z");
+  assert.equal(m.data.toss_payment_sessions[0].niceAuthRaw, undefined);
+  assert.equal((await prepare()).status, 409);
+
+  const legacy = stringingNiceFixture({ nicePaymentAttempt: undefined });
+  assert.equal((await legacy.prepare()).status, 409);
+  const missing = stringingNiceFixture();
+  assert.equal((await missing.prepare()).status, 200);
+  missing.m.data.toss_payment_sessions = [];
+  assert.equal((await missing.prepare()).status, 409);
+});
+
+test("단독 신청 PG 대사는 주문번호 또는 승인 식별자로 조회하되 불명 상태의 결제를 반영하지 않는다", async () => {
+  const { app, prepare, returned, state, sync } = stringingNiceFixture();
+  const { nice } = await (await prepare()).json();
+  state.allowCsrf = false;
+  assert.equal((await sync()).status, 403);
+  assert.equal(state.lookups.length, 0);
+  state.allowCsrf = true;
+  const lookup = await (await sync()).json();
+  assert.equal(lookup.code, "PAYMENT_LOOKUP_ONLY");
+  assert.equal(lookup.pgStatus, "paid");
+  assert.equal(lookup.tid, undefined);
+  assert.deepEqual(state.lookups, [{
+    orderId: nice.orderId, orderDate: offlineKst.toKstYmd(app().nicePaymentAttempt.createdAt).replace(/-/g, ""),
+  }]);
+  state.approve = async () => { throw new Error("network"); };
+  assert.equal(returnCode(await returned(nice.orderId)), "APPROVAL_RESULT_UNKNOWN");
+  assert.equal((await (await sync()).json()).code, "PAYMENT_LOOKUP_ONLY");
+  assert.deepEqual(state.lookups.at(-1), { tid: app().nicePaymentAttempt.tid });
+  assert.equal(app().nicePaymentAttempt.status, "approval_unknown");
+  assert.equal(app().servicePaid, false);
+  assert.equal(app().paymentStatus, "결제대기");
+
+  const legacy = stringingNiceFixture({ nicePaymentAttempt: undefined });
+  assert.equal((await legacy.sync()).status, 400);
+  assert.equal(legacy.state.lookups.length, 0);
+});
+
 const offlineAccounting = load("lib/offline/payment-accounting.ts", {
   "@/lib/date/kst": offlineKst,
   "@/lib/date/payment-event-date": load("lib/date/payment-event-date.ts"),

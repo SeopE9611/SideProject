@@ -1746,11 +1746,11 @@ export default function StringServiceApplyPage() {
                   className="mb-4 border-destructive/30 bg-destructive/10 text-ui-body-sm text-destructive"
                   padding="sm"
                 >
-                  <p className="font-semibold">카드/간편결제가 완료되지 않았습니다.</p>
+                  <p className="font-semibold">카드/간편결제 처리 내역을 확인해주세요.</p>
                   <p className="mt-1">
                     {failedPaymentApplicationId
-                      ? "신청서는 저장되었으며, 결제만 다시 진행하거나 매장에 문의해 주세요."
-                      : "결제 상태를 확인할 수 없습니다. 다시 시도하거나 매장에 문의해 주세요."}
+                      ? "신청 내역에서 결제 상태를 확인해주세요. 결과를 확인할 때까지 중복 결제하지 마세요."
+                      : "결제 결과를 확인할 수 없으면 매장에 문의해 주세요."}
                   </p>
                   {paymentErrorMessage ? (
                     <p className="mt-1 text-ui-label opacity-80">{paymentErrorMessage}</p>

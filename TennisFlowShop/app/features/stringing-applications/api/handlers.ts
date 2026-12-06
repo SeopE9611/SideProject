@@ -558,7 +558,18 @@ function requiresStandaloneNiceCancellation(appDoc: Document): boolean {
 function isStandaloneNiceCancelLocked(appDoc: Document): boolean {
   const claim = appDoc.cancelRequest?.pgCancelClaim;
   return ["processing", "needs_reconciliation", "pg_canceled"].includes(claim?.status) ||
-    Boolean(claim?.postAttemptedAt);
+    Boolean(claim?.postAttemptedAt) || hasUnresolvedStringingNiceApproval(appDoc);
+}
+
+function hasUnresolvedStringingNiceApproval(appDoc: Document): boolean {
+  return ["approving", "approval_unknown", "approved_unapplied", "cancel_pending", "cancel_failed", "cancel_unknown"]
+    .includes(appDoc.nicePaymentAttempt?.status);
+}
+
+function hasUntrackedStringingNicePayment(appDoc: Document): boolean {
+  return isStandaloneStringingApplication(appDoc) && appDoc.paymentMethod === "nicepay" &&
+    normalizePaymentProvider(appDoc.paymentInfo?.provider) === "nicepay" && !appDoc.nicePaymentAttempt &&
+    appDoc.paymentStatus === "결제대기";
 }
 
 function standaloneNiceCancelConflict(message = "결제 취소 상태가 변경되었습니다. 최신 상태를 확인해주세요.") {
@@ -585,7 +596,7 @@ function stringingCancellationSnapshot(expected: Document): Document {
   const snapshot: Document = { _id: expected._id };
   for (const key of [
     "status", "orderId", "rentalId", "paymentSource", "cancelRequest",
-    "paymentStatus", "paymentInfo", "totalPrice", "servicePaid", "packageApplied", "packagePassId",
+    "paymentStatus", "paymentInfo", "totalPrice", "servicePaid", "packageApplied", "packagePassId", "nicePaymentAttempt",
     "meta", "stockDeduction", "stockRestore", "stringDetails", "stringItems", "updatedAt",
   ]) snapshot[key] = expected[key] ?? null;
   return snapshot;
@@ -596,6 +607,7 @@ async function withStandaloneCancelTransaction<T>(
 ): Promise<T> {
   if (!isStandaloneStringingApplication(expected) ||
       !["draft", "검토 중", "접수완료"].includes(String(expected.status)) ||
+      hasUntrackedStringingNicePayment(expected) ||
       (isStandaloneNiceCancelLocked(expected) && !hasStandaloneNiceCancelEvidence(expected))) {
     throw new StringingCancelWriteError(NextResponse.json(
       { error: "현재 상태에서는 독립 신청서를 취소할 수 없습니다." }, { status: 409 },
@@ -639,6 +651,9 @@ async function prepareStandaloneStringingCancellation(params: {
 }) {
   const { db, now, mode } = params;
   let appDoc = params.appDoc;
+  if (hasUnresolvedStringingNiceApproval(appDoc) || hasUntrackedStringingNicePayment(appDoc)) {
+    return { ok: false as const, response: standaloneNiceCancelConflict("승인 결과 확인이 필요한 신청서는 결제 상태 확인 후 취소해주세요.") };
+  }
   let niceCancelSucceeded = false;
   let niceCancelAttempted = false;
   const isNice = normalizePaymentProvider(appDoc.paymentInfo?.provider) === "nicepay" &&
@@ -1733,6 +1748,7 @@ export async function handleGetStringingApplication(req: Request, id: string) {
       desiredDateTime: app.desiredDateTime,
       status: app.status,
       paymentStatus: app.paymentStatus,
+      nicePaymentCheckAvailable: !!app.nicePaymentAttempt?.orderId && app.paymentInfo?.provider === "nicepay",
       linkedPayment,
       shippingInfo: app.shippingInfo || null,
       collectionMethod,
@@ -1860,7 +1876,7 @@ export async function handlePatchStringingApplication(req: Request, id: string, 
       stringDetails: app.stringDetails ?? null, stringItems: app.stringItems ?? null,
       visitSlotCount: app.visitSlotCount ?? null, visitDurationMinutes: app.visitDurationMinutes ?? null,
       updatedAt: app.updatedAt ?? null,
-      paymentStatus: app.paymentStatus ?? null, paymentInfo: app.paymentInfo ?? null,
+      paymentStatus: app.paymentStatus ?? null, paymentInfo: app.paymentInfo ?? null, nicePaymentAttempt: app.nicePaymentAttempt ?? null,
       servicePaid: app.servicePaid ?? null, packageApplied: app.packageApplied ?? null,
       orderId: app.orderId ?? null, rentalId: app.rentalId ?? null,
       customer: app.customer ?? null, shippingInfo: app.shippingInfo ?? null,
@@ -1868,6 +1884,9 @@ export async function handlePatchStringingApplication(req: Request, id: string, 
     const patch = async (session: ClientSession) => {
     const appDoc = await db.collection("stringing_applications").findOne(snapshot, { session });
     if (!appDoc) throw Object.assign(new Error("신청서가 변경되었습니다. 최신 상태를 확인해주세요."), { status: 409 });
+    if (hasUnresolvedStringingNiceApproval(appDoc) || (protectVisit && appDoc.nicePaymentAttempt?.status === "ready")) {
+      throw Object.assign(new Error("결제 시도가 진행 중이거나 결과 확인이 필요합니다."), { status: 409 });
+    }
     if (!auth.isAdmin) {
       const canceling = (document: Document) => isOrderCancellationInFlight(document) || isStandaloneNiceCancelLocked(document) ||
         ![undefined, null, "none", "rejected"].includes(document.cancelRequest?.status) ||
@@ -2141,7 +2160,7 @@ export async function handleUpdateApplicationStatus(
   const wasCanceled = isCancelApplicationStatus(beforeAppDoc?.status);
   const willBeCanceled = isCancelApplicationStatus(status);
   if (isStandaloneNiceCancelLocked(beforeAppDoc) ||
-      (willBeCanceled && requiresStandaloneNiceCancellation(beforeAppDoc))) {
+      (willBeCanceled && (requiresStandaloneNiceCancellation(beforeAppDoc) || hasUntrackedStringingNicePayment(beforeAppDoc)))) {
     return standaloneNiceCancelConflict("NICEPAY 취소 진행·재조정은 전용 관리자 취소 API에서 처리해주세요.");
   }
 
@@ -3312,7 +3331,14 @@ export async function handleUpdateShippingInfo(
     }
 
     if (!(app as any).orderId) {
-      await db.collection("stringing_applications").updateOne({ _id: new ObjectId(id) }, updateDoc);
+      if (hasUnresolvedStringingNiceApproval(app) ||
+          (app.nicePaymentAttempt?.status === "ready" && typeof newShippingInfo.collectionMethod === "string")) {
+        return standaloneNiceCancelConflict("결제 시도가 진행 중이거나 결과 확인이 필요합니다.");
+      }
+      const saved = await db.collection("stringing_applications").updateOne(
+        app.nicePaymentAttempt ? stringingCancellationSnapshot(app) : { _id: new ObjectId(id) }, updateDoc,
+      );
+      if (!saved.matchedCount) return standaloneNiceCancelConflict();
       return NextResponse.json({ success: true });
     }
 

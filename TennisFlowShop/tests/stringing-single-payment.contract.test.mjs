@@ -22,10 +22,21 @@ test("single 신청은 패키지 미사용 시 보유 스트링 장착비와 일
 test("single 신청 NicePay는 신청서 금액을 검증하고 결제 완료 상태를 기록한다", () => {
   const prepare = read("app/api/payments/nice/stringing/prepare/route.ts");
   const returned = read("app/api/payments/nice/stringing/return/route.ts");
+  const attempt = read("lib/payments/nice/stringing-attempt.ts");
 
-  assert.match(prepare, /application\.paymentMethod !== "nicepay"/);
-  assert.match(prepare, /flowType: "stringing_application"/);
-  assert.match(returned, /Number\(application\.totalPrice \?\? 0\) !== amount/);
+  assert.match(attempt, /app\.paymentMethod === "nicepay"/);
+  assert.match(attempt, /flowType: "stringing_application"/);
+  assert.match(prepare, /canStartStringingNiceAttempt\(application\)/);
+  assert.match(returned, /application\.totalPrice !== attempt\.amount/);
   assert.match(returned, /paymentStatus: "결제완료"/);
   assert.match(returned, /servicePaid: true/);
+  assert.doesNotMatch(returned, /niceAuthRaw|niceApprovedRaw/);
+});
+
+test("단독 신청 결제 오류 화면은 결과 확인 전 재결제를 안내하지 않는다", () => {
+  const apply = read("app/services/apply/page.tsx");
+  const success = read("app/services/success/page.tsx");
+  assert.match(apply, /결과를 확인할 때까지 중복 결제하지 마세요/);
+  assert.match(success, /isNicePaymentConfirmed = isNicePayment && application\.servicePaid === true/);
+  assert.match(success, /isNicePaymentConfirmed \? "카드\/간편결제 완료" : "카드\/간편결제 상태 확인 필요"/);
 });

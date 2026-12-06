@@ -938,7 +938,10 @@ export async function submitStringingApplicationCore({
     {
       $unset: { expireAt: "" },
       $set: updateDoc,
-      $setOnInsert: { createdAt: new Date(), servicePaid: false },
+      $setOnInsert: {
+        createdAt: new Date(), servicePaid: false,
+        ...(standalonePaymentMethod === "nicepay" ? { nicePaymentAttempt: { status: "unstarted" } } : {}),
+      },
     },
     { upsert: true, session },
   );

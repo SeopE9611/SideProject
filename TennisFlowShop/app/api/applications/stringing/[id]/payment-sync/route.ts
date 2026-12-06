@@ -4,11 +4,17 @@ import { cookies } from "next/headers";
 import clientPromise from "@/lib/mongodb";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import { getPortfolioDemoAdminMutationBlock } from "@/lib/admin/portfolio-demo-readonly.server";
+import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
+import { toKstYmd } from "@/lib/date/kst";
 import {
   extractNiceCardInfo,
+  getNicePaymentByOrderId,
   getNicePaymentByTid,
-  summarizeNiceCardRaw,
 } from "@/lib/payments/nice/server";
+import {
+  isStringingNiceApplication, stringingNiceApplicationSnapshot, STRINGING_PAYMENT_CHECK_REQUIRED,
+  verifiedStringingNiceResult, type StringingNiceAttempt,
+} from "@/lib/payments/nice/stringing-attempt";
 
 function pick(raw: Record<string, string>, ...keys: string[]) {
   for (const key of keys) {
@@ -128,6 +134,8 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
 
     const demoMutationBlock = getPortfolioDemoAdminMutationBlock(_req);
     if (demoMutationBlock) return demoMutationBlock;
+    const csrf = verifyAdminCsrf(_req);
+    if (!csrf.ok) return csrf.res;
 
     const { clientKey, secretKey, apiBaseUrl } = getNiceCredentials();
     if (!clientKey || !secretKey) {
@@ -174,6 +182,28 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
       );
     }
 
+    const attempt = application.nicePaymentAttempt as StringingNiceAttempt | undefined;
+    if (attempt && attempt.status !== "approved" && isStringingNiceApplication(application)) {
+      if (!attempt.orderId || !Number.isSafeInteger(attempt.amount) || attempt.amount <= 0 ||
+          attempt.amount !== application.totalPrice || !(attempt.createdAt instanceof Date) ||
+          !Number.isFinite(attempt.createdAt.getTime())) {
+        return NextResponse.json({ success: false, code: "PAYMENT_CHECK_REQUIRED", error: STRINGING_PAYMENT_CHECK_REQUIRED }, { status: 409 });
+      }
+      const credentials = { clientKey, secretKey, apiBaseUrl };
+      const pgRaw = attempt.tid
+        ? await getNicePaymentByTid({ tid: attempt.tid, ...credentials, quiet: true })
+        : await getNicePaymentByOrderId({ orderId: attempt.orderId, orderDate: toKstYmd(attempt.createdAt).replace(/-/g, ""), ...credentials });
+      const verified = verifiedStringingNiceResult(pgRaw, attempt, secretKey);
+      if (!verified || verified.code !== "0000") {
+        return NextResponse.json({ success: false, code: "PAYMENT_CHECK_REQUIRED", error: STRINGING_PAYMENT_CHECK_REQUIRED }, { status: 409 });
+      }
+      return NextResponse.json({
+        success: true, code: "PAYMENT_LOOKUP_ONLY", applicationId,
+        attemptStatus: attempt.status, pgStatus: normalizeNicePgStatus(verified.status ?? ""),
+        paymentStatus: application.paymentStatus, paymentInfoStatus: application.paymentInfo?.status,
+      });
+    }
+
     const tid = String((application as any)?.paymentInfo?.tid ?? "").trim();
     const provider = String((application as any)?.paymentInfo?.provider ?? "")
       .trim()
@@ -182,43 +212,34 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
       return NextResponse.json(
         {
           success: false,
-          code: "NICE_PAYMENT_INFO_MISSING",
-          error: "NicePay 결제 정보(tid/provider)가 없습니다.",
+          code: "PAYMENT_CHECK_REQUIRED",
+          error: STRINGING_PAYMENT_CHECK_REQUIRED,
         },
         { status: 400 },
       );
     }
 
-    console.info("[nicepay][sync]", { stage: "before_sync", applicationId, tid });
     const pgRaw = await getNicePaymentByTid({
       tid,
       clientKey,
       secretKey,
       apiBaseUrl,
-    });
-    const syncRawSummary = summarizeNiceCardRaw(pgRaw);
-    console.info("[nicepay][card][sync_raw_keys]", {
-      applicationId,
-      tid,
-      topLevelKeys: syncRawSummary.topLevelKeys,
-      presentCardCandidateKeys: syncRawSummary.presentCandidateKeys,
+      quiet: true,
     });
     const resultCode = pick(pgRaw, "resultCode", "ResultCode");
-    const resultMsg = pick(pgRaw, "resultMsg", "ResultMsg");
-    if (resultCode && resultCode !== "0000") {
-      console.error("[nicepay][sync]", {
-        stage: "sync_failed",
-        applicationId,
-        tid,
-        resultCode,
-        resultMsg,
-      });
+    const orderId = String(application.paymentInfo?.rawSummary?.orderId ?? application.paymentInfo?.orderId ?? "");
+    const verified = orderId && verifiedStringingNiceResult(pgRaw, { tid, orderId, amount: application.totalPrice }, secretKey);
+    if (!verified || verified.code !== "0000" || application.cancelRequest?.pgCancelClaim ||
+        ![null, undefined, "none", "rejected", "거절"].includes(application.cancelRequest?.status) ||
+        !["paid", "canceled", "partialcanceled"].includes(normalizeNicePgStatus(verified.status ?? "")) ||
+        (verified.status === "canceled" && (verified.balance !== "0" || !verified.canceledAt)) ||
+        (verified.status === "paid" && (!verified.paidAt || application.servicePaid !== true ||
+          application.paymentStatus !== "결제완료"))) {
       return NextResponse.json(
         {
           success: false,
-          code: "NICE_SYNC_FAILED",
-          error: resultMsg || "NicePay 상태 조회에 실패했습니다.",
-          resultCode,
+          code: "PAYMENT_CHECK_REQUIRED",
+          error: STRINGING_PAYMENT_CHECK_REQUIRED,
         },
         { status: 502 },
       );
@@ -239,14 +260,6 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
       previousPaymentInfoStatus,
     });
     const syncCardInfo = extractNiceCardInfo(pgRaw);
-    console.info("[nicepay][card][sync_extract]", {
-      applicationId,
-      tid,
-      hasNiceCard: Boolean(syncCardInfo),
-      cardDisplayName: Boolean(syncCardInfo?.displayName),
-      cardCompany: Boolean(syncCardInfo?.issuerName),
-      cardLabel: Boolean(syncCardInfo?.cardName),
-    });
     const currentCardDisplayName = String(
       (application as any)?.paymentInfo?.cardDisplayName ?? "",
     ).trim();
@@ -258,39 +271,10 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
     const nextCardCompany = currentCardCompany || syncCardInfo?.issuerName || "";
     const nextCardLabel = currentCardLabel || syncCardInfo?.cardName || "";
     const nextNiceCard = currentNiceCard || syncCardInfo || null;
-    console.info("[nicepay][card][persist_summary]", {
-      applicationId,
-      tid,
-      source: "manual_sync_api",
-      existing: {
-        cardDisplayName: Boolean(currentCardDisplayName),
-        cardCompany: Boolean(currentCardCompany),
-        cardLabel: Boolean(currentCardLabel),
-        niceCard: Boolean(currentNiceCard),
-      },
-      next: {
-        cardDisplayName: Boolean(nextCardDisplayName),
-        cardCompany: Boolean(nextCardCompany),
-        cardLabel: Boolean(nextCardLabel),
-        niceCard: Boolean(nextNiceCard),
-        rawSummaryCard: Boolean(nextNiceCard),
-      },
-    });
-    console.info("[nicepay][sync]", {
-      stage: "sync_mapping",
-      applicationId,
-      tid,
-      pgStatusRaw: pgStatus || null,
-      normalizedPgStatus: mapped.normalizedPgStatus || null,
-      previousPaymentStatus: previousPaymentStatus || null,
-      nextPaymentStatus: mapped.nextPaymentStatus,
-      previousPaymentInfoStatus: previousPaymentInfoStatus || null,
-      nextPaymentInfoStatus: mapped.nextPaymentInfoStatus,
-    });
 
     const nowIso = new Date().toISOString();
     const updateResult = await db.collection("stringing_applications").updateOne(
-      { _id: new ObjectId(applicationId) },
+      stringingNiceApplicationSnapshot(application),
       {
         $set: {
           paymentStatus: mapped.nextPaymentStatus,
@@ -316,7 +300,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
             source: "manual_sync_api",
             pgStatus: pgStatus || null,
             resultCode: resultCode || "0000",
-            resultMsg: resultMsg || null,
+            resultMsg: null,
             canceledAt: canceledAt || null,
             cancelAmount,
           },
@@ -324,32 +308,25 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
         },
       },
     );
-    console.info("[nicepay][sync]", {
-      stage: "after_sync",
-      applicationId,
-      tid,
-      pgStatus: pgStatus || null,
-      paymentStatus: mapped.nextPaymentStatus,
-      matchedCount: updateResult.matchedCount,
-      modifiedCount: updateResult.modifiedCount,
-    });
 
+    if (!updateResult.matchedCount) {
+      return NextResponse.json({ success: false, code: "PAYMENT_CHECK_REQUIRED", error: STRINGING_PAYMENT_CHECK_REQUIRED }, { status: 409 });
+    }
     return NextResponse.json({
       success: true,
       applicationId,
-      tid,
       pgStatus: pgStatus || null,
       paymentStatus: mapped.nextPaymentStatus,
       paymentInfoStatus: mapped.nextPaymentInfoStatus,
       matchedCount: updateResult.matchedCount,
       modifiedCount: updateResult.modifiedCount,
     });
-  } catch (error: any) {
+  } catch {
     return NextResponse.json(
       {
         success: false,
-        code: "NICE_STRINGING_SYNC_ROUTE_ERROR",
-        error: error?.message || "NicePay 상태 동기화 중 오류가 발생했습니다.",
+        code: "PAYMENT_CHECK_REQUIRED",
+        error: STRINGING_PAYMENT_CHECK_REQUIRED,
       },
       { status: 500 },
     );

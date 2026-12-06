@@ -1,6 +1,11 @@
 import { canAccessStringingApplicationById } from "@/app/api/applications/stringing/_helpers/access-gate";
 import clientPromise from "@/lib/mongodb";
 import { buildNiceOrderName, createNiceOrderId } from "@/lib/payments/nice/server";
+import {
+  canStartStringingNiceAttempt, checkStringingNiceVisit, matchesStringingNiceSession,
+  saveStringingNiceAttempt, saveStringingNiceSession, stringingNiceSessionFilter,
+  StringingNiceAttemptError, type StringingNiceAttempt,
+} from "@/lib/payments/nice/stringing-attempt";
 import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
 import { ensureTossPaymentSessionIndexes, tossPaymentSessions } from "@/lib/payments/toss/session";
 import { getBaseUrl } from "@/lib/getBaseUrl";
@@ -28,12 +33,13 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const applicationId = String(body?.applicationId ?? "").trim();
-    const access = await canAccessStringingApplicationById(applicationId, {
+    const requestedId = String(body?.applicationId ?? "").trim();
+    const access = await canAccessStringingApplicationById(requestedId, {
       allowGuestOrder: false,
       allowGuestRental: false,
     });
     if (!access.ok) return access.response;
+    const applicationId = new ObjectId(requestedId).toHexString();
 
     const clientId = resolveClientId();
     if (!clientId) {
@@ -45,78 +51,104 @@ export async function POST(req: Request) {
 
     const client = await clientPromise;
     const db = client.db();
-    const application = await db
-      .collection("stringing_applications")
-      .findOne({ _id: new ObjectId(applicationId) });
-    if (!application) {
-      return NextResponse.json(
-        { success: false, error: "신청서를 찾을 수 없습니다." },
-        { status: 404 },
-      );
-    }
-
-    const amount = Math.floor(Number(application.totalPrice ?? 0));
-    if (
-      application.orderId ||
-      application.rentalId ||
-      application.packageApplied ||
-      application.servicePaid ||
-      application.paymentMethod !== "nicepay" ||
-      !Number.isFinite(amount) ||
-      amount <= 0
-    ) {
-      return NextResponse.json(
-        { success: false, error: "카드/간편결제 가능한 신청 상태가 아닙니다." },
-        { status: 409 },
-      );
-    }
-
-    const niceOrderId = createNiceOrderId();
-    const goodsName = buildNiceOrderName([{ name: "스트링 장착 서비스", quantity: 1 }]);
-    const returnUrl = `${resolveAppUrl()}/api/payments/nice/stringing/return`;
-    const now = new Date();
-
     await ensureTossPaymentSessionIndexes(db);
-    await tossPaymentSessions(db).insertOne({
-      provider: "nicepay",
-      niceOrderId,
-      amount,
-      status: "ready",
-      flowType: "stringing_application",
-      applicationId,
-      userId: application.userId ? String(application.userId) : null,
-      nicePrepared: {
-        clientId,
-        orderId: niceOrderId,
-        returnUrl,
-        goodsName,
-        buyerName: String(application.name ?? ""),
-        buyerTel: String(application.phone ?? "").replace(/\D/g, ""),
-        buyerEmail: String(application.email ?? ""),
-      },
-      createdAt: now,
-      updatedAt: now,
-      expiresAt: new Date(now.getTime() + 1000 * 60 * 30),
-    });
+    const tx = client.startSession({ defaultTransactionOptions: { writeConcern: { w: "majority" } } });
+    try {
+      const nice = await tx.withTransaction(async () => {
+        const application = await db.collection("stringing_applications")
+          .findOne({ _id: new ObjectId(applicationId) }, { session: tx });
+        if (!access.isAdmin && (application?.userId ? String(application.userId) : null) !== access.ownerUserId) {
+          throw new StringingNiceAttemptError("PAYMENT_NOT_AVAILABLE", "신청서의 접근 권한을 확인해주세요.");
+        }
+        if (application?.servicePaid === true && application.paymentStatus === "결제완료") {
+          throw new StringingNiceAttemptError("PAYMENT_ALREADY_APPROVED", "결제완료된 신청입니다. 신청 내역을 확인해주세요.");
+        }
+        if (!application || !canStartStringingNiceAttempt(application)) {
+          throw new StringingNiceAttemptError("PAYMENT_NOT_AVAILABLE", "카드/간편결제 가능한 신청 상태가 아닙니다.");
+        }
 
-    return NextResponse.json({
-      success: true,
-      nice: {
-        clientId,
-        orderId: niceOrderId,
-        amount,
-        goodsName,
-        returnUrl,
-        buyerName: String(application.name ?? ""),
-        buyerTel: String(application.phone ?? "").replace(/\D/g, ""),
-        buyerEmail: String(application.email ?? ""),
-      },
-    });
-  } catch (error: any) {
+        const now = new Date();
+        const sessions = tossPaymentSessions(db);
+        const current = application.nicePaymentAttempt as StringingNiceAttempt | { status: "unstarted" } | undefined;
+        if (!current) throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+        if (current.status === "unstarted") {
+          // 이 표식은 새 신청에서만 부여한다. 기존 문서나 세션 누락을 미승인으로 추정하지 않는다.
+          if (await sessions.findOne(stringingNiceSessionFilter(applicationId), { session: tx })) {
+            throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+          }
+        } else {
+          if (await sessions.findOne({
+            ...stringingNiceSessionFilter(applicationId), stringingAttemptId: { $exists: false },
+          }, { session: tx })) {
+            throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+          }
+          if (current.status !== "ready" && current.status !== "expired" && current.status !== "declined" && current.status !== "canceled") {
+            throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+          }
+          const prior = ObjectId.isValid(current.id) ? await sessions.findOne({
+            ...stringingNiceSessionFilter(applicationId), _id: new ObjectId(current.id),
+          }, { session: tx }) : null;
+          if (!matchesStringingNiceSession(current, prior) || current.status !== prior.status) {
+            throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+          }
+          if (current.status === "ready") {
+            if (current.tid || current.approvalStartedAt || prior.paymentKey || prior.processingStartedAt) {
+              throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+            }
+            if (current.expiresAt > now) {
+              throw new StringingNiceAttemptError("PAYMENT_ATTEMPT_ACTIVE", "이미 시작한 결제 시도가 있습니다. 결제 상태를 먼저 확인해주세요.");
+            }
+            await saveStringingNiceSession(db, tx, prior, {
+              status: "expired", failureStage: "session_expired_before_confirm", failureCode: "SESSION_EXPIRED",
+            });
+          } else if (
+            (current.status === "expired" && (current.tid || current.approvalStartedAt || prior.paymentKey || prior.processingStartedAt)) ||
+            (current.status === "declined" && (!current.tid || !current.resultCode || current.resultCode === "0000" ||
+              !current.approvalStartedAt || prior.paymentKey !== current.tid || prior.failureCode !== "APPROVAL_DECLINED")) ||
+            (current.status === "canceled" && (!current.tid || !current.canceledAt || !current.approvedAt ||
+              !current.cancelStartedAt || prior.paymentKey !== current.tid || prior.niceAutoCancel?.status !== "succeeded"))
+          ) {
+            throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+          }
+        }
+
+        await checkStringingNiceVisit(db, application, tx, now);
+        const id = new ObjectId();
+        const attempt: StringingNiceAttempt = {
+          id: String(id), status: "ready", orderId: createNiceOrderId(), amount: application.totalPrice,
+          createdAt: now, expiresAt: new Date(now.getTime() + 30 * 60 * 1000),
+        };
+        const goodsName = buildNiceOrderName([{ name: "스트링 장착 서비스", quantity: 1 }]);
+        const returnUrl = `${resolveAppUrl()}/api/payments/nice/stringing/return`;
+        await saveStringingNiceAttempt(db, tx, application, attempt);
+        const inserted = await sessions.insertOne({
+          ...stringingNiceSessionFilter(applicationId), _id: id, stringingAttemptId: attempt.id,
+          niceOrderId: attempt.orderId, amount: attempt.amount, status: "ready",
+          userId: application.userId ? String(application.userId) : null,
+          nicePrepared: { clientId, orderId: attempt.orderId, returnUrl, goodsName },
+          createdAt: now, updatedAt: now, expiresAt: attempt.expiresAt,
+        }, { session: tx });
+        if (!inserted.acknowledged) throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+        return {
+          clientId, orderId: attempt.orderId, amount: attempt.amount, goodsName, returnUrl,
+          buyerName: String(application.name ?? ""),
+          buyerTel: String(application.phone ?? "").replace(/\D/g, ""),
+          buyerEmail: String(application.email ?? ""),
+        };
+      });
+      return NextResponse.json({ success: true, nice });
+    } finally {
+      await tx.endSession();
+    }
+  } catch (error: unknown) {
+    if (error instanceof StringingNiceAttemptError || (error instanceof Error && "code" in error && error.code === "VISIT_SLOT_UNAVAILABLE")) {
+      return NextResponse.json({ success: false, code: error.code, error: error.message }, { status: 409 });
+    }
     return NextResponse.json(
       {
         success: false,
-        error: error?.message || "카드/간편결제 준비에 실패했습니다.",
+        code: "PAYMENT_CHECK_REQUIRED",
+        error: "결제 준비 결과를 확인할 수 없습니다. 신청 내역을 확인해주세요.",
       },
       { status: 500 },
     );
