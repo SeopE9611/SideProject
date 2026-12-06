@@ -1,3 +1,4 @@
+import { offlinePackagePaidBasis } from "@/app/api/admin/offline/_lib/packageOrderOffline";
 import { requireAdmin } from "@/lib/admin.guard";
 import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
 import { appendAudit } from "@/lib/audit";
@@ -163,6 +164,7 @@ function resolveRefundBlockedReason(params: {
 }) {
   if (!isOfflinePackageSale(params.sale)) return "오프라인 판매 건이 아닙니다.";
   if (isRefundedPackageSale(params.sale)) return "이미 환불 처리된 패키지입니다.";
+  if (!offlinePackagePaidBasis(params.sale)) return "확인된 오프라인 결제 정보가 필요합니다.";
   if (params.linkedPasses.length === 0) return "연결된 이용권을 찾을 수 없습니다.";
   const hasUsedPass = params.linkedPasses.some(
     (pass) => Number(pass.usedCount ?? 0) !== 0 || hasPassRedemptions(pass),

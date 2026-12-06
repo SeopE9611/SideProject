@@ -138,3 +138,22 @@ export const offlineRecordPatchSchema = z
     memo: z.string().max(2000).optional(),
   })
   .strict();
+
+const confirmedPaymentFields = {
+  amount: z.number().int().positive().safe(),
+  method: paymentSchema.shape.method,
+  paidAt: z.string().datetime(),
+};
+const moneyReason = z.string().trim().min(1).max(500);
+const moneyRevision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1);
+export const offlineMoneyActionSchema = z.union([
+  z.object({ action: z.literal("confirm"), revision: moneyRevision, ...confirmedPaymentFields }).strict(),
+  z.object({
+    action: z.literal("refund"), revision: moneyRevision,
+    amount: confirmedPaymentFields.amount, refundedAt: z.string().datetime(), reason: moneyReason,
+  }).strict(),
+  z.object({ action: z.literal("correct"), correction: z.literal("payment"), revision: moneyRevision, ...confirmedPaymentFields, reason: moneyReason }).strict(),
+  z.object({ action: z.literal("correct"), correction: z.literal("refund_date"), revision: moneyRevision, refundedAt: z.string().datetime(), reason: moneyReason }).strict(),
+  z.object({ action: z.literal("correct"), correction: z.enum(["void_payment", "void_refund"]), revision: moneyRevision, reason: moneyReason }).strict(),
+]);
+export type OfflineMoneyAction = z.infer<typeof offlineMoneyActionSchema>;

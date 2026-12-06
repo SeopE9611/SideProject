@@ -1,5 +1,6 @@
 "use client";
 
+import { parseKstYmdBoundary } from "@/lib/date/kst";
 import { AdminSemanticBadge as Badge } from "@/components/admin/AdminSemanticBadge";
 import {
   AdminListBody,
@@ -152,6 +153,10 @@ const PACKAGE_SALES_HISTORY_COLUMNS =
 
 function formatCurrency(value: number | null | undefined): string {
   return `${Number(value ?? 0).toLocaleString("ko-KR")}원`;
+}
+
+function formatPackageAmount(value: number | null | undefined): string {
+  return `${Number(value ?? 0).toLocaleString("ko-KR", { maximumSignificantDigits: 21 })}원`;
 }
 
 function formatPoints(value: number | null | undefined): string {
@@ -550,6 +555,7 @@ type PackageFormState = {
 
 type PackageRefundFormState = {
   reason: string;
+  refundDate?: string;
   message?: string | null;
   messageType?: "success" | "error" | null;
 };
@@ -1052,6 +1058,12 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
   }
 
   async function handlePackageRefund(sale: OfflinePackageSaleSummary) {
+    if (!sale.canRefund || refundingPackageOrderId) return;
+    const refundedAt = parseKstYmdBoundary(packageRefundForms[sale.id]?.refundDate ?? "", "from")?.toISOString();
+    if (!refundedAt) {
+      updatePackageRefundForm(sale.id, { message: "실제 환불일을 입력해주세요.", messageType: "error" });
+      return;
+    }
     const reason = (packageRefundForms[sale.id]?.reason ?? "").trim();
     if (!reason) {
       updatePackageRefundForm(sale.id, {
@@ -1062,7 +1074,7 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
     }
     if (
       !window.confirm(
-        "이 오프라인 패키지 판매건을 환불 처리하시겠습니까? 실제 환불은 매장에서 별도로 처리해야 합니다.",
+        `매장에서 환불을 완료하셨나요? 원결제 ${formatPackageAmount(sale.price)}의 전액을 환불로 기록합니다.`,
       )
     )
       return;
@@ -1073,7 +1085,7 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
       await adminMutator(`/api/admin/offline/package-orders/${sale.id}/refund`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason }),
+        body: JSON.stringify({ reason, refundedAt, refundAmount: sale.price }),
       });
       updatePackageRefundForm(sale.id, {
         reason: "",
@@ -2008,12 +2020,12 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
                               <AdminListCell align="end">
                                 <div className="min-w-0 space-y-2">
                                   <AdminMoneyBlock
-                                    amount={formatCurrency(sale.price)}
+                                    amount={formatPackageAmount(sale.price)}
                                     meta={paymentMethodLabel}
                                     detailAction={
                                       sale.isRefunded ? (
                                         <span className="text-destructive">
-                                          환불 {formatCurrency(sale.refundAmount ?? sale.price)}
+                                          환불 {formatPackageAmount(sale.refundAmount ?? sale.price)}
                                         </span>
                                       ) : undefined
                                     }
@@ -2082,7 +2094,7 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
                                               "이용 횟수",
                                               `${Number(sale.sessions ?? 0).toLocaleString("ko-KR")}회`,
                                             ],
-                                            ["판매 금액", formatCurrency(sale.price)],
+                                            ["판매 금액", formatPackageAmount(sale.price)],
                                             ["결제수단", paymentMethodLabel],
                                             ["결제상태", sale.paymentStatus || "-"],
                                             [
@@ -2112,7 +2124,7 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
                                             <p className="font-medium text-destructive">환불 완료</p>
                                             <p className={adminTypography.body}>
                                               환불 금액:{" "}
-                                              {formatCurrency(sale.refundAmount ?? sale.price)}
+                                              {formatPackageAmount(sale.refundAmount ?? sale.price)}
                                             </p>
                                             <p className={adminTypography.body}>
                                               환불일: {formatDate(sale.refundedAt)}
@@ -2143,6 +2155,12 @@ export default function OfflineCustomerDetailClient({ id }: { id: string }) {
                                               disabled={!sale.canRefund || isRefunding}
                                             />
                                           </div>
+                                          <label className="block">
+                                            <span className={adminTypography.bodyStrong}>실제 환불일</span>
+                                            <Input type="date" value={refundForm.refundDate ?? ""}
+                                              onChange={(event) => updatePackageRefundForm(sale.id, { refundDate: event.target.value })}
+                                              disabled={!sale.canRefund || isRefunding} />
+                                          </label>
                                           <Button
                                             type="button"
                                             size="sm"
