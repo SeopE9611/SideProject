@@ -108,24 +108,28 @@ function hasSlots(value: unknown): value is Record<string, unknown> {
   );
 }
 
-type Occurrence = { amount: number; at: Date };
-function occurrence(amount: unknown, date: unknown, allowZero = false): Occurrence | null {
-  const at = parsePaymentEventDate(date);
-  return typeof amount === "number" && Number.isSafeInteger(amount) && (allowZero ? amount >= 0 : amount > 0) && at
-    ? { amount, at }
-    : null;
-}
-
 function recordEvents(value: unknown) {
   if (!hasSlots(value) || value.version !== 1 ||
       typeof value.revision !== "number" || !Number.isSafeInteger(value.revision) || value.revision < 0 ||
       (Object.hasOwn(value, "corrected") && !hasSlots(value.corrected))) return null;
   const { paid, refund } = effectiveOfflinePayment(value as OfflinePaymentAccounting<Date | string>);
-  const payment = paid && occurrence(paid.amount, paid.occurredAt, paid.dateBasis === "legacy_record_date");
-  const refundEvent = refund && occurrence(refund.amount, refund.occurredAt);
-  if ((paid && (!payment || !paid.key || !PAYMENT_METHODS.includes(paid.method) ||
-       (paid.dateBasis !== "confirmed" && paid.dateBasis !== "legacy_record_date"))) ||
-      (refund && (!refundEvent || !refund.key || !paid || refund.paidKey !== paid.key || refund.amount !== paid.amount))) return null;
+  const legacy = paid?.dateBasis === "legacy_record_date";
+  if (paid && (
+    typeof paid.key !== "string" || !paid.key.trim() || !PAYMENT_METHODS.includes(paid.method) ||
+    (!legacy && paid.dateBasis !== "confirmed") ||
+    !Number.isSafeInteger(paid.amount) || paid.amount < 0 || (!legacy && paid.amount === 0)
+  )) return null;
+
+  const paidAt = parsePaymentEventDate(paid?.occurredAt);
+  if (paid && !paidAt && (!legacy || paid.occurredAt !== null)) return null;
+  const payment = paid && paidAt ? { amount: paid.amount, at: paidAt } : null;
+  const refundAt = parsePaymentEventDate(refund?.occurredAt);
+  if (refund && (
+    !refundAt || typeof refund.key !== "string" || !refund.key.trim() || !paid ||
+    refund.paidKey !== paid.key || refund.amount <= 0 || refund.amount !== paid.amount ||
+    (paid.dateBasis === "confirmed" && paidAt && toKstYmd(refundAt) < toKstYmd(paidAt))
+  )) return null;
+  const refundEvent = refund && refundAt ? { amount: refund.amount, at: refundAt } : null;
   return { payment, refund: refundEvent, method: paid?.method };
 }
 

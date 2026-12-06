@@ -742,7 +742,10 @@ test("관리자 수동 재고 수정은 저장된 최신 값과 비교한다", a
 });
 
 const offlineKst = load("lib/date/kst.ts");
-const offlineAccounting = load("lib/offline/payment-accounting.ts", { "@/lib/date/kst": offlineKst });
+const offlineAccounting = load("lib/offline/payment-accounting.ts", {
+  "@/lib/date/kst": offlineKst,
+  "@/lib/date/payment-event-date": load("lib/date/payment-event-date.ts"),
+});
 const offlineValidators = load("lib/offline/validators.ts", {
   zod: { z }, mongodb: { ObjectId },
   "@/lib/offline/normalizers": load("lib/offline/normalizers.ts"),
@@ -874,6 +877,23 @@ test("일반 작업 등록은 미결제·결제완료를 받고 최초 환불과
   assert.equal(m.data.offline_customers[0].stats.totalPaid, 35000);
 });
 
+test("기존 원결제일이 없거나 시간대가 불명확해도 날짜를 만들지 않고 전액 환불을 보존한다", async () => {
+  for (const dateFields of [{}, { paidAt: "2026-01-02T00:00:00" }]) {
+    const { m, money } = offlineMoneyFixture(
+      { status: "paid", method: "cash", amount: 30000, ...dateFields }, { occurredAt: undefined },
+    );
+    assert.equal((await money({ ...refundMoney, revision: 0, amount: 30000 })).status, 200);
+    const saved = m.data.offline_service_records[0];
+    assert.equal(saved.payment.status, "refunded");
+    assert.equal(saved.payment.paidAt, undefined);
+    assert.equal(saved.paymentAccounting.paid.dateBasis, "legacy_record_date");
+    assert.equal(saved.paymentAccounting.paid.occurredAt, null);
+    assert.equal(saved.paymentAccounting.paid.amount, 30000);
+    assert.equal(saved.paymentAccounting.refund.paidKey, saved.paymentAccounting.paid.key);
+    assert.equal(saved.paymentAccounting.refund.occurredAt.toISOString(), refundDate);
+  }
+});
+
 test("오프라인 패키지 환불은 확인된 결제와 미사용 패스를 요구하며 원금·승인일을 보존한다", async () => {
   const { m, route, call } = offlineMoneyFixture();
   const order = { _id: orderId, status: "주문접수", paymentStatus: "결제대기", totalPrice: 35000,
@@ -895,6 +915,65 @@ test("오프라인 패키지 환불은 확인된 결제와 미사용 패스를 �
   assert.equal(m.data.packageOrders[0].refundedAt.toISOString(), refundDate);
   assert.equal(m.data.packageOrders[0].meta.requiresOfflineIssueReconcile, true);
   assert.equal(m.data.service_passes[0].status, "cancelled");
+});
+
+test("고객 상세와 오프라인 패키지 환불 API의 자격 조건 및 소수 금액이 일치한다", async () => {
+  const { m, route, call } = offlineMoneyFixture();
+  const price = 35000.01234;
+  m.data.offline_customers[0].linkedUserId = userId;
+  m.data.users = [{ _id: userId }];
+  m.data.packageOrders = [{
+    _id: orderId, userId, status: "결제완료", paymentStatus: "결제완료", totalPrice: price,
+    paymentInfo: { status: "paid", approvedAt: new Date(saleDate) }, meta: { source: "offline_admin" },
+  }];
+  m.data.service_passes = [{ _id: passId, userId, orderId, status: "active", usedCount: 0, remainingCount: 3 }];
+  const path = "app/api/admin/offline/customers/[id]/route.ts";
+  const normalizers = load("lib/offline/normalizers.ts");
+  const customer = load(path, stubImports(path, {
+    mongodb: { ObjectId }, "next/server": { NextResponse: Response },
+    "@/lib/admin.guard": { requireAdmin: async () => ({ ok: true, db: m.db }) },
+    "@/lib/offline/normalizers": normalizers,
+    "@/lib/offline/offline.repository": load("lib/offline/offline.repository.ts", {
+      mongodb: { ObjectId }, "@/lib/offline/normalizers": normalizers,
+    }),
+    "@/lib/offline/validators": offlineValidators,
+    "@/lib/pass-status": load("lib/pass-status.ts"),
+    "@/lib/points.service": { getPointsBalance: async () => 0 },
+    "@/app/api/admin/offline/_lib/packageOrderOffline": offlinePackage,
+  })).GET;
+  const getSale = async () => {
+    const res = await customer(new Request("https://synthetic.invalid/customer"), { params: Promise.resolve({ id: String(userId) }) });
+    assert.equal(res.status, 200);
+    return (await res.json()).packageSales[0];
+  };
+  const refund = route("app/api/admin/offline/package-orders/[id]/refund/route.ts").POST;
+  const refundPackage = (refundAmount = price) => call(refund, { reason: "매장 환불", refundedAt: refundDate, refundAmount }, "package", orderId);
+  for (const invalidPrice of [0, -1, Infinity]) {
+    m.data.packageOrders[0].totalPrice = invalidPrice;
+    assert.equal((await getSale()).canRefund, false);
+    assert.equal((await refundPackage()).status, 409);
+  }
+  m.data.packageOrders[0].totalPrice = price;
+  m.data.service_pass_consumptions = [{ _id: requestedId, passId, reverted: false }];
+  assert.equal((await getSale()).canRefund, false);
+  assert.equal((await refundPackage()).status, 409);
+  m.data.service_pass_consumptions[0].reverted = true;
+
+  const sale = await getSale();
+  assert.equal(sale.canRefund, true);
+  assert.equal(sale.price, price);
+  assert.equal((await refundPackage(35000)).status, 400);
+  const refunded = await refundPackage(sale.price);
+  assert.equal(refunded.status, 200);
+  assert.equal((await refunded.json()).item.refundAmount, price);
+  assert.equal(m.data.packageOrders[0].totalPrice, price);
+  assert.equal(m.data.packageOrders[0].paymentInfo.approvedAt.toISOString(), saleDate);
+  assert.equal(m.data.packageOrders[0].refundAmount, price);
+  assert.equal(m.data.service_passes[0].status, "cancelled");
+  const after = await getSale();
+  assert.equal(after.canRefund, false);
+  assert.equal(after.refundAmount, price);
+  assert.equal((await refundPackage()).status, 409);
 });
 
 test("발생일 집계는 결제일 근거가 없는 기존 작업 기록 4건의 94,000원을 유지한다", async () => {

@@ -86,7 +86,10 @@ function load(path, imports = {}) {
 
 function modules(db) {
   const kst = load("lib/date/kst.ts");
-  const accounting = load("lib/offline/payment-accounting.ts", { "@/lib/date/kst": kst });
+  const dates = load("lib/date/payment-event-date.ts");
+  const accounting = load("lib/offline/payment-accounting.ts", {
+    "@/lib/date/kst": kst, "@/lib/date/payment-event-date": dates,
+  });
   const common = {
     mongodb: { ObjectId },
     "next/server": { NextResponse: Response },
@@ -111,7 +114,7 @@ function modules(db) {
       "./packageOrderOffline": load("app/api/admin/offline/_lib/packageOrderOffline.ts"),
       "@/app/api/settlements/_lib/settlementPolicy": load("app/api/settlements/_lib/settlementPolicy.ts"),
       "@/lib/date/kst": kst,
-      "@/lib/date/payment-event-date": load("lib/date/payment-event-date.ts"),
+      "@/lib/date/payment-event-date": dates,
       "@/lib/offline/payment-accounting": accounting,
     }),
   };
@@ -280,6 +283,19 @@ async function exerciseWrites(db, api, state, customer, commandErrors) {
   assert.equal((await records.findOne({ _id: failedAudit, ...marker })).paymentAccounting, undefined);
   assert.equal((await customers.findOne({ _id: customer, ...marker })).stats.totalPaid, 0);
   assert.equal(await audits.countDocuments({ ...marker, targetId: failedAudit }), 1);
+
+  const legacyCustomer = await seed(db, "offline_customers", { name: runId, stats: { totalPaid: 30000 } });
+  const legacy = await seed(db, "offline_service_records", {
+    offlineCustomerId: legacyCustomer, kind: "stringing", source: "offline_admin",
+    payment: { status: "paid", method: "cash", amount: 30000 },
+  });
+  assert.equal((await money(legacy, { ...refund, revision: 0 }, "legacy-refund-without-paid-date")).status, 200);
+  const savedLegacy = await records.findOne({ _id: legacy, ...marker });
+  assert.equal(savedLegacy.payment.paidAt, undefined);
+  assert.equal(savedLegacy.paymentAccounting.paid.occurredAt, null);
+  assert.equal(savedLegacy.paymentAccounting.paid.amount, 30000);
+  assert.equal(savedLegacy.paymentAccounting.refund.paidKey, savedLegacy.paymentAccounting.paid.key);
+  assert.equal(savedLegacy.paymentAccounting.refund.occurredAt.toISOString(), kstRefund);
 }
 
 function planStages(plan, result = new Set()) {
@@ -342,7 +358,8 @@ async function exerciseSummary(db, scoped, summary, state, customer) {
   assert.equal(nov.packageSales.pendingAmount, 34000);
   assert.equal(nov.daily[0].date, "2026-11-30");
   const dec = await period("2026-12-01", "2026-12-31");
-  assert.deepEqual(amounts(dec.total), [0, 42000, -42000, 2]);
+  assert.deepEqual(amounts(dec.records), [0, 60000, -60000, 2]);
+  assert.deepEqual(amounts(dec.total), [0, 72000, -72000, 3]);
   assert.equal(dec.daily.length, 0);
   const jan = await period("2027-01-01", "2027-01-31");
   assert.deepEqual(amounts(jan.records), [7000, 0, 7000, 1]);

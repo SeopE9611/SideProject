@@ -1,5 +1,6 @@
 import type { Document } from "mongodb";
 import { toKstYmd } from "@/lib/date/kst";
+import { parsePaymentEventDate } from "@/lib/date/payment-event-date";
 import type { OfflinePaymentAccounting, OfflinePaymentMethod, OfflinePaymentFact } from "@/types/admin/offline";
 import type { OfflineMoneyAction } from "./validators";
 
@@ -17,17 +18,11 @@ export function protectsOfflinePayment(record: Document) {
     ["paid", "refunded"].includes(record.payment?.status);
 }
 
-function storedDate(value: unknown) {
-  if (!(value instanceof Date) && typeof value !== "string") return null;
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? date : null;
-}
-
 export function legacyOfflinePayment(record: Document): Accounting | undefined {
   if (record.payment?.status !== "paid") return undefined;
   const { amount, method, paidAt } = record.payment;
   if (!Number.isSafeInteger(amount) || amount < 0 || !methods.has(method)) return undefined;
-  const actualDate = storedDate(paidAt);
+  const actualDate = parsePaymentEventDate(paidAt);
   return {
     version: 1,
     revision: 0,
@@ -35,7 +30,7 @@ export function legacyOfflinePayment(record: Document): Accounting | undefined {
       key: `legacy:${String(record._id)}`,
       amount,
       method: method as OfflinePaymentMethod,
-      occurredAt: actualDate ?? storedDate(record.occurredAt ?? record.createdAt),
+      occurredAt: paidAt == null ? parsePaymentEventDate(record.occurredAt ?? record.createdAt) : actualDate,
       dateBasis: actualDate ? "confirmed" : "legacy_record_date",
       recordedAt: null,
       recordedBy: null,

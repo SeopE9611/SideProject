@@ -24,7 +24,7 @@ export function offlinePackagePaidBasis(order: {
   const amount = order.totalPrice ?? order.packageInfo?.price;
   const value = order.paymentInfo?.approvedAt ?? order.meta?.paidAt;
   const paidAt = value instanceof Date || typeof value === "string" ? new Date(value) : null;
-  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0 ||
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0 ||
       !paidAt || !Number.isFinite(paidAt.getTime())) return null;
   return { amount, paidAt };
 }

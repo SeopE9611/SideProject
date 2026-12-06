@@ -388,7 +388,10 @@ test("실시간·스냅샷 CSV는 결제액·환불·순매출을 구분하고 �
 
 const offlineDate = load("lib/date/kst.ts");
 const offlinePackage = load("app/api/admin/offline/_lib/packageOrderOffline.ts");
-const offlineAccounting = load("lib/offline/payment-accounting.ts", { "@/lib/date/kst": offlineDate });
+const offlineAccounting = load("lib/offline/payment-accounting.ts", {
+  "@/lib/date/kst": offlineDate,
+  "@/lib/date/payment-event-date": dates,
+});
 const offline = load("app/api/admin/offline/_lib/revenueSummary.ts", {
   "./packageOrderOffline": offlinePackage,
   "@/app/api/settlements/_lib/settlementPolicy": policy,
@@ -445,6 +448,35 @@ async function offlinePeriod(from, lastDay, { records = [], packages = [], group
   });
 }
 const figures = (bucket) => [bucket.paidAmount, bucket.refundedAmount, bucket.netAmount, bucket.totalCount];
+
+test("원결제일이 없는 기존 거래는 확인된 환불일에 환불만 반영한다", async () => {
+  const paid = { ...novemberPaid, dateBasis: "legacy_record_date", occurredAt: null };
+  const record = offlineRecord(paid);
+  delete record.occurredAt;
+  const dec = await offlinePeriod("2026-12-01", "2026-12-31", { records: [record] });
+  assert.deepEqual(figures(dec.total), [0, 30000, -30000, 1]);
+  assert.equal(dec.total.paidCount, 0);
+  assert.equal(dec.total.refundedCount, 1);
+  assert.equal(dec.daily.length, 0);
+  const nov = await offlinePeriod("2026-11-01", "2026-11-30", { records: [record] });
+  assert.deepEqual(figures(nov.total), [0, 0, 0, 0]);
+
+  const rejected = [
+    offlineRecord(paid, { ...decemberRefund, amount: 29000 }),
+    offlineRecord(paid, { ...decemberRefund, paidKey: "other" }),
+    offlineRecord({ ...paid, key: 1 }, { ...decemberRefund, paidKey: 1 }),
+    offlineRecord({ ...paid, method: "unknown" }),
+    offlineRecord({ ...paid, dateBasis: "confirmed" }),
+    offlineRecord(paid, { ...decemberRefund, occurredAt: "2026-12-01T00:00:00" }),
+    offlineRecord(paid, decemberRefund, { version: 2 }),
+    offlineRecord(paid, decemberRefund, { corrected: { paid } }),
+    offlineRecord(paid, decemberRefund, { corrected: { paid, refund: null } }),
+    offlineRecord(paid, decemberRefund, { corrected: { paid: null, refund: decemberRefund } }),
+    offlineRecord({ ...novemberPaid, occurredAt: "2026-12-02T00:00:00+09:00" }),
+  ];
+  const invalid = await offlinePeriod("2026-12-01", "2026-12-31", { records: rejected });
+  assert.deepEqual(figures(invalid.total), [0, 0, 0, 0]);
+});
 
 test("같은 날 전액 환불은 결제·환불 이벤트를 각각 한 번 집계하고 거래 수는 한 건으로 표시한다", async () => {
   const sameDay = { ...decemberRefund, occurredAt: "2026-11-30T23:59:59.999+09:00" };
