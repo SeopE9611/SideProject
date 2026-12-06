@@ -155,8 +155,8 @@ function formatCurrency(value: number | null | undefined): string {
   return `${Number(value ?? 0).toLocaleString("ko-KR")}원`;
 }
 
-function formatPackageAmount(value: number): string {
-  return `${value.toLocaleString("ko-KR", { maximumSignificantDigits: 21 })}원`;
+function formatPackageAmount(value: number | null | undefined): string {
+  return `${Number(value ?? 0).toLocaleString("ko-KR", { maximumSignificantDigits: 21 })}원`;
 }
 
 function formatPoints(value: number | null | undefined): string {

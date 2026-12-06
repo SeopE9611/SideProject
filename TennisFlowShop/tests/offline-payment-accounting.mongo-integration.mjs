@@ -10,7 +10,10 @@ import { z } from "zod";
 const demo = "tennis_academy_demo";
 const runId = `offline-integration:${randomUUID()}`;
 const marker = { offlineIntegrationRunId: runId };
-const collections = ["offline_customers", "offline_service_records", "packageOrders", "audits"];
+const collections = [
+  "audits", "service_pass_consumptions", "service_passes", "packageOrders", "offline_service_records", "offline_customers",
+];
+const writableCollections = ["offline_service_records", "offline_customers", "packageOrders", "service_passes"];
 const ids = Object.fromEntries(collections.map((name) => [name, []]));
 const actor = new ObjectId();
 let phase = "환경 검사";
@@ -46,7 +49,7 @@ async function preflight(db) {
   for (const name of collections) {
     const allowed = new Set(privileges.filter(({ resource }) =>
       resource.collection === "" || resource.collection === name).flatMap(({ actions }) => actions));
-    for (const action of ["find", "insert", "remove", "listIndexes", ...(name.startsWith("offline_") ? ["update"] : [])]) {
+    for (const action of ["find", "insert", "remove", "listIndexes", ...(writableCollections.includes(name) ? ["update"] : [])]) {
       assert.ok(allowed.has(action), name);
     }
     // Atlas에서는 이름 배열 필터 대신 컬렉션을 하나씩 조회한다.
@@ -90,6 +93,7 @@ function modules(db) {
   const accounting = load("lib/offline/payment-accounting.ts", {
     "@/lib/date/kst": kst, "@/lib/date/payment-event-date": dates,
   });
+  const offlinePackage = load("app/api/admin/offline/_lib/packageOrderOffline.ts");
   const common = {
     mongodb: { ObjectId },
     "next/server": { NextResponse: Response },
@@ -110,8 +114,12 @@ function modules(db) {
     }).POST,
     patch: load("app/api/admin/offline/records/[id]/route.ts", common).PATCH,
     remove: load("app/api/admin/offline/records/bulk/route.ts", common).DELETE,
+    packageRefund: load("app/api/admin/offline/package-orders/[id]/refund/route.ts", {
+      ...common, zod: { z }, "@/lib/date/kst": kst,
+      "@/app/api/admin/offline/_lib/packageOrderOffline": offlinePackage,
+    }).POST,
     summary: load("app/api/admin/offline/_lib/revenueSummary.ts", {
-      "./packageOrderOffline": load("app/api/admin/offline/_lib/packageOrderOffline.ts"),
+      "./packageOrderOffline": offlinePackage,
       "@/app/api/settlements/_lib/settlementPolicy": load("app/api/settlements/_lib/settlementPolicy.ts"),
       "@/lib/date/kst": kst,
       "@/lib/date/payment-event-date": dates,
@@ -122,6 +130,12 @@ function modules(db) {
 
 function isolation(db, state) {
   const owned = (name, filter) => ({ $and: [filter, marker, { _id: { $in: ids[name] } }] });
+  const packageUpdate = (name, update) => {
+    if (state.failPackageWrite !== name) return update;
+    // 라우트의 $set.status와 충돌시켜 MongoDB 자체의 쓰기 오류를 유도한다.
+    assert.ok(Object.hasOwn(update.$set, "status"));
+    return { ...update, $unset: { status: "" } };
+  };
   return {
     client: { startSession: () => db.client.startSession() },
     collection(name) {
@@ -137,9 +151,22 @@ function isolation(db, state) {
           if (state.explain) state.plans.set(name, { filter, opts });
           return col.find(owned(name, filter), opts);
         },
-        updateOne(filter, update, opts) {
-          assert.ok(opts?.session && ["offline_service_records", "offline_customers"].includes(name) && !opts.upsert);
-          return col.updateOne(owned(name, filter), update, opts);
+        countDocuments(filter, opts) {
+          assert.ok(name === "service_pass_consumptions" && opts?.session?.inTransaction());
+          return col.countDocuments(owned(name, filter), opts);
+        },
+        async updateOne(filter, update, opts) {
+          assert.ok(opts?.session?.inTransaction() && !opts.upsert &&
+            ["offline_service_records", "offline_customers", "packageOrders"].includes(name));
+          const result = await col.updateOne(owned(name, filter), packageUpdate(name, update), opts);
+          if (name === "packageOrders" && state.failPackageWrite === "service_passes") {
+            state.orderWrittenBeforePassFailure = result.modifiedCount === 1;
+          }
+          return result;
+        },
+        updateMany(filter, update, opts) {
+          assert.ok(name === "service_passes" && opts?.session?.inTransaction() && !opts.upsert);
+          return col.updateMany(owned(name, filter), packageUpdate(name, update), opts);
         },
         findOneAndUpdate(filter, update, opts) {
           assert.ok(opts?.session && name === "offline_service_records" && !opts.upsert);
@@ -176,7 +203,7 @@ function ownedAuditFilter() {
 
 async function clean(db) {
   let failed = false;
-  for (const name of ["audits", "offline_service_records", "packageOrders", "offline_customers"]) {
+  for (const name of collections) {
     const filter = name === "audits" ? ownedAuditFilter() : { ...marker, _id: { $in: ids[name] } };
     try {
       await db.collection(name).deleteMany(filter);
@@ -298,6 +325,90 @@ async function exerciseWrites(db, api, state, customer, commandErrors) {
   assert.equal(savedLegacy.paymentAccounting.refund.occurredAt.toISOString(), kstRefund);
 }
 
+async function exercisePackageRefund(db, scoped, api, state, commandErrors) {
+  const price = 35000.01234;
+  const paidAt = new Date("2025-11-30T14:59:59.999Z");
+  const refundedAt = "2025-11-30T15:00:00.000Z";
+  const userId = new ObjectId();
+  const orderId = await seed(db, "packageOrders", {
+    userId, createdAt: paidAt, status: "결제완료", paymentStatus: "결제완료", totalPrice: price,
+    packageInfo: { price },
+    paymentInfo: { status: "paid", approvedAt: paidAt },
+    history: [{ status: "결제완료", date: paidAt }],
+    meta: { source: "offline_admin", channel: "offline", paymentMethod: "card", paidAt: paidAt.toISOString() },
+  });
+  const passId = await seed(db, "service_passes", {
+    userId, orderId, orderItemId: String(orderId), packageSize: 10, usedCount: 0, remainingCount: 10,
+    status: "active", purchasedAt: paidAt, expiresAt: null, redemptions: [], createdAt: paidAt, updatedAt: paidAt,
+  });
+  const consumptionId = await seed(db, "service_pass_consumptions", {
+    passId, applicationId: new ObjectId(), usedAt: paidAt, count: 1, reverted: false, createdAt: paidAt,
+  });
+  const order = () => scoped.collection("packageOrders").findOne({ _id: orderId });
+  const pass = () => scoped.collection("service_passes").findOne({ _id: passId });
+  const originalOrder = await order();
+  const originalPass = await pass();
+  assert.ok(originalOrder && originalPass);
+  const requestRefund = (refundAmount = price) => api.packageRefund(
+    new Request("https://integration.invalid/offline/package-refund", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "격리 패키지 전액 환불", refundedAt, refundAmount }),
+    }),
+    { params: Promise.resolve({ id: String(orderId) }) },
+  );
+  const expectRejected = async (response, status, message) => {
+    assert.equal(response.status, status);
+    assert.equal((await response.json()).message, message);
+    assert.deepEqual(await order(), originalOrder);
+    assert.deepEqual(await pass(), originalPass);
+  };
+  await expectRejected(await requestRefund(Math.round(price)), 400, "refund amount must equal paid amount");
+  await expectRejected(await requestRefund(), 409, "package already used");
+  const cleared = await db.collection("service_pass_consumptions").deleteOne({
+    ...marker, passId, _id: { $eq: consumptionId, $in: ids.service_pass_consumptions },
+  });
+  assert.equal(cleared.deletedCount, 1);
+
+  for (const name of ["packageOrders", "service_passes"]) {
+    const priorErrors = commandErrors(40);
+    state.failPackageWrite = name;
+    try {
+      await expectRejected(await requestRefund(), 500, "refund failed");
+      assert.ok(commandErrors(40) > priorErrors);
+      if (name === "service_passes") assert.equal(state.orderWrittenBeforePassFailure, true);
+    } finally {
+      state.failPackageWrite = undefined;
+    }
+  }
+
+  const response = await requestRefund();
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.item.refundAmount, price);
+  assert.deepEqual(body.passes, [{ id: String(passId), status: "cancelled" }]);
+  const savedOrder = await order();
+  const savedPass = await pass();
+  assert.equal(savedOrder.totalPrice, price);
+  assert.equal(savedOrder.paymentInfo.approvedAt.toISOString(), paidAt.toISOString());
+  assert.equal(savedOrder.paymentStatus, "환불");
+  assert.equal(savedOrder.refundAmount, price);
+  assert.equal(savedOrder.refundedAt.toISOString(), refundedAt);
+  assert.equal(savedPass.status, "cancelled");
+  const repeated = await requestRefund();
+  assert.equal(repeated.status, 409);
+  assert.equal((await repeated.json()).message, "package order already refunded");
+  assert.deepEqual(await order(), savedOrder);
+  assert.deepEqual(await pass(), savedPass);
+
+  const { buildOfflineRevenueSummary, parseOfflineSummaryDateBoundary } = api.summary;
+  const period = async (from, to) => (await buildOfflineRevenueSummary(scoped, {
+    from: parseOfflineSummaryDateBoundary(from, "from"), to: parseOfflineSummaryDateBoundary(to, "to"),
+  })).packageSales;
+  assert.deepEqual(amounts(await period("2025-11-01", "2025-11-30")), [price, 0, price, 1]);
+  assert.deepEqual(amounts(await period("2025-12-01", "2025-12-31")), [0, price, -price, 1]);
+  assert.deepEqual(amounts(await period("2025-11-01", "2025-12-31")), [price, price, 0, 1]);
+}
+
 function planStages(plan, result = new Set()) {
   if (plan && typeof plan === "object") {
     if (typeof plan.stage === "string") result.add(plan.stage);
@@ -384,7 +495,7 @@ async function main() {
   const failures = new Map();
   const commandErrors = (code) => failures.get(code) ?? 0;
   const recordError = (code) => {
-    if ([14, 112, 11000].includes(code)) failures.set(code, commandErrors(code) + 1);
+    if ([14, 40, 112, 11000].includes(code)) failures.set(code, commandErrors(code) + 1);
   };
   client.on("commandFailed", ({ failure }) => recordError(failure?.code));
   client.on("commandSucceeded", ({ reply }) => {
@@ -405,6 +516,9 @@ async function main() {
     phase = "실제 MongoDB 기간 필터와 집계";
     await exerciseSummary(db, scoped, api.summary, state, customer);
     console.log("통과: 기간 집계·실행 계획");
+    phase = "실제 소수 패키지 환불·롤백·집계";
+    await exercisePackageRefund(db, scoped, api, state, commandErrors);
+    console.log("통과: 소수 패키지 환불·롤백·집계");
   } catch {
     process.exitCode = 1;
     console.error(`실패: ${phase} / ${runId}`);
