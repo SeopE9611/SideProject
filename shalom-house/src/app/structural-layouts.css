@@ -678,6 +678,25 @@
   width: 100%;
 }
 
+.reading-layout--compact .article-title {
+  padding-bottom: 1.25rem;
+}
+.reading-layout--compact .article-title > p {
+  margin-top: 1rem;
+}
+@media (width > 767px) {
+  .reading-layout--compact {
+    padding-top: 3rem;
+    row-gap: 1.25rem;
+  }
+  .reading-layout--compact .article-category {
+    margin: 1.5rem 0 1rem;
+  }
+  .reading-layout--compact .article-index dl > div {
+    padding-block: 0.75rem;
+  }
+}
+
 /* Management workbench: domain rail, contextual navigation, and task canvas. */
 .workbench {
   min-height: 100vh;
@@ -1395,6 +1414,16 @@ body:has(.admin-sticky-form-actions) .admin-form-feedback button {
   }
   .article-title h1 {
     font-size: 2rem;
+  }
+  .reading-layout--compact {
+    padding-top: 1.5rem;
+  }
+  .reading-layout--compact .article-index {
+    gap: 0.75rem;
+    margin-bottom: 1.25rem;
+  }
+  .reading-layout--compact .article-index dl {
+    gap: 1rem;
   }
   .workbench-frame {
     margin-left: 0;

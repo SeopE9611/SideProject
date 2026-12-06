@@ -100,7 +100,7 @@ export default async function NewsPostPage({ params, searchParams }: NewsPostPag
           })),
         }}
       />
-      <article className="reading-layout">
+      <article className="reading-layout reading-layout--compact">
         <ContentDetailHeader
           title={post.title}
           summary={post.summary}
@@ -111,7 +111,7 @@ export default async function NewsPostPage({ params, searchParams }: NewsPostPag
           isDemo={post.isDemo}
         />
         <div className="max-w-content">
-          <section aria-label="소식 본문" className="py-7">
+          <section aria-label="소식 본문" className="pt-3 pb-7">
             {post.coverImage ? (
               <Image
                 className="mb-6 h-auto w-full rounded-control"
