@@ -4155,7 +4155,7 @@ export async function handleSubmitStringingApplication(req: Request) {
       if (!body.niceSubmissionKey || body.recoverNiceSubmission || !(error instanceof Error) ||
           !("code" in error) || error.code !== 11000) throw error;
       result = await submitStringingApplicationCore({
-        db, userId, guestOrderId, guestRentalId, input: { ...body, recoverNiceSubmission: true },
+        db, userId, guestOrderId, guestRentalId, input: body,
       });
     }
     if (!result) throw new Error("STRINGING_APPLICATION_TRANSACTION_FAILED");

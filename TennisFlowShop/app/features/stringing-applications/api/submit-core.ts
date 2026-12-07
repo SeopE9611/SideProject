@@ -52,6 +52,7 @@ export async function saveStringingParentOrder(
 export type StringingApplicationInput = {
   applicationId?: string;
   niceSubmissionKey?: string;
+  niceSubmissionOwner?: string;
   recoverNiceSubmission?: boolean;
   orderId?: string;
   rentalId?: string;
@@ -265,21 +266,33 @@ export async function submitStringingApplicationCore({
     lines,
   } = input;
 
-  let niceSubmission: { id: ObjectId; hash: string } | undefined;
+  let niceSubmission: { id: ObjectId; hash: string; requestHash: string } | undefined;
   if (input.niceSubmissionKey !== undefined || input.recoverNiceSubmission) {
     const key = input.niceSubmissionKey;
     if (typeof key !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(key) ||
         bodyAppId || orderId || rentalId || paymentMethod !== "nicepay") {
       throw Object.assign(new Error("카드 신청 요청 정보를 확인해주세요."), { status: 400 });
     }
+    const owner = userId ? `member:${userId}` : "guest";
+    if (input.niceSubmissionOwner !== undefined && input.niceSubmissionOwner !== owner) {
+      throw Object.assign(new Error("현재 로그인 상태를 다시 확인해주세요."), { status: 403 });
+    }
     const hash = createHash("sha256").update(`stringing-nice:${key}`).digest("hex");
-    niceSubmission = { id: new MongoObjectId(hash.slice(0, 24)), hash };
+    const requestHash = createHash("sha256").update(JSON.stringify([
+      name, phone, email, shippingInfo, racketType, stringTypes, customStringName, preferredDate, preferredTime,
+      requirements, packageOptOut, paymentMethod, selectedGauge, selectedColor, selectedColorLabel, selectedColorHex,
+      selectedColorImage, lines,
+    ])).digest("hex");
+    niceSubmission = { id: new MongoObjectId(hash.slice(0, 24)), hash, requestHash };
     const saved = await db.collection("stringing_applications").findOne({
       _id: niceSubmission.id, niceSubmissionKeyHash: hash, orderId: null, rentalId: null,
       paymentMethod: "nicepay", status: { $ne: "draft" },
     }, { session });
     if (saved && String(saved.userId ?? "") !== String(userId ?? "")) {
       throw Object.assign(new Error("처음 신청한 계정으로 신청 내역을 확인해주세요."), { status: 403 });
+    }
+    if (saved && !input.recoverNiceSubmission && saved.niceSubmissionRequestHash !== requestHash) {
+      throw Object.assign(new Error("이미 저장된 카드 신청이 있습니다. 기존 카드 신청 이어가기에서 내용을 확인해주세요."), { status: 409 });
     }
     if (saved) return {
       applicationId: saved._id, orderObjectId: null, rentalObjectId: null, stringingSubmitted: true, replayed: true,
@@ -973,7 +986,7 @@ export async function submitStringingApplicationCore({
       $set: updateDoc,
       $setOnInsert: {
         createdAt: new Date(), servicePaid: false,
-        ...(niceSubmission ? { niceSubmissionKeyHash: niceSubmission.hash } : {}),
+        ...(niceSubmission ? { niceSubmissionKeyHash: niceSubmission.hash, niceSubmissionRequestHash: niceSubmission.requestHash } : {}),
         ...(standalonePaymentMethod === "nicepay" && !packageApplied
           ? {
               nicePaymentAttempt: { status: "unstarted" },

@@ -19,8 +19,8 @@ declare global {
   }
 }
 
-export function CompletedNiceSubmission({ applicationId }: { applicationId: string }) {
-  useEffect(() => clearCompletedNiceSubmission(applicationId), [applicationId]);
+export function CompletedNiceSubmission({ applicationId, owner }: { applicationId: string; owner: string }) {
+  useEffect(() => { void clearCompletedNiceSubmission(owner, applicationId).catch(() => {}); }, [applicationId, owner]);
   return null;
 }
 
@@ -57,7 +57,8 @@ export default function ApplicationNiceCheckoutButton({
   disabled, payableAmount, applicationId, readyAttemptId, visit, submitApplication, onPaymentFlowStart, onPaymentFlowEnd,
 }: ApplicationNiceCheckoutButtonProps) {
   const router = useRouter();
-  const [savedId, setSavedId] = useState(applicationId);
+  const savedId = applicationId;
+  const previousApplicationId = useRef(applicationId);
   const [attemptId, setAttemptId] = useState<string>();
   const [loading, setLoading] = useState(false);
   const busy = useRef(false);
@@ -88,6 +89,15 @@ export default function ApplicationNiceCheckoutButton({
     };
   }, []);
 
+  useEffect(() => {
+    if (previousApplicationId.current && previousApplicationId.current !== applicationId) {
+      setAttemptId(undefined);
+      setReleaseAttemptId(undefined);
+      setAmountChanged(false);
+    }
+    previousApplicationId.current = applicationId;
+  }, [applicationId]);
+
   const prepare = async (id: string, expectedAttemptId?: string, releaseOnly = false) => {
     const response = await fetch("/api/payments/nice/stringing/prepare", {
       method: "POST",
@@ -111,7 +121,7 @@ export default function ApplicationNiceCheckoutButton({
     try {
       const id = savedId ?? await submitApplication?.();
       if (!id) { finish(); return; }
-      setSavedId(id);
+
       const prepared = await prepare(id, attemptId);
       if (!prepared?.success || !prepared.nice) {
         const code = prepared?.code ?? "PAYMENT_CHECK_REQUIRED";

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
 
 const read = (path) => fs.readFileSync(path, "utf8");
 
@@ -51,4 +53,52 @@ test("카드 재시도는 저장된 신청서를 사용하고 슬롯 오류에�
   assert.match(apply, /res\.status === 409 && data\?\.code === "VISIT_SLOT_UNAVAILABLE"\) \{[\s\S]*preferredTime: ""/);
   assert.match(apply, /paymentLabel=\{[\s\S]*showCardCheckout \? "카드\/간편결제" : "무통장 입금"/);
   assert.match(request, /패키지 잔여 부족으로 \$\{paymentLabel\}/);
+});
+
+test("브라우저 재요청 키는 계정별로 공유하고 종료 후 오래된 응답으로 되살리지 않는다", async () => {
+  const storage = new Map();
+  const locks = new Map();
+  let sequence = 0;
+  const { outputText } = ts.transpileModule(read("app/services/apply/_components/nice-submission.client.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const tab = () => {
+    const exports = {};
+    vm.runInNewContext(outputText, {
+      exports,
+      crypto: { randomUUID: () => `key-${++sequence}` },
+      localStorage: { getItem: (name) => storage.get(name), setItem: (name, value) => storage.set(name, value), removeItem: (name) => storage.delete(name) },
+      navigator: { locks: { request: (name, action) => {
+        const current = (locks.get(name) ?? Promise.resolve()).then(action);
+        locks.set(name, current);
+        return current;
+      } } },
+    });
+    return exports;
+  };
+  const first = tab();
+  const second = tab();
+  const [keyA, secondKeyA, keyB, guestKey] = await Promise.all([
+    first.getNiceSubmissionKey("member:A"), second.getNiceSubmissionKey("member:A"),
+    second.getNiceSubmissionKey("member:B"), second.getNiceSubmissionKey("guest"),
+  ]);
+  assert.equal(keyA, secondKeyA);
+  assert.equal(new Set([keyA, keyB, guestKey]).size, 3);
+  assert.equal(await first.rememberNiceSubmission("member:A", keyA, "app-A"), true);
+  assert.equal(await second.getNiceSubmissionKey("member:A"), null);
+  await second.clearCompletedNiceSubmission("member:A", "different-app");
+  assert.equal(second.readNiceSubmission("member:A").key, keyA);
+  await second.clearCompletedNiceSubmission("member:A", "app-A");
+  assert.equal(first.readNiceSubmission("member:A"), null);
+  const next = await first.getNiceSubmissionKey("member:A");
+  assert.notEqual(next, keyA);
+  assert.equal(await second.rememberNiceSubmission("member:A", keyA, "app-A"), false);
+  assert.equal(second.readNiceSubmission("member:A").key, next);
+  assert.equal(second.readNiceSubmission("member:B").key, keyB);
+});
+
+test("일반 신청 화면의 기존 카드 복구는 고객의 이어가기 동작으로 시작한다", () => {
+  const apply = read("app/services/apply/page.tsx");
+  assert.match(apply, /onClick=\{\(\) => void continueNiceSubmission\(\)\}/);
+  assert.doesNotMatch(apply, /niceSubmissionKeyRef|router\.replace\(`\/services\/success/);
 });

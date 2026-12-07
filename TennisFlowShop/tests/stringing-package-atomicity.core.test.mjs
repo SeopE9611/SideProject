@@ -1083,12 +1083,24 @@ test("재요청 키는 저장된 카드 신청을 재사용하고 다른 계정�
   const key = "47e38152-f836-4b15-a4d7-62477be81232";
   const fields = { ...input, applicationId: undefined, niceSubmissionKey: key, paymentMethod: "nicepay", packageOptOut: true };
   const first = await run({ db: m.db, userId, input: fields });
+  const repeated = await run({ db: m.db, userId, input: fields });
+  assert.equal(String(repeated.applicationId), String(first.applicationId));
+  await assert.rejects(run({ db: m.db, userId, input: { ...fields, preferredTime: "18:00" } }), { status: 409 });
   const replay = await run({ db: m.db, userId, input: { ...fields, preferredTime: "18:00", recoverNiceSubmission: true } });
   assert.equal(String(replay.applicationId), String(first.applicationId));
   assert.equal(replay.replayed, true);
   assert.equal(m.data.stringing_applications.length, 2);
   assert.notEqual(m.data.stringing_applications.find((app) => String(app._id) === String(first.applicationId)).stringDetails.preferredTime, "18:00");
   await assert.rejects(run({ db: m.db, userId: null, input: fields }), { status: 403 });
+  await assert.rejects(run({ db: m.db, userId, input: { ...fields, niceSubmissionOwner: "guest" } }), { status: 403 });
+  const other = await run({ db: m.db, userId: null, input: {
+    ...fields, niceSubmissionKey: "47e38152-f836-4b15-a4d7-62477be81233", niceSubmissionOwner: "guest",
+  } });
+  assert.notEqual(String(other.applicationId), String(first.applicationId));
+  const guestReplay = await run({ db: m.db, userId: null, input: {
+    paymentMethod: "nicepay", niceSubmissionKey: "47e38152-f836-4b15-a4d7-62477be81233", recoverNiceSubmission: true,
+  } });
+  assert.equal(String(guestReplay.applicationId), String(other.applicationId));
 });
 
 test("만료·Prepare·늦은 Return 경합에서 이전 결제 시도는 승인되지 않는다", async () => {

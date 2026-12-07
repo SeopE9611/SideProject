@@ -927,7 +927,7 @@ export default async function StringServiceSuccessPage(props: Props) {
                         </p>
                         {nicePaymentLabel && <p className="mt-2 text-ui-body-sm">{nicePaymentLabel}</p>}
                         {isNicePaymentConfirmed || application.status === "취소" ? (
-                          <CompletedNiceSubmission applicationId={ownerApplicationId} />
+                          <CompletedNiceSubmission applicationId={ownerApplicationId} owner={ownerUserId ? `member:${ownerUserId}` : "guest"} />
                         ) : canContinueNicePayment ? (
                           <div className="mt-3">
                             <ApplicationNiceCheckoutButton key={ownerApplicationId} applicationId={ownerApplicationId} payableAmount={application.totalPrice}
