@@ -15,6 +15,7 @@ export type StringingNiceAttempt = {
   amount: number;
   createdAt: Date;
   expiresAt: Date;
+  releasedAt?: Date;
   tid?: string;
   approvalStartedAt?: Date;
   approvedAt?: Date;

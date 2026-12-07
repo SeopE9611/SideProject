@@ -93,6 +93,7 @@ export type Order = {
 };
 
 export type OrderWithType = Order & {
+  niceStringingPaymentLabel?: string | null;
   __type: "order" | "stringing_application" | "rental_order";
   linkedOrderId?: string | null;
   hasStringingApplication?: boolean;

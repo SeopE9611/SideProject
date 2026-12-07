@@ -248,7 +248,7 @@ function handlers(m) {
 function submit(m) {
   const path = "app/features/stringing-applications/api/submit-core.ts";
   return load(path, stubImports(path, {
-    mongodb: { ObjectId },
+    mongodb: { ObjectId }, "node:crypto": { createHash },
     "@/lib/orders/cancel-write-guard": load("lib/orders/cancel-write-guard.ts", {
       "@/lib/orders/cancel-finalization": load("lib/orders/cancel-finalization.ts"),
       "@/lib/status/flow-status": load("lib/status/flow-status.ts"),
@@ -773,7 +773,10 @@ test("NICE 방문 슬롯은 증거가 있는 보류 만료만 해제하고 다�
   const ready = { ...visit, nicePaymentAttempt: { ...attempt, status: "ready", resultCode: "P091" } };
   const legacy = { ...visit, nicePaymentAttempt: null };
   const paid = { ...visit, paymentStatus: "결제완료", servicePaid: true };
-  assert.deepEqual(await count([visit, knownExpired]), []);
+  const explicitlyReleased = { ...visit, nicePaymentAttempt: {
+    ...attempt, status: "expired", expiresAt: new Date(now.getTime() + 60000), releasedAt: now,
+  } };
+  assert.deepEqual(await count([visit, knownExpired, explicitlyReleased]), []);
   for (const active of [ready, unknown, legacy, paid, { ...visit, niceVisitHoldUntil: new Date(now.getTime() + 60000) },
     { ...knownExpired, nicePaymentAttempt: { ...knownExpired.nicePaymentAttempt, approvalStartedAt: now } }]) {
     assert.deepEqual(await count([active]), ["10:00", "10:30"]);
@@ -947,7 +950,7 @@ function stringingNiceFixture(overrides = {}) {
   const post = (body) => new Request("https://synthetic.invalid/payment", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
-  const prepare = () => prepareRoute(post({ applicationId: String(appId) }));
+  const prepare = (fields = {}) => prepareRoute(post({ applicationId: String(appId), ...fields }));
   const returned = (orderId, fields = {}) => returnRoute(post({
     authResultCode: "0000", clientId, tid, orderId, amount, authToken,
     signature: sign(authToken + clientId + amount), ...fields,
@@ -1050,6 +1053,38 @@ test("자동 취소는 승인 증거와 전체 취소 확인을 요구하며 결
     assert.equal(m.pg, 1);
     assert.equal(m.effects, 1);
   }
+});
+
+test("현재 ready만 교체하며 동시와 오래된 요청은 새 시도를 종료하지 못한다", async () => {
+  const { m, app, prepare, returned } = stringingNiceFixture();
+  const first = (await (await prepare()).json()).nice;
+  const active = await (await prepare()).json();
+  assert.equal(active.attemptId, first.attemptId);
+  const requests = await Promise.all([
+    prepare({ expectedAttemptId: first.attemptId }), prepare({ expectedAttemptId: first.attemptId }),
+  ]);
+  assert.deepEqual(requests.map((response) => response.status).sort(), [200, 409]);
+  const next = (await requests.find((response) => response.ok).json()).nice;
+  assert.notEqual(next.orderId, first.orderId);
+  assert.equal(m.data.toss_payment_sessions[0].status, "expired");
+  assert.equal((await (await prepare({ expectedAttemptId: first.attemptId, releaseOnly: true })).json()).code, "PAYMENT_CHECK_REQUIRED");
+  assert.equal(app().nicePaymentAttempt.id, next.attemptId);
+  await returned(first.orderId);
+  assert.equal(m.pg, 0);
+});
+
+test("재요청 키는 저장된 카드 신청을 재사용하고 다른 계정으로 복구할 수 없다", async () => {
+  const m = model(seed(false));
+  const run = submit(m);
+  const key = "47e38152-f836-4b15-a4d7-62477be81232";
+  const fields = { ...input, applicationId: undefined, niceSubmissionKey: key, paymentMethod: "nicepay", packageOptOut: true };
+  const first = await run({ db: m.db, userId, input: fields });
+  const replay = await run({ db: m.db, userId, input: { ...fields, preferredTime: "18:00", recoverNiceSubmission: true } });
+  assert.equal(String(replay.applicationId), String(first.applicationId));
+  assert.equal(replay.replayed, true);
+  assert.equal(m.data.stringing_applications.length, 2);
+  assert.notEqual(m.data.stringing_applications.find((app) => String(app._id) === String(first.applicationId)).stringDetails.preferredTime, "18:00");
+  await assert.rejects(run({ db: m.db, userId: null, input: fields }), { status: 403 });
 });
 
 test("만료·Prepare·늦은 Return 경합에서 이전 결제 시도는 승인되지 않는다", async () => {

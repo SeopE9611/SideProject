@@ -18,6 +18,7 @@ export type FinalRequestSectionProps = {
 
   usingPackage: boolean;
   packageInsufficient: boolean;
+  paymentLabel?: string;
   context?: "apply" | "checkout";
 };
 
@@ -29,6 +30,7 @@ export default function FinalRequestSection({
   isMember,
   usingPackage,
   packageInsufficient,
+  paymentLabel = "무통장 입금",
   context = "apply",
 }: FinalRequestSectionProps) {
   const showApplyLockedNotice = context === "apply" && (orderId || isMember);
@@ -104,10 +106,10 @@ export default function FinalRequestSection({
           </Badge>
           <p className="min-w-0 flex-1 break-keep text-ui-body-sm leading-relaxed text-foreground">
             {packageInsufficient
-              ? "이번 신청은 패키지 잔여 부족으로 일반 결제로 진행됩니다."
+              ? `패키지 잔여 부족으로 ${paymentLabel} 방식으로 진행됩니다.`
               : usingPackage
                 ? "이번 신청은 패키지로 처리되어 교체비가 0원으로 계산됩니다."
-                : "이번 신청은 일반 결제(무통장 입금)로 진행됩니다."}
+                : `이번 신청은 ${paymentLabel} 방식으로 진행됩니다.`}
           </p>
         </div>
       </div>

@@ -314,7 +314,7 @@ async function exercise(db, errorCount) {
     paymentInfo: { provider: "nicepay", status: "결제대기" }, totalPrice: amount,
     nicePaymentAttempt: { status: "unstarted" }, ...extra,
   });
-  const prepare = (id) => api.prepare(post({ applicationId: String(id) }));
+  const prepare = (id, fields = {}) => api.prepare(post({ applicationId: String(id), ...fields }));
   const prepared = async (id) => {
     const res = await prepare(id);
     assert.equal(res.status, 200);
@@ -451,6 +451,33 @@ async function exercise(db, errorCount) {
   assert.equal((await prepare(unappliedId)).status, 409);
   assert.equal(redirectCode(await returned(unappliedId, unappliedOrder)), "PAYMENT_CHECK_REQUIRED");
   assert.equal(approvals, beforeUnapplied + 1);
+
+  phase = "활성 시도 교체·오래된 탭·늦은 Return";
+  const restartId = await create();
+  const restartOrder = await prepared(restartId);
+  const initialAttemptId = (await application(restartId)).nicePaymentAttempt.id;
+  const pending = await prepare(restartId);
+  assert.equal(pending.status, 409);
+  assert.equal((await pending.json()).attemptId, initialAttemptId);
+  const beforeRestart = approvals;
+  const restarts = await Promise.all([
+    prepare(restartId, { expectedAttemptId: initialAttemptId }),
+    prepare(restartId, { expectedAttemptId: initialAttemptId }),
+  ]);
+  assert.deepEqual(restarts.map((response) => response.status).sort(), [200, 409]);
+  const restarted = (await restarts.find((response) => response.ok).json()).nice;
+  assert.notEqual(restarted.orderId, restartOrder);
+  assert.equal((await paymentSession(restartOrder)).status, "expired");
+  assert.equal(redirectCode(await returned(restartId, restartOrder)), "PAYMENT_CHECK_REQUIRED");
+  assert.equal(approvals, beforeRestart);
+  assert.equal((await prepare(restartId, { expectedAttemptId: initialAttemptId, releaseOnly: true })).status, 409);
+  assert.equal((await application(restartId)).nicePaymentAttempt.id, restarted.attemptId);
+  const released = await prepare(restartId, { expectedAttemptId: restarted.attemptId, releaseOnly: true });
+  assert.equal((await released.json()).released, true);
+  assert.equal((await paymentSession(restarted.orderId)).status, "expired");
+  assert.ok((await application(restartId)).nicePaymentAttempt.releasedAt instanceof Date);
+  assert.equal(redirectCode(await returned(restartId, restarted.orderId)), "SESSION_EXPIRED");
+  assert.equal(approvals, beforeRestart);
 
   phase = "만료·늦은 Return·신규 Prepare 경합";
   const expiredId = await create();

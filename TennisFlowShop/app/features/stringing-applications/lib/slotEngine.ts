@@ -33,7 +33,8 @@ export function isStringingVisitHoldReleased(app: Document, now: Date): boolean 
   return attempt.status === "expired" && typeof attempt.orderId === "string" && !!attempt.orderId &&
     typeof attempt.id === "string" && /^[a-f\d]{24}$/i.test(attempt.id) &&
     Number.isSafeInteger(attempt.amount) && attempt.amount > 0 && attempt.amount === app.totalPrice &&
-    attempt.expiresAt instanceof Date && attempt.expiresAt <= now;
+    attempt.expiresAt instanceof Date && (attempt.expiresAt <= now ||
+      (attempt.releasedAt instanceof Date && attempt.releasedAt <= now));
 }
 
 export type ExceptionItem = {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ClientSession, Db, Document, ObjectId } from "mongodb";
 import { ObjectId as MongoObjectId } from "mongodb";
 
@@ -50,6 +51,8 @@ export async function saveStringingParentOrder(
 
 export type StringingApplicationInput = {
   applicationId?: string;
+  niceSubmissionKey?: string;
+  recoverNiceSubmission?: boolean;
   orderId?: string;
   rentalId?: string;
   name: string;
@@ -105,6 +108,7 @@ export type SubmitCoreResult = {
   orderObjectId: ObjectId | null;
   rentalObjectId: ObjectId | null;
   stringingSubmitted: true;
+  replayed?: boolean;
 };
 
 function toObjectIdOrThrow(id: unknown, fieldName: string): ObjectId | null {
@@ -261,6 +265,30 @@ export async function submitStringingApplicationCore({
     lines,
   } = input;
 
+  let niceSubmission: { id: ObjectId; hash: string } | undefined;
+  if (input.niceSubmissionKey !== undefined || input.recoverNiceSubmission) {
+    const key = input.niceSubmissionKey;
+    if (typeof key !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(key) ||
+        bodyAppId || orderId || rentalId || paymentMethod !== "nicepay") {
+      throw Object.assign(new Error("카드 신청 요청 정보를 확인해주세요."), { status: 400 });
+    }
+    const hash = createHash("sha256").update(`stringing-nice:${key}`).digest("hex");
+    niceSubmission = { id: new MongoObjectId(hash.slice(0, 24)), hash };
+    const saved = await db.collection("stringing_applications").findOne({
+      _id: niceSubmission.id, niceSubmissionKeyHash: hash, orderId: null, rentalId: null,
+      paymentMethod: "nicepay", status: { $ne: "draft" },
+    }, { session });
+    if (saved && String(saved.userId ?? "") !== String(userId ?? "")) {
+      throw Object.assign(new Error("처음 신청한 계정으로 신청 내역을 확인해주세요."), { status: 403 });
+    }
+    if (saved) return {
+      applicationId: saved._id, orderObjectId: null, rentalObjectId: null, stringingSubmitted: true, replayed: true,
+    };
+    if (input.recoverNiceSubmission) {
+      throw Object.assign(new Error("저장된 카드 신청을 찾지 못했습니다."), { status: 404 });
+    }
+  }
+
   if (!name || !phone || !Array.isArray(stringTypes) || stringTypes.length === 0) {
     throw Object.assign(new Error("필수 항목 누락"), { status: 400 });
   }
@@ -394,7 +422,7 @@ export async function submitStringingApplicationCore({
   )) {
     throw Object.assign(new Error("이미 제출되었거나 변경된 신청서입니다."), { status: 409 });
   }
-  const applicationId: ObjectId = canonicalApplication?._id ?? bodyApplicationObjectId ?? new MongoObjectId();
+  const applicationId: ObjectId = canonicalApplication?._id ?? bodyApplicationObjectId ?? niceSubmission?.id ?? new MongoObjectId();
   const targetId = applicationId;
   if (canonicalApplication) {
     const claimed = await db.collection("stringing_applications").updateOne({
@@ -536,6 +564,9 @@ export async function submitStringingApplicationCore({
         ? "nicepay"
         : "bank_transfer"
       : null;
+  if (niceSubmission && standalonePaymentMethod !== "nicepay") {
+    throw Object.assign(new Error("적용할 결제수단을 다시 확인해주세요."), { status: 409 });
+  }
   const standalonePaymentInfo = standalonePaymentMethod
     ? {
         provider: standalonePaymentMethod === "nicepay" ? "nicepay" : "bank",
@@ -936,12 +967,13 @@ export async function submitStringingApplicationCore({
   }
 
   const updateResult = await db.collection("stringing_applications").updateOne(
-    { _id: targetId },
+    { _id: targetId, ...(niceSubmission ? { niceSubmissionKeyHash: niceSubmission.hash, submittedAt: { $exists: false } } : {}) },
     {
       $unset: { expireAt: "" },
       $set: updateDoc,
       $setOnInsert: {
         createdAt: new Date(), servicePaid: false,
+        ...(niceSubmission ? { niceSubmissionKeyHash: niceSubmission.hash } : {}),
         ...(standalonePaymentMethod === "nicepay" && !packageApplied
           ? {
               nicePaymentAttempt: { status: "unstarted" },

@@ -1,3 +1,6 @@
+import ApplicationNiceCheckoutButton, { CompletedNiceSubmission } from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
+import { canStartStringingNiceAttempt } from "@/lib/payments/nice/stringing-attempt";
+import { getNiceStringingPaymentLabel, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import {
   getStringingAddressReadLabels,
@@ -189,7 +192,8 @@ export default async function StringServiceSuccessPage(props: Props) {
   const isGuestRentalOwner = !!(
     ownerRentalId && hasGuestRentalCookieAccess(cookieStore, ownerRentalId)
   );
-  const isApplicationTokenOwner = applicationAccessPayload?.applicationId === ownerApplicationId;
+  const isApplicationTokenOwner = !ownerUserId && !ownerOrderId && !ownerRentalId &&
+    applicationAccessPayload?.applicationId === ownerApplicationId;
 
   if (!isMemberOwner && !isGuestOrderOwner && !isGuestRentalOwner && !isApplicationTokenOwner)
     return notFound();
@@ -382,7 +386,13 @@ export default async function StringServiceSuccessPage(props: Props) {
   const isNicePaymentConfirmed = isNicePayment && application.servicePaid === true &&
     application.paymentStatus === "결제완료" && !!application.paymentInfo?.approvedAt &&
     !!application.paymentInfo?.tid &&
-    (!application.paymentInfo?.niceSync?.pgStatus || application.paymentInfo.niceSync.pgStatus === "paid");
+    (!application.paymentInfo?.niceSync?.pgStatus || application.paymentInfo.niceSync.pgStatus === "paid") &&
+    !needsStringingNicePaymentCheck(application);
+  const nicePaymentLabel = getNiceStringingPaymentLabel(application);
+  const readyAttemptId = application.nicePaymentAttempt?.status === "ready"
+    ? application.nicePaymentAttempt.id : undefined;
+  const canContinueNicePayment = canStartStringingNiceAttempt(application) &&
+    ["unstarted", "ready", "expired", "declined", "canceled"].includes(application.nicePaymentAttempt?.status);
 
   const applicationFlowHref = `/mypage?tab=orders&flowType=application&flowId=${encodeURIComponent(String(application._id))}&from=orders`;
   const orderFlowHref = order?._id
@@ -473,7 +483,7 @@ export default async function StringServiceSuccessPage(props: Props) {
           <SiteContainer>
             <ResultState
               status="success"
-              title="신청이 완료되었습니다"
+              title={isNicePayment && !isNicePaymentConfirmed ? "신청서가 저장되었습니다" : "신청이 완료되었습니다"}
               description="현재 상태와 다음 단계, 필요한 작업을 확인해주세요."
               icon={<CheckCircle className="h-6 w-6" />}
               className="py-8 bp-sm:py-10"
@@ -915,6 +925,15 @@ export default async function StringServiceSuccessPage(props: Props) {
                             ? "결제가 정상 승인되었습니다. 추가 입금은 필요하지 않습니다."
                             : "결제 결과를 확인할 때까지 중복 결제하지 마세요."}
                         </p>
+                        {nicePaymentLabel && <p className="mt-2 text-ui-body-sm">{nicePaymentLabel}</p>}
+                        {isNicePaymentConfirmed || application.status === "취소" ? (
+                          <CompletedNiceSubmission applicationId={ownerApplicationId} />
+                        ) : canContinueNicePayment ? (
+                          <div className="mt-3">
+                            <ApplicationNiceCheckoutButton applicationId={ownerApplicationId} payableAmount={application.totalPrice}
+                              readyAttemptId={readyAttemptId} visit={isVisit} />
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   ) : (

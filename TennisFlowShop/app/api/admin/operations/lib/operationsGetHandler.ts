@@ -14,7 +14,7 @@ import { ADMIN_EXPENSIVE_ENDPOINT_POLICIES } from "@/lib/admin/adminEndpointCost
 import { enforceAdminRateLimit } from "@/lib/admin/adminRateLimit";
 import { isApplicationEligibleForLinkedStage } from "@/lib/admin/linked-flow-stage";
 import { inferNextActionForOperationItem } from "@/lib/admin/next-action-guidance";
-import { isStandaloneNiceStringing, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
+import { getNiceStringingPaymentLabel, isStandaloneNiceStringing, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
 import { getAdminOrderPaymentState } from "@/lib/admin/order-payment-display";
 import {
   countOperationSignalGroups,
@@ -400,6 +400,8 @@ function deriveStringingPaymentLabel(app: UnknownDoc): {
   derived: boolean;
   source: "explicit" | "package" | "order" | "rental" | "service_paid" | "pending" | "unknown";
 } {
+  const niceLabel = getNiceStringingPaymentLabel(app);
+  if (niceLabel) return { paymentLabel: niceLabel, derived: false, source: "explicit" };
   const rawPaymentStatus = getString(app?.paymentStatus);
   if (rawPaymentStatus && rawPaymentStatus.trim()) {
     return {

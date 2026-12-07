@@ -35,6 +35,23 @@ export function needsStringingNicePaymentCheck(app: Document) {
     parsePaymentEventDate(attempt.approvedAt)?.getTime() !== approvedAt.getTime());
 }
 
+export function getNiceStringingPaymentLabel(app: Document) {
+  if (!isStandaloneNiceStringing(app)) return null;
+  const attempt = app.nicePaymentAttempt;
+  const sync = app.paymentInfo?.niceSync;
+  if ((app.paymentStatus === "결제취소" && sync?.pgStatus === "canceled" && parsePaymentEventDate(sync.canceledAt)) ||
+      (attempt?.status === "canceled" && parsePaymentEventDate(attempt.canceledAt))) return "PG 취소 확인";
+  if (!needsStringingNicePaymentCheck(app)) return "결제완료";
+  switch (attempt?.status) {
+    case "unstarted": return "카드 결제 미시도";
+    case "ready": return "카드 결제 진행 대기";
+    case "approving": return "PG 승인 처리 중";
+    case "expired": return "승인 전 결제 시도 종료";
+    case "declined": return "PG 승인 거절";
+    default: return "PG 승인 확인 필요";
+  }
+}
+
 export function isStringingWorkStatus(status: string) {
   return WORK_STATUSES.includes(status);
 }

@@ -166,6 +166,7 @@ interface ApplicationDetail {
   paymentStatus?: string | null;
   nicePaymentCheckAvailable?: boolean;
   workPaymentCheckRequired?: boolean;
+  niceStringingPaymentLabel?: string | null;
   paymentSource?: string | null;
   linkedPayment?: {
     source: "order" | "rental" | "application" | "package" | null;
@@ -780,7 +781,7 @@ export default function StringingApplicationDetailClient({
         throw new Error(json?.error || "PG 상태 재동기화에 실패했습니다.");
       }
       if (json.code === "PAYMENT_LOOKUP_ONLY") {
-        showSuccessToast(`PG 조회 결과: ${json.pgStatus || "확인 필요"}. 신청서 결제 상태는 변경되지 않았습니다.`);
+        showSuccessToast(`PG 조회 결과: ${json.pgStatus || "확인 필요"}. PG 거래 조회만 완료했습니다. 승인 반영이나 환불 후처리는 실행되지 않았습니다.`);
         return;
       }
       await mutate();
@@ -1116,7 +1117,7 @@ export default function StringingApplicationDetailClient({
           })
         : isUnresolvedLinkedApplication
           ? "결제 상태 확인 중"
-          : getCustomerTransactionPaymentStatusLabel({
+          : data.niceStringingPaymentLabel ?? getCustomerTransactionPaymentStatusLabel({
               paymentStatus: applicationPaymentStatus,
               paymentMethod: applicationPaymentMethod,
               paymentProvider: applicationPaymentProvider,
@@ -1577,6 +1578,11 @@ export default function StringingApplicationDetailClient({
           identifier={`신청번호: #${toShortApplicationId(data.id)}`}
           actions={
             <>
+              {data.niceStringingPaymentLabel && data.workPaymentCheckRequired && !isCancelled && (
+                <Button asChild variant="outline">
+                  <Link href={`/services/success?applicationId=${encodeURIComponent(data.id)}`}>카드 결제 상태 및 이어가기</Link>
+                </Button>
+              )}
               <Button
                 asChild
                 variant="outline"

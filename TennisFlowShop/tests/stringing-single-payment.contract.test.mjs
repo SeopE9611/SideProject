@@ -40,3 +40,15 @@ test("단독 신청 결제 오류 화면은 결과 확인 전 재결제를 안�
   assert.match(success, /isNicePaymentConfirmed = isNicePayment && application\.servicePaid === true/);
   assert.match(success, /isNicePaymentConfirmed \? "카드\/간편결제 완료" : "카드\/간편결제 상태 확인 필요"/);
 });
+
+test("카드 재시도는 저장된 신청서를 사용하고 슬롯 오류에서만 시간을 초기화한다", () => {
+  const apply = read("app/services/apply/page.tsx");
+  const button = read("app/services/apply/_components/ApplicationNiceCheckoutButton.tsx");
+  const request = read("app/features/stringing-applications/components/apply-shared/FinalRequestSection.tsx");
+  assert.match(button, /savedId \?\? await submitApplication/);
+  assert.match(button, /fnError: \(\) => \{[\s\S]*setAttemptId\(preparedId\)/);
+  assert.match(apply, /recoverNiceSubmission: true/);
+  assert.match(apply, /res\.status === 409 && data\?\.code === "VISIT_SLOT_UNAVAILABLE"\) \{[\s\S]*preferredTime: ""/);
+  assert.match(apply, /paymentLabel=\{[\s\S]*showCardCheckout \? "카드\/간편결제" : "무통장 입금"/);
+  assert.match(request, /패키지 잔여 부족으로 \$\{paymentLabel\}/);
+});

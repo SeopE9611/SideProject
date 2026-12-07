@@ -34,6 +34,12 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json().catch(() => ({}));
+    const expectedAttemptId = body?.expectedAttemptId;
+    const releaseOnly = body?.releaseOnly === true;
+    if ((expectedAttemptId !== undefined && (typeof expectedAttemptId !== "string" || !ObjectId.isValid(expectedAttemptId))) ||
+        (releaseOnly && !expectedAttemptId)) {
+      throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+    }
     const requestedId = String(body?.applicationId ?? "").trim();
     const access = await canAccessStringingApplicationById(requestedId, {
       allowGuestOrder: false,
@@ -72,6 +78,9 @@ export async function POST(req: Request) {
         const sessions = tossPaymentSessions(db);
         const current = application.nicePaymentAttempt as StringingNiceAttempt | { status: "unstarted" } | undefined;
         if (!current) throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+        if (expectedAttemptId && (current.status !== "ready" || current.id !== expectedAttemptId)) {
+          throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+        }
         if (current.status === "unstarted") {
           // 이 표식은 새 신청에서만 부여한다. 기존 문서나 세션 누락을 미승인으로 추정하지 않는다.
           if (await sessions.findOne(stringingNiceSessionFilter(applicationId), { session: tx })) {
@@ -92,16 +101,23 @@ export async function POST(req: Request) {
           if (!matchesStringingNiceSession(current, prior) || current.status !== prior.status) {
             throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
           }
+          if (current.amount !== application.totalPrice) throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
           if (current.status === "ready") {
-            if (current.tid || current.approvalStartedAt || prior.paymentKey || prior.processingStartedAt) {
+            if (current.tid || current.approvalStartedAt || current.approvedAt || current.cancelStartedAt ||
+                current.canceledAt || current.resultCode || current.releasedAt || prior.paymentKey ||
+                prior.processingStartedAt || prior.confirmedPaymentSummary || prior.niceAutoCancel) {
               throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
             }
-            if (current.expiresAt > now) {
-              throw new StringingNiceAttemptError("PAYMENT_ATTEMPT_ACTIVE", "이미 시작한 결제 시도가 있습니다. 결제 상태를 먼저 확인해주세요.");
+            if (current.expiresAt > now && !expectedAttemptId) {
+              return { activeAttemptId: current.id } as const;
             }
             await saveStringingNiceSession(db, tx, prior, {
               status: "expired", failureStage: "session_expired_before_confirm", failureCode: "SESSION_EXPIRED",
             });
+            if (releaseOnly) {
+              await saveStringingNiceAttempt(db, tx, application, { ...current, status: "expired", releasedAt: now });
+              return { released: true } as const;
+            }
           } else if (
             (current.status === "expired" && (current.tid || current.approvalStartedAt || prior.paymentKey || prior.processingStartedAt)) ||
             (current.status === "declined" && (!current.tid || !current.resultCode || current.resultCode === "0000" ||
@@ -132,12 +148,17 @@ export async function POST(req: Request) {
         }, { session: tx });
         if (!inserted.acknowledged) throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
         return {
-          clientId, orderId: attempt.orderId, amount: attempt.amount, goodsName, returnUrl,
+          attemptId: attempt.id, clientId, orderId: attempt.orderId, amount: attempt.amount, goodsName, returnUrl,
           buyerName: String(application.name ?? ""),
           buyerTel: String(application.phone ?? "").replace(/\D/g, ""),
           buyerEmail: String(application.email ?? ""),
         };
       });
+      if (nice.activeAttemptId) return NextResponse.json({
+        success: false, code: "PAYMENT_ATTEMPT_ACTIVE", attemptId: nice.activeAttemptId,
+        error: "진행 중인 결제 시도가 있습니다. 결제창을 닫았다면 이전 시도를 종료하고 새로 시작할 수 있습니다.",
+      }, { status: 409 });
+      if (nice.released) return NextResponse.json({ success: true, released: true });
       return NextResponse.json({ success: true, nice });
     } finally {
       await tx.endSession();

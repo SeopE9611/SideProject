@@ -3,7 +3,7 @@ import { saveStringingParentOrder, submitStringingApplicationCore } from "@/app/
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import { guardVisitReservation } from "@/app/features/stringing-applications/lib/visitReservationGuard";
 import {
-  isStandaloneNiceStringing, isStringingWorkStatus, needsStringingNicePaymentCheck,
+  getNiceStringingPaymentLabel, isStandaloneNiceStringing, isStringingWorkStatus, needsStringingNicePaymentCheck,
   STRINGING_PAYMENT_REQUIRED_MESSAGE,
 } from "@/lib/payments/nice/stringing-payment-policy";
 import { getCustomerTransactionPaymentStatusLabel } from "@/app/mypage/_lib/flow-display";
@@ -1754,6 +1754,7 @@ export async function handleGetStringingApplication(req: Request, id: string) {
       paymentStatus: app.paymentStatus,
       nicePaymentCheckAvailable: !!app.nicePaymentAttempt?.orderId && app.paymentInfo?.provider === "nicepay",
       workPaymentCheckRequired: needsStringingNicePaymentCheck(app),
+      niceStringingPaymentLabel: getNiceStringingPaymentLabel(app),
       linkedPayment,
       shippingInfo: app.shippingInfo || null,
       collectionMethod,
@@ -4136,18 +4137,26 @@ export async function handleSubmitStringingApplication(req: Request) {
     const db = await getDb();
 
     let result;
-    if (normalizeCollection(body?.shippingInfo?.collectionMethod ?? "self_ship") === "visit") {
-      const client = await clientPromise;
-      const session = client.startSession();
-      try {
-        await session.withTransaction(async () => {
-          result = await submitStringingApplicationCore({ db, userId, guestOrderId, guestRentalId, input: body, session });
-        });
-      } finally {
-        await session.endSession();
+    try {
+      if (normalizeCollection(body?.shippingInfo?.collectionMethod ?? "self_ship") === "visit") {
+        const client = await clientPromise;
+        const session = client.startSession();
+        try {
+          await session.withTransaction(async () => {
+            result = await submitStringingApplicationCore({ db, userId, guestOrderId, guestRentalId, input: body, session });
+          });
+        } finally {
+          await session.endSession();
+        }
+      } else {
+        result = await submitStringingApplicationCore({ db, userId, guestOrderId, guestRentalId, input: body });
       }
-    } else {
-      result = await submitStringingApplicationCore({ db, userId, guestOrderId, guestRentalId, input: body });
+    } catch (error) {
+      if (!body.niceSubmissionKey || body.recoverNiceSubmission || !(error instanceof Error) ||
+          !("code" in error) || error.code !== 11000) throw error;
+      result = await submitStringingApplicationCore({
+        db, userId, guestOrderId, guestRentalId, input: { ...body, recoverNiceSubmission: true },
+      });
     }
     if (!result) throw new Error("STRINGING_APPLICATION_TRANSACTION_FAILED");
 
@@ -4161,7 +4170,7 @@ export async function handleSubmitStringingApplication(req: Request) {
       console.warn("[admin-alerts] stringing lookup failed", { applicationId, error });
     }
 
-    await sendAdminOperationalAlert({
+    if (!result.replayed) await sendAdminOperationalAlert({
       kind: "stringing_application_submitted",
       title: "🧵 신규 교체서비스 신청",
       summary: "신규 교체서비스 신청이 접수되었습니다. 관리자 상세에서 확인해 주세요.",
@@ -4172,7 +4181,7 @@ export async function handleSubmitStringingApplication(req: Request) {
 
     const response = NextResponse.json(
       { message: "success", applicationId: result.applicationId },
-      { status: 201 },
+      { status: result.replayed ? 200 : 201 },
     );
 
     const hasGuestOrderToken = typeof guestOrderId === "string";
@@ -4203,7 +4212,7 @@ export async function handleSubmitStringingApplication(req: Request) {
     return response;
   } catch (e: any) {
     if (e?.status) {
-      return NextResponse.json({ message: e.message ?? "요청 처리 실패" }, { status: e.status });
+      return NextResponse.json({ message: e.message ?? "요청 처리 실패", ...(e.code === "VISIT_SLOT_UNAVAILABLE" ? { code: e.code } : {}) }, { status: e.status });
     }
     console.error("[POST stringing_application]", e);
     return NextResponse.json({ message: "서버 오류 발생" }, { status: 500 });

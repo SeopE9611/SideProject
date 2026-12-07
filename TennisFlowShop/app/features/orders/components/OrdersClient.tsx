@@ -1185,7 +1185,7 @@ export default function OrdersClient() {
                               variant={paymentVariant}
                               className={cn(badgeBase, badgeSizeSm, "whitespace-nowrap")}
                             >
-                              {paymentState.label}
+                              {order.niceStringingPaymentLabel ?? paymentState.label}
                             </Badge>
                           </>
                         }
