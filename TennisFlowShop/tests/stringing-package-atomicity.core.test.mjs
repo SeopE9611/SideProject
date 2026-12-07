@@ -806,7 +806,8 @@ test("신규·레거시 승인 증거만 작업을 허용하며 다른 결제 �
   } };
   const blocked = stringingPaymentPolicy.needsStringingNicePaymentCheck;
   for (const app of [paid, current, { ...nicePending, orderId }, { ...nicePending, rentalId: orderId },
-    { ...nicePending, packageApplied: true }, { ...nicePending, paymentMethod: "bank_transfer", paymentInfo: { provider: "bank_transfer" } }]) {
+    { ...nicePending, packageApplied: true },
+    { ...nicePending, paymentMethod: "bank_transfer", paymentInfo: { provider: "bank" }, nicePaymentAttempt: null }]) {
     assert.equal(blocked(app), false);
   }
   for (const app of [nicePending, { ...nicePending, paymentMethod: undefined, paymentInfo: undefined },
