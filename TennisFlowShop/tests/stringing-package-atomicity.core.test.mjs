@@ -809,7 +809,8 @@ test("신규·레거시 승인 증거만 작업을 허용하며 다른 결제 �
     { ...nicePending, packageApplied: true }, { ...nicePending, paymentMethod: "bank_transfer", paymentInfo: { provider: "bank_transfer" } }]) {
     assert.equal(blocked(app), false);
   }
-  for (const app of [nicePending, { ...current, paymentStatus: "결제취소" },
+  for (const app of [nicePending, { ...nicePending, paymentMethod: undefined, paymentInfo: undefined },
+    { ...current, paymentStatus: "결제취소" },
     { ...current, paymentInfo: { ...info, niceSync: { pgStatus: "partialCancelled" } } },
     { ...current, cancelRequest: { pgCancelClaim: { status: "processing" } } },
     { ...current, nicePaymentAttempt: { ...current.nicePaymentAttempt, status: "approval_unknown" } },

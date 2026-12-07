@@ -13,7 +13,7 @@ export const STRINGING_PAYMENT_REQUIRED_MESSAGE = "카드 결제 승인을 확�
 export function isStandaloneNiceStringing(app: Document) {
   return !app.orderId && !app.rentalId && !app.packageApplied &&
     !LINKED_PAYMENT_SOURCE.test(String(app.paymentSource ?? "")) &&
-    (app.paymentMethod === "nicepay" || app.paymentInfo?.provider === "nicepay");
+    (app.paymentMethod === "nicepay" || app.paymentInfo?.provider === "nicepay" || app.nicePaymentAttempt != null);
 }
 
 export function needsStringingNicePaymentCheck(app: Document) {
@@ -69,6 +69,6 @@ const verifiedApproval: Filter<Document> = {
 export const stringingNeedsNicePaymentCheckFilter: Filter<Document> = {
   orderId: { $in: [null, ""] }, rentalId: { $in: [null, ""] }, packageApplied: { $ne: true },
   paymentSource: { $not: LINKED_PAYMENT_SOURCE },
-  $or: [{ paymentMethod: "nicepay" }, { "paymentInfo.provider": "nicepay" }],
+  $or: [{ paymentMethod: "nicepay" }, { "paymentInfo.provider": "nicepay" }, { nicePaymentAttempt: { $ne: null } }],
   $nor: [verifiedApproval],
 };
