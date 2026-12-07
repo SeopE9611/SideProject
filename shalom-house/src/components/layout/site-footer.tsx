@@ -22,16 +22,21 @@ export async function SiteFooter() {
       <div className="mx-auto max-w-site px-page py-7 sm:px-page-wide sm:py-9">
         <nav aria-label="푸터 이용 안내">
           <ul className="flex flex-wrap gap-x-6 gap-y-1 border-b border-primary-foreground/20 pb-4">
-            {siteConfig.footerNavigation.map((item) => (
-              <li key={item.href}>
-                <Link
-                  className="inline-flex min-h-11 items-center text-small hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-surface"
-                  href={item.href}
-                >
-                  {item.label}
-                </Link>
-              </li>
-            ))}
+            {siteConfig.footerNavigation.map((item) => {
+              // 문의 양식의 키보드 탐색 위치는 브라우저의 기본 해시 이동으로 설정한다.
+              const FooterLink = item.href === "/support/contact#inquiry-form" ? "a" : Link;
+
+              return (
+                <li key={item.href}>
+                  <FooterLink
+                    className="inline-flex min-h-11 items-center text-small hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-surface"
+                    href={item.href}
+                  >
+                    {item.label}
+                  </FooterLink>
+                </li>
+              );
+            })}
             {contact.showInstagram && contact.instagramUrl ? (
               <li>
                 <a
