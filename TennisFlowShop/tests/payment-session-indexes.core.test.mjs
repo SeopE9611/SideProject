@@ -7,6 +7,7 @@ import { compileTsModule } from "./helpers/compile-ts-module.mjs";
 
 const sessionPath = "lib/payments/toss/session.ts";
 const { ensureTossPaymentSessionIndexes, tossPaymentSessions } = compileTsModule(sessionPath);
+const { STRINGING_NICE_HOLD_MS } = compileTsModule("app/features/stringing-applications/lib/slotEngine.ts");
 const expectedIndexes = [
   [{ tossOrderId: 1 }, { unique: true, sparse: true }],
   [{ niceOrderId: 1 }, { unique: true, sparse: true }],
@@ -74,7 +75,7 @@ for (const flow of ["", "package/", "racket/", "rental/", "stringing/", "private
     assert.equal(initializers.length, 1);
     // Evaluate only the expiry expression; no route, provider or database is executed.
     const now = new Date("2026-01-01T00:00:00Z");
-    const expiresAt = runInNewContext(initializers[0].getText(source), { now });
+    const expiresAt = runInNewContext(initializers[0].getText(source), { now, STRINGING_NICE_HOLD_MS });
     assert.equal(expiresAt.getTime() - now.getTime(), 30 * 60 * 1000);
   });
 }

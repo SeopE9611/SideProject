@@ -2,6 +2,10 @@ import { orderCancelSnapshot, isOrderCancellationInFlight, OrderCancelConflict }
 import { saveStringingParentOrder, submitStringingApplicationCore } from "@/app/features/stringing-applications/api/submit-core";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import { guardVisitReservation } from "@/app/features/stringing-applications/lib/visitReservationGuard";
+import {
+  getNiceStringingPaymentLabel, isStandaloneNiceStringing, isStringingWorkStatus, needsStringingNicePaymentCheck,
+  STRINGING_PAYMENT_REQUIRED_MESSAGE,
+} from "@/lib/payments/nice/stringing-payment-policy";
 import { getCustomerTransactionPaymentStatusLabel } from "@/app/mypage/_lib/flow-display";
 import {
   buildSlotSummaryForDate,
@@ -558,7 +562,18 @@ function requiresStandaloneNiceCancellation(appDoc: Document): boolean {
 function isStandaloneNiceCancelLocked(appDoc: Document): boolean {
   const claim = appDoc.cancelRequest?.pgCancelClaim;
   return ["processing", "needs_reconciliation", "pg_canceled"].includes(claim?.status) ||
-    Boolean(claim?.postAttemptedAt);
+    Boolean(claim?.postAttemptedAt) || hasUnresolvedStringingNiceApproval(appDoc);
+}
+
+function hasUnresolvedStringingNiceApproval(appDoc: Document): boolean {
+  return ["approving", "approval_unknown", "approved_unapplied", "cancel_pending", "cancel_failed", "cancel_unknown"]
+    .includes(appDoc.nicePaymentAttempt?.status);
+}
+
+function hasUntrackedStringingNicePayment(appDoc: Document): boolean {
+  return isStandaloneStringingApplication(appDoc) && appDoc.paymentMethod === "nicepay" &&
+    normalizePaymentProvider(appDoc.paymentInfo?.provider) === "nicepay" && !appDoc.nicePaymentAttempt &&
+    appDoc.paymentStatus === "결제대기";
 }
 
 function standaloneNiceCancelConflict(message = "결제 취소 상태가 변경되었습니다. 최신 상태를 확인해주세요.") {
@@ -584,8 +599,8 @@ class StringingCancelWriteError extends Error {
 function stringingCancellationSnapshot(expected: Document): Document {
   const snapshot: Document = { _id: expected._id };
   for (const key of [
-    "status", "orderId", "rentalId", "paymentSource", "cancelRequest",
-    "paymentStatus", "paymentInfo", "totalPrice", "servicePaid", "packageApplied", "packagePassId",
+    "status", "orderId", "rentalId", "paymentSource", "paymentMethod", "cancelRequest", "userConfirmedAt",
+    "paymentStatus", "paymentInfo", "totalPrice", "servicePaid", "packageApplied", "packagePassId", "nicePaymentAttempt",
     "meta", "stockDeduction", "stockRestore", "stringDetails", "stringItems", "updatedAt",
   ]) snapshot[key] = expected[key] ?? null;
   return snapshot;
@@ -596,6 +611,7 @@ async function withStandaloneCancelTransaction<T>(
 ): Promise<T> {
   if (!isStandaloneStringingApplication(expected) ||
       !["draft", "검토 중", "접수완료"].includes(String(expected.status)) ||
+      hasUntrackedStringingNicePayment(expected) ||
       (isStandaloneNiceCancelLocked(expected) && !hasStandaloneNiceCancelEvidence(expected))) {
     throw new StringingCancelWriteError(NextResponse.json(
       { error: "현재 상태에서는 독립 신청서를 취소할 수 없습니다." }, { status: 409 },
@@ -639,6 +655,9 @@ async function prepareStandaloneStringingCancellation(params: {
 }) {
   const { db, now, mode } = params;
   let appDoc = params.appDoc;
+  if (hasUnresolvedStringingNiceApproval(appDoc) || hasUntrackedStringingNicePayment(appDoc)) {
+    return { ok: false as const, response: standaloneNiceCancelConflict("승인 결과 확인이 필요한 신청서는 결제 상태 확인 후 취소해주세요.") };
+  }
   let niceCancelSucceeded = false;
   let niceCancelAttempted = false;
   const isNice = normalizePaymentProvider(appDoc.paymentInfo?.provider) === "nicepay" &&
@@ -1733,6 +1752,9 @@ export async function handleGetStringingApplication(req: Request, id: string) {
       desiredDateTime: app.desiredDateTime,
       status: app.status,
       paymentStatus: app.paymentStatus,
+      nicePaymentCheckAvailable: !!app.nicePaymentAttempt?.orderId && app.paymentInfo?.provider === "nicepay",
+      workPaymentCheckRequired: needsStringingNicePaymentCheck(app),
+      niceStringingPaymentLabel: getNiceStringingPaymentLabel(app),
       linkedPayment,
       shippingInfo: app.shippingInfo || null,
       collectionMethod,
@@ -1860,7 +1882,7 @@ export async function handlePatchStringingApplication(req: Request, id: string, 
       stringDetails: app.stringDetails ?? null, stringItems: app.stringItems ?? null,
       visitSlotCount: app.visitSlotCount ?? null, visitDurationMinutes: app.visitDurationMinutes ?? null,
       updatedAt: app.updatedAt ?? null,
-      paymentStatus: app.paymentStatus ?? null, paymentInfo: app.paymentInfo ?? null,
+      paymentStatus: app.paymentStatus ?? null, paymentInfo: app.paymentInfo ?? null, nicePaymentAttempt: app.nicePaymentAttempt ?? null,
       servicePaid: app.servicePaid ?? null, packageApplied: app.packageApplied ?? null,
       orderId: app.orderId ?? null, rentalId: app.rentalId ?? null,
       customer: app.customer ?? null, shippingInfo: app.shippingInfo ?? null,
@@ -1868,6 +1890,9 @@ export async function handlePatchStringingApplication(req: Request, id: string, 
     const patch = async (session: ClientSession) => {
     const appDoc = await db.collection("stringing_applications").findOne(snapshot, { session });
     if (!appDoc) throw Object.assign(new Error("신청서가 변경되었습니다. 최신 상태를 확인해주세요."), { status: 409 });
+    if (hasUnresolvedStringingNiceApproval(appDoc) || (protectVisit && appDoc.nicePaymentAttempt?.status === "ready")) {
+      throw Object.assign(new Error("결제 시도가 진행 중이거나 결과 확인이 필요합니다."), { status: 409 });
+    }
     if (!auth.isAdmin) {
       const canceling = (document: Document) => isOrderCancellationInFlight(document) || isStandaloneNiceCancelLocked(document) ||
         ![undefined, null, "none", "rejected"].includes(document.cancelRequest?.status) ||
@@ -2140,8 +2165,15 @@ export async function handleUpdateApplicationStatus(
   const now = new Date();
   const wasCanceled = isCancelApplicationStatus(beforeAppDoc?.status);
   const willBeCanceled = isCancelApplicationStatus(status);
+  const standaloneNice = isStandaloneNiceStringing(beforeAppDoc);
+  if (standaloneNice && !willBeCanceled && (wasCanceled || status === "draft")) {
+    return NextResponse.json({ error: "취소된 카드 신청서를 다시 열거나 임시저장으로 되돌릴 수 없습니다." }, { status: 409 });
+  }
+  if (isStringingWorkStatus(status) && needsStringingNicePaymentCheck(beforeAppDoc)) {
+    return NextResponse.json({ error: STRINGING_PAYMENT_REQUIRED_MESSAGE, code: "STRINGING_PAYMENT_CHECK_REQUIRED" }, { status: 409 });
+  }
   if (isStandaloneNiceCancelLocked(beforeAppDoc) ||
-      (willBeCanceled && requiresStandaloneNiceCancellation(beforeAppDoc))) {
+      (willBeCanceled && (requiresStandaloneNiceCancellation(beforeAppDoc) || hasUntrackedStringingNicePayment(beforeAppDoc)))) {
     return standaloneNiceCancelConflict("NICEPAY 취소 진행·재조정은 전용 관리자 취소 API에서 처리해주세요.");
   }
 
@@ -2216,7 +2248,7 @@ export async function handleUpdateApplicationStatus(
     const result = await db
       .collection("stringing_applications")
       .updateOne(
-        session || requiresStandaloneNiceCancellation(beforeAppDoc)
+        session
           ? { _id: new ObjectId(id) }
           : stringingCancellationSnapshot(beforeAppDoc),
         updateOps, { session },
@@ -3312,7 +3344,26 @@ export async function handleUpdateShippingInfo(
     }
 
     if (!(app as any).orderId) {
-      await db.collection("stringing_applications").updateOne({ _id: new ObjectId(id) }, updateDoc);
+      const standaloneNice = isStandaloneNiceStringing(app);
+      if (standaloneNice && typeof newShippingInfo.collectionMethod === "string" &&
+          (normalizeCollection(newShippingInfo.collectionMethod) === "visit") !==
+          (normalizeCollection(app.collectionMethod ?? app.shippingInfo?.collectionMethod ?? "") === "visit")) {
+        return NextResponse.json({ error: "카드 결제 신청서의 방문 예약 방식은 배송 정보에서 변경할 수 없습니다." }, { status: 409 });
+      }
+      if (needsStringingNicePaymentCheck(app) && (changedMethod || changedEst || changedTracking || changedCourier ||
+          newShippingInfo.invoice || newShippingInfo.estimatedDate)) {
+        return NextResponse.json({ error: STRINGING_PAYMENT_REQUIRED_MESSAGE, code: "STRINGING_PAYMENT_CHECK_REQUIRED" }, { status: 409 });
+      }
+      if (hasUnresolvedStringingNiceApproval(app) ||
+          (app.nicePaymentAttempt?.status === "ready" && typeof newShippingInfo.collectionMethod === "string")) {
+        return standaloneNiceCancelConflict("결제 시도가 진행 중이거나 결과 확인이 필요합니다.");
+      }
+      const saved = await db.collection("stringing_applications").updateOne(
+        standaloneNice || app.nicePaymentAttempt
+          ? { ...stringingCancellationSnapshot(app), shippingInfo: app.shippingInfo ?? null }
+          : { _id: new ObjectId(id) }, updateDoc,
+      );
+      if (!saved.matchedCount) return standaloneNiceCancelConflict();
       return NextResponse.json({ success: true });
     }
 
@@ -4086,18 +4137,26 @@ export async function handleSubmitStringingApplication(req: Request) {
     const db = await getDb();
 
     let result;
-    if (normalizeCollection(body?.shippingInfo?.collectionMethod ?? "self_ship") === "visit") {
-      const client = await clientPromise;
-      const session = client.startSession();
-      try {
-        await session.withTransaction(async () => {
-          result = await submitStringingApplicationCore({ db, userId, guestOrderId, guestRentalId, input: body, session });
-        });
-      } finally {
-        await session.endSession();
+    try {
+      if (normalizeCollection(body?.shippingInfo?.collectionMethod ?? "self_ship") === "visit") {
+        const client = await clientPromise;
+        const session = client.startSession();
+        try {
+          await session.withTransaction(async () => {
+            result = await submitStringingApplicationCore({ db, userId, guestOrderId, guestRentalId, input: body, session });
+          });
+        } finally {
+          await session.endSession();
+        }
+      } else {
+        result = await submitStringingApplicationCore({ db, userId, guestOrderId, guestRentalId, input: body });
       }
-    } else {
-      result = await submitStringingApplicationCore({ db, userId, guestOrderId, guestRentalId, input: body });
+    } catch (error) {
+      if (!body.niceSubmissionKey || body.recoverNiceSubmission || !(error instanceof Error) ||
+          !("code" in error) || error.code !== 11000) throw error;
+      result = await submitStringingApplicationCore({
+        db, userId, guestOrderId, guestRentalId, input: body,
+      });
     }
     if (!result) throw new Error("STRINGING_APPLICATION_TRANSACTION_FAILED");
 
@@ -4111,7 +4170,7 @@ export async function handleSubmitStringingApplication(req: Request) {
       console.warn("[admin-alerts] stringing lookup failed", { applicationId, error });
     }
 
-    await sendAdminOperationalAlert({
+    if (!result.replayed) await sendAdminOperationalAlert({
       kind: "stringing_application_submitted",
       title: "🧵 신규 교체서비스 신청",
       summary: "신규 교체서비스 신청이 접수되었습니다. 관리자 상세에서 확인해 주세요.",
@@ -4122,20 +4181,10 @@ export async function handleSubmitStringingApplication(req: Request) {
 
     const response = NextResponse.json(
       { message: "success", applicationId: result.applicationId },
-      { status: 201 },
+      { status: result.replayed ? 200 : 201 },
     );
 
-    const hasGuestOrderToken = typeof guestOrderId === "string";
-    const hasGuestRentalToken = typeof guestRentalId === "string";
-    const hasOrderIdInPayload = typeof body?.orderId === "string" && body.orderId.trim().length > 0;
-    const hasRentalIdInPayload =
-      typeof body?.rentalId === "string" && body.rentalId.trim().length > 0;
-    const isGuestStandaloneSubmit =
-      !userId &&
-      !hasGuestOrderToken &&
-      !hasGuestRentalToken &&
-      !hasOrderIdInPayload &&
-      !hasRentalIdInPayload;
+    const isGuestStandaloneSubmit = !userId && !result.orderObjectId && !result.rentalObjectId;
 
     if (isGuestStandaloneSubmit) {
       const applicationAccessToken = signApplicationAccessToken({
@@ -4153,7 +4202,7 @@ export async function handleSubmitStringingApplication(req: Request) {
     return response;
   } catch (e: any) {
     if (e?.status) {
-      return NextResponse.json({ message: e.message ?? "요청 처리 실패" }, { status: e.status });
+      return NextResponse.json({ message: e.message ?? "요청 처리 실패", ...(e.code === "VISIT_SLOT_UNAVAILABLE" ? { code: e.code } : {}) }, { status: e.status });
     }
     console.error("[POST stringing_application]", e);
     return NextResponse.json({ message: "서버 오류 발생" }, { status: 500 });

@@ -117,5 +117,5 @@ export async function canAccessStringingApplicationById(id: string, options: Acc
     };
   }
 
-  return { ok: true as const, isAdmin };
+  return { ok: true as const, isAdmin, ownerUserId: application.userId ? String(application.userId) : null };
 }

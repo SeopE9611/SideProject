@@ -3,7 +3,8 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Buffer } from "node:buffer";
 import { ObjectId } from "mongodb";
 
 // 기존 core 테스트와 동일하게 TS를 격리 로드한다. DB·PG 연결은 제공하지 않는다.
@@ -112,6 +113,111 @@ function withEvidence(doc, raw = rawHistory()) {
   doc.paymentInfo.niceSync = { ...doc.paymentInfo.niceSync, pgStatus: raw.status, cancelHistory: result.history, cancelAmount: result.cancelAmount, canceledAt: result.canceledAt };
   return doc;
 }
+
+const stringingAttempt = load("lib/payments/nice/stringing-attempt.ts", {
+  "node:crypto": { createHash, timingSafeEqual }, "node:buffer": { Buffer }, mongodb: { ObjectId },
+  "@/app/features/stringing-applications/lib/collection": load("app/features/stringing-applications/lib/collection.ts"),
+  "@/app/features/stringing-applications/lib/visitReservationGuard": {},
+  "@/lib/date/payment-event-date": dates, "@/lib/payments/toss/session": {},
+});
+
+function stringingSyncFixture(raw = rawHistory()) {
+  const { paymentInfo } = legacyOrder();
+  paymentInfo.rawSummary = { orderId: expected.orderId, totalAmount: expected.amount };
+  const doc = { _id: new ObjectId(), status: "검토 중", paymentStatus: "결제취소", totalPrice: expected.amount, servicePaid: true, paymentInfo };
+  let updates = 0;
+  const pg = { ...raw, paidAt: approval, ediDate: cancellation, cancelledAt: cancellation };
+  const sign = () => createHash("sha256").update(pg.tid + pg.amount + pg.ediDate + "synthetic").digest("hex");
+  pg.signature = sign();
+  const db = { collection(name) {
+    assert.equal(name, "stringing_applications");
+    return {
+      findOne: async () => doc,
+      updateOne: async (filter, { $set }) => {
+        assert.equal(filter.paymentInfo, doc.paymentInfo);
+        for (const [key, value] of Object.entries($set)) {
+          if (key.startsWith("paymentInfo.")) doc.paymentInfo[key.slice("paymentInfo.".length)] = value;
+          else doc[key] = value;
+        }
+        updates++;
+        return { matchedCount: 1, modifiedCount: 1 };
+      },
+    };
+  } };
+  const sync = load("app/api/applications/stringing/[id]/payment-sync/route.ts", {
+    "next/server": { NextResponse: Response }, mongodb: { ObjectId },
+    "next/headers": { cookies: async () => new Map([["accessToken", { value: "test" }]]) },
+    "@/lib/mongodb": { default: Promise.resolve({ db: () => db }) },
+    "@/lib/auth.utils": { verifyAccessToken: () => ({ sub: "test", role: "admin" }) },
+    "@/lib/admin/portfolio-demo-readonly.server": { getPortfolioDemoAdminMutationBlock: () => null },
+    "@/lib/admin/verifyAdminCsrf": { verifyAdminCsrf: () => ({ ok: true }) },
+    "@/lib/date/kst": load("lib/date/kst.ts"),
+    "@/lib/date/payment-event-date": dates, "@/lib/payments/nice/cancel-events": cancellations,
+    "@/lib/payments/nice/stringing-attempt": stringingAttempt,
+    "@/lib/payments/nice/server": { getNicePaymentByTid: async () => pg, extractNiceCardInfo: () => null },
+  }, { process: { env: { NICEPAY_CLIENT_KEY: "synthetic", NICEPAY_SECRET_KEY: "synthetic" } } });
+  return { doc, pg, resign: () => { pg.signature = sign(); }, writes: () => updates,
+    run: () => sync.POST(new Request("https://synthetic.invalid/sync", { method: "POST" }), { params: Promise.resolve({ id: String(doc._id) }) }) };
+}
+
+test("단독 신청은 최상위 취소액이 없는 검증된 전액 취소를 환불로 보존한다", async () => {
+  for (const raw of [rawHistory(), { ...expected, amount: String(expected.amount), status: "cancelled", balanceAmt: "0", resultCode: "0000" }]) {
+    const f = stringingSyncFixture(raw);
+    assert.equal((await f.run()).status, 200);
+    assert.equal(f.doc.status, "검토 중");
+    assert.equal(f.doc.paymentInfo.approvedAt, approval);
+    assert.equal(f.doc.paymentInfo.niceSync.cancelAmount, expected.amount);
+    assert.equal(f.doc.paymentInfo.niceSync.canceledAt, new Date(cancellation).toISOString());
+    const refunded = () => events.paymentEventsForDocument("applications", f.doc).filter(({ kind }) => kind === "refund");
+    assert.deepEqual(Array.from(refunded(), ({ amount }) => amount), [expected.amount]);
+    assert.equal((await f.run()).status, 200);
+    assert.deepEqual(Array.from(refunded(), ({ amount }) => amount), [expected.amount]);
+  }
+});
+
+test("단독 신청의 전액 취소가 여러 이력에 걸치면 확인된 일시와 금액을 각각 사용한다", async () => {
+  const firstCancelAt = "2026-11-14T10:00:00+09:00";
+  const f = stringingSyncFixture(rawHistory([
+    { tid: "first-cancel", amount: 10000, cancelledAt: firstCancelAt },
+    { tid: "last-cancel", amount: 25000, cancelledAt: cancellation },
+  ]));
+  assert.equal((await f.run()).status, 200);
+  const rows = events.paymentEventsForDocument("applications", f.doc).filter(({ kind }) => kind === "refund");
+  assert.deepEqual(Array.from(rows, ({ amount, at }) => [amount, at.toISOString()]), [
+    [10000, new Date(firstCancelAt).toISOString()], [25000, new Date(cancellation).toISOString()],
+  ]);
+  const savedHistory = JSON.stringify(f.doc.paymentInfo.niceSync.cancelHistory);
+  for (const key of Object.keys(f.pg)) {
+    if (key === "cancels" || key.startsWith("cancels.")) delete f.pg[key];
+  }
+  assert.equal((await f.run()).status, 200);
+  assert.equal(JSON.stringify(f.doc.paymentInfo.niceSync.cancelHistory), savedHistory);
+  f.doc.paymentInfo.niceSync.pgStatus = "partialCancelled";
+  assert.equal(events.paymentEventsForDocument("applications", f.doc).filter(({ kind }) => kind === "refund").length, 0);
+});
+
+test("단독 신청은 충돌하는 취소 증거, 미확인 취소, 부분 취소로 유효한 환불을 덮어쓰지 않는다", async () => {
+  for (const patch of [
+    { cancAmt: "0" }, { cancelAmount: "35000", cancelAmt: "1" }, { cancelledAt: "2026-11-14" },
+    { cancelledAt: "2026-11-14T12:00:00+09:00" }, { "cancels.0.amount": "1" },
+    { status: "partialCancelled", balanceAmt: "10000" }, { balanceAmt: "1" },
+    { status: "paid", balanceAmt: "35000" },
+    { amount: "34000" }, { orderId: "other" },
+  ]) {
+    const f = stringingSyncFixture();
+    assert.equal((await f.run()).status, 200);
+    const before = JSON.stringify(f.doc);
+    Object.assign(f.pg, patch);
+    f.resign();
+    assert.equal((await (await f.run()).json()).code, "PAYMENT_CHECK_REQUIRED");
+    assert.equal(JSON.stringify(f.doc), before);
+    assert.equal(f.writes(), 1);
+  }
+  const f = stringingSyncFixture();
+  f.pg.signature = "invalid";
+  assert.equal((await (await f.run()).json()).code, "PAYMENT_CHECK_REQUIRED");
+  assert.equal(f.writes(), 0);
+});
 
 test("NICEPAY +0900 승인·취소 시각과 Z·콜론 오프셋·MongoDB Date를 처리한다", () => {
   for (const value of [approval, "2026-11-14T09:06:23.000+09:00", "2026-11-14T00:06:23.000Z", new Date("2026-11-14T00:06:23.000Z")]) {

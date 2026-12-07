@@ -37,7 +37,8 @@ export function paymentEventsForDocument(source: PaymentEventSource, doc: Docume
   }
   const sync = info.niceSync ?? {};
   const status = String(sync.pgStatus ?? info.status ?? doc.paymentStatus ?? "").toLowerCase();
-  if (source === "orders" && String(info.provider ?? "").toLowerCase() === "nicepay" && Object.hasOwn(sync, "cancelHistory")) {
+  if ((source === "orders" || (source === "applications" && ["canceled", "cancelled", "결제취소"].includes(status))) &&
+      String(info.provider ?? "").toLowerCase() === "nicepay" && Object.hasOwn(sync, "cancelHistory")) {
     const cancellations = verifiedNiceCancelEvents(sync.cancelHistory, gross, status);
     for (const event of cancellations ?? []) events.push({ source, kind: "refund", at: paymentEventDate(event.canceledAt)!, amount: event.amount, deposit: 0 });
     return events;

@@ -1,3 +1,4 @@
+import { getNiceStringingPaymentLabel } from "@/lib/payments/nice/stringing-payment-policy";
 // 주문 관련 DB 작업 전용 유틸
 import { normalizeOrderStatus, normalizePaymentStatus } from "@/lib/admin-ops-normalize";
 import { isApplicationEligibleForLinkedStage } from "@/lib/admin/linked-flow-stage";
@@ -252,6 +253,7 @@ export async function fetchCombinedOrders(opts?: { userId?: ObjectId; isAdmin?: 
           paymentStatus: 1,
           paymentMethod: 1,
           paymentInfo: 1,
+          servicePaid: 1, nicePaymentAttempt: 1, paymentSource: 1,
           customer: 1,
           userSnapshot: 1,
           guestName: 1,
@@ -391,6 +393,7 @@ export async function fetchCombinedOrders(opts?: { userId?: ObjectId; isAdmin?: 
         return {
           id: app._id.toString(),
           portfolioDemoDataKind: isAdmin ? classifyPortfolioDemoData({ marker: app, tourContext, ownerId: app.userId }) : null,
+          niceStringingPaymentLabel: getNiceStringingPaymentLabel(app),
           linkedOrderId: app.orderId?.toString() ?? null, // ← 단독 신청서는 null
           __type: "stringing_application" as const,
           customer,

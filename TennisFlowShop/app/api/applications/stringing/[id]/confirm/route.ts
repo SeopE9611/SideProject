@@ -5,6 +5,10 @@ import clientPromise from "@/lib/mongodb";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import { calcOrderEarnPoints } from "@/lib/points.policy";
 import { grantPoints } from "@/lib/points.service";
+import { stringingNiceApplicationSnapshot } from "@/lib/payments/nice/stringing-attempt";
+import {
+  isStandaloneNiceStringing, needsStringingNicePaymentCheck, STRINGING_PAYMENT_REQUIRED_MESSAGE,
+} from "@/lib/payments/nice/stringing-payment-policy";
 import {
   isOrderConfirmedStatus,
   isStringingCanceledStatus,
@@ -289,6 +293,45 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     }
 
     const earnedPoints = calcOrderEarnPoints(rewardBaseAmount);
+    const rewardRefKey = `stringing_application_reward:${String(_id)}`;
+
+    if (isStandaloneNiceStringing(app)) {
+      const tx = client.startSession();
+      try {
+        return await tx.withTransaction(async () => {
+          const applications = db.collection("stringing_applications");
+          const current = await applications.findOne({ _id }, { session: tx });
+          if (!current || String(current.userId) !== userId || !isStringingCompletedStatus(current.status) ||
+              !isStandaloneNiceStringing(current) || needsStringingNicePaymentCheck(current)) {
+            return NextResponse.json({
+              ok: false, code: "STRINGING_PAYMENT_CHECK_REQUIRED", message: STRINGING_PAYMENT_REQUIRED_MESSAGE,
+            }, { status: 409 });
+          }
+          if (current.userConfirmedAt) {
+            return NextResponse.json({ ok: true, already: true, message: "이미 확정된 신청입니다.", earnedPoints: 0 });
+          }
+          const saved = await applications.updateOne({
+            ...stringingNiceApplicationSnapshot(current), userConfirmedAt: null,
+          }, { $set: { userConfirmedAt: now } }, { session: tx });
+          if (saved.matchedCount !== 1) {
+            return NextResponse.json({ ok: false, message: "신청서가 변경되었습니다. 최신 상태를 확인해주세요." }, { status: 409 });
+          }
+          let earned = calcOrderEarnPoints(resolveStandaloneAppRewardBaseAmount(current));
+          // 이전 확정 경로가 원장까지 기록한 뒤 실패한 경우 같은 적립을 다시 지급하지 않는다.
+          if (earned > 0) {
+            const existing = await db.collection("points_transactions").findOne({ refKey: rewardRefKey }, { session: tx });
+            if (existing) earned = 0;
+            else await grantPoints(db, {
+              userId: new ObjectId(userId), amount: earned, type: "order_reward",
+              status: "confirmed", refKey: rewardRefKey, reason: "서비스 확정 적립",
+            }, { session: tx });
+          }
+          return NextResponse.json({ ok: true, message: "서비스 확정 완료", earnedPoints: earned });
+        });
+      } finally {
+        await tx.endSession();
+      }
+    }
 
     // 포인트가 0원이어도, '확정' 자체는 기록한다(단, now로 한 번만 찍는다).
     if (earnedPoints <= 0) {
@@ -305,8 +348,6 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
         earnedPoints: 0,
       });
     }
-
-    const rewardRefKey = `stringing_application_reward:${String(_id)}`;
 
     // 포인트 지급이 실패하면(예: DB 오류) 확정도 찍지 않아야 재시도(복구)가 가능하다.
     await grantPoints(db, {

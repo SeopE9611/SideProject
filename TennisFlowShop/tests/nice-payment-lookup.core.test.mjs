@@ -10,7 +10,7 @@ require.extensions[".ts"] = (module, filename) => {
     fileName: filename,
   }).outputText, filename);
 };
-const { getNicePaymentByTid, approveNicePaymentByTid, cancelNicePaymentByTid, NICE_PAYMENT_LOOKUP_TIMEOUT_MS } = require("../lib/payments/nice/server.ts");
+const { getNicePaymentByTid, getNicePaymentByOrderId, approveNicePaymentByTid, cancelNicePaymentByTid, NICE_PAYMENT_LOOKUP_TIMEOUT_MS } = require("../lib/payments/nice/server.ts");
 const params = { tid: "test/tid", clientKey: "mock-client", secretKey: "mock-secret", apiBaseUrl: "https://nice.invalid/v1/payments/" };
 const success = { resultCode: "0000", resultMsg: "정상", status: "paid", tid: params.tid, orderId: "mock-order", amount: 5000, card: { cardName: "mock" } };
 
@@ -62,6 +62,18 @@ test("GET timeout is classified without retry", async (t) => {
   });
   await expectError("timeout");
   assert.equal(mocks.fetch.mock.callCount(), 1);
+});
+
+test("PG 주문번호 거래 조회는 문서화된 경로와 필수 주문일자를 사용한다", async (t) => {
+  const { fetch, controller } = setup(t, async () => new Response(JSON.stringify(success)));
+  const { clientKey, secretKey, apiBaseUrl } = params;
+  await getNicePaymentByOrderId({ orderId: "test/order", orderDate: "20261130", clientKey, secretKey, apiBaseUrl });
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url, "https://nice.invalid/v1/payments/find/test%2Forder?orderDate=20261130");
+  assert.equal(options.method, "GET");
+  assert.equal(options.signal, controller.signal);
+  await assert.rejects(getNicePaymentByOrderId({ orderId: "test/order", orderDate: "", clientKey, secretKey, apiBaseUrl }), /NICE_ORDER_DATE_REQUIRED/);
+  assert.equal(fetch.mock.callCount(), 1);
 });
 
 test("GET 취소 배열의 거래번호·금액·시각을 평탄화 계약으로 보존한다", async (t) => {

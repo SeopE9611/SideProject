@@ -1,0 +1,13 @@
+export const PAYMENT_MESSAGES: Record<string, string> = {
+  PAYMENT_ATTEMPT_ACTIVE: "진행 중인 결제 시도가 있습니다. 결제창을 닫았다면 이전 시도를 종료하고 새로 시작할 수 있습니다.",
+  PAYMENT_CHECK_REQUIRED: "승인 여부를 확인해야 합니다. 중복 결제하지 말고 신청 내역을 확인하거나 매장에 문의해주세요.",
+  PAYMENT_ALREADY_APPROVED: "이미 결제된 신청입니다. 신청 내역을 확인해주세요.",
+  PAYMENT_NOT_AVAILABLE: "현재 신청 상태에서는 카드/간편결제를 진행할 수 없습니다.",
+  VISIT_SLOT_UNAVAILABLE: "저장된 방문 시간을 다시 확보할 수 없습니다. 신청 내역에서 방문 시간을 변경해주세요.",
+  SESSION_EXPIRED: "승인 전에 결제 시도가 만료되었습니다. 신청 내역에서 결제 가능 여부를 확인해주세요.",
+  APPROVAL_DECLINED: "결제사에서 승인을 거절했습니다. 신청 내역에서 결제 가능 여부를 확인해주세요.",
+};
+
+export function stringingPaymentMessage(code: string) {
+  return Object.hasOwn(PAYMENT_MESSAGES, code) ? PAYMENT_MESSAGES[code] : PAYMENT_MESSAGES.PAYMENT_CHECK_REQUIRED;
+}

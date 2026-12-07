@@ -8,6 +8,7 @@ import {
 } from "@/app/api/admin/offline/_lib/packageOrderOffline";
 import { buildOfflineRevenueSummary } from "@/app/api/admin/offline/_lib/revenueSummary";
 import { getAdminOrderPaymentState } from "@/lib/admin/order-payment-display";
+import { stringingNeedsNicePaymentCheckFilter } from "@/lib/payments/nice/stringing-payment-policy";
 import { labelOrderStatus } from "@/lib/admin/status-labels";
 import { getRefundBankLabel } from "@/lib/cancel-request/refund-account";
 import { getOrderStatusLabelForDisplay } from "@/lib/order-shipping";
@@ -1049,6 +1050,7 @@ export async function getDashboardMetrics(db: Db) {
       {
         status: { $in: ["검토 중", "접수완료", "작업 중"] },
         createdAt: { $lte: threeDaysAgo },
+        $nor: [stringingNeedsNicePaymentCheckFilter],
       },
       {
         sort: { createdAt: 1 },
@@ -1069,6 +1071,7 @@ export async function getDashboardMetrics(db: Db) {
   const stringingAging3dP = appsCol.countDocuments({
     status: { $in: ["검토 중", "접수완료", "작업 중"] },
     createdAt: { $lte: threeDaysAgo },
+    $nor: [stringingNeedsNicePaymentCheckFilter],
   });
 
   const recentAppsP = appsCol

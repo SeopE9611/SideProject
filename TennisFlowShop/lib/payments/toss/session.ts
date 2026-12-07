@@ -2,10 +2,13 @@ import { ObjectId, type Db } from "mongodb";
 
 export type PaymentProvider = "toss" | "nicepay";
 
+export type StringingNiceAttemptStatus =
+  | "ready" | "expired" | "approving" | "approval_unknown" | "declined"
+  | "approved_unapplied" | "cancel_pending" | "cancel_failed" | "cancel_unknown" | "canceled" | "approved";
+
 export type TossPaymentSessionStatus =
-  | "ready"
+  | StringingNiceAttemptStatus
   | "processing"
-  | "approved"
   | "failed"
   | "confirm_succeeded_order_failed"
   | "approve_succeeded_order_failed"
@@ -115,6 +118,7 @@ export type TossPaymentSession = {
   } | null;
   mongoOrderId?: string | null;
   applicationId?: string | null;
+  stringingAttemptId?: string;
   paymentKey?: string | null;
   processingStartedAt?: Date;
   failureStage?: TossPaymentFailureStage;
