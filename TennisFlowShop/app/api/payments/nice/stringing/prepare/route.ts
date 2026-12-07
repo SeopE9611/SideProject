@@ -114,9 +114,10 @@ export async function POST(req: Request) {
 
         await checkStringingNiceVisit(db, application, tx, now);
         const id = new ObjectId();
+        const expiresAt = new Date(now.getTime() + 30 * 60 * 1000);
         const attempt: StringingNiceAttempt = {
           id: String(id), status: "ready", orderId: createNiceOrderId(), amount: application.totalPrice,
-          createdAt: now, expiresAt: new Date(now.getTime() + 30 * 60 * 1000),
+          createdAt: now, expiresAt,
         };
         const goodsName = buildNiceOrderName([{ name: "스트링 장착 서비스", quantity: 1 }]);
         const returnUrl = `${resolveAppUrl()}/api/payments/nice/stringing/return`;
@@ -126,7 +127,7 @@ export async function POST(req: Request) {
           niceOrderId: attempt.orderId, amount: attempt.amount, status: "ready",
           userId: application.userId ? String(application.userId) : null,
           nicePrepared: { clientId, orderId: attempt.orderId, returnUrl, goodsName },
-          createdAt: now, updatedAt: now, expiresAt: attempt.expiresAt,
+          createdAt: now, updatedAt: now, expiresAt,
         }, { session: tx });
         if (!inserted.acknowledged) throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
         return {
