@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 
+import { FooterInquiryLink } from "@/components/layout/footer-inquiry-link";
 import { LineIcon } from "@/components/ui/line-icon";
 import { siteConfig } from "@/config/site";
 import { getCurrentAdmin } from "@/features/admin-auth/admin-auth.service";
@@ -23,8 +24,7 @@ export async function SiteFooter() {
         <nav aria-label="푸터 이용 안내">
           <ul className="flex flex-wrap gap-x-6 gap-y-1 border-b border-primary-foreground/20 pb-4">
             {siteConfig.footerNavigation.map((item) => {
-              // 문의 양식의 키보드 탐색 위치는 브라우저의 기본 해시 이동으로 설정한다.
-              const FooterLink = item.href === "/support/contact#inquiry-form" ? "a" : Link;
+              const FooterLink = item.href === "/support/contact#inquiry-form" ? FooterInquiryLink : Link;
 
               return (
                 <li key={item.href}>
