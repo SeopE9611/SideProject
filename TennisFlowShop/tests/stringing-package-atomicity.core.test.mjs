@@ -840,6 +840,10 @@ function stringingNiceFixture(overrides = {}) {
     "@/lib/admin/verifyAdminCsrf": { verifyAdminCsrf: () => state.allowCsrf
       ? { ok: true } : { ok: false, res: Response.json({}, { status: 403 }) } },
     "@/lib/date/kst": offlineKst,
+    "@/lib/date/payment-event-date": load("lib/date/payment-event-date.ts"),
+    "@/lib/payments/nice/cancel-events": load("lib/payments/nice/cancel-events.ts", {
+      "node:crypto": { createHash }, "@/lib/date/payment-event-date": load("lib/date/payment-event-date.ts"),
+    }),
   }).POST;
   const post = (body) => new Request("https://synthetic.invalid/payment", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),

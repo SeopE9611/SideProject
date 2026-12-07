@@ -6,6 +6,8 @@ import { verifyAccessToken } from "@/lib/auth.utils";
 import { getPortfolioDemoAdminMutationBlock } from "@/lib/admin/portfolio-demo-readonly.server";
 import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
 import { toKstYmd } from "@/lib/date/kst";
+import { parsePaymentEventDate } from "@/lib/date/payment-event-date";
+import { normalizeNiceCancelHistory, verifiedNiceCancelEvents } from "@/lib/payments/nice/cancel-events";
 import {
   extractNiceCardInfo,
   getNicePaymentByOrderId,
@@ -45,6 +47,36 @@ function normalizeNicePgStatus(rawStatus: string): string {
   if (normalized === "cancelled") return "canceled";
   if (normalized === "partialcancelled") return "partialcanceled";
   return normalized;
+}
+
+function fullCancelEvidence(
+  raw: Record<string, string>, expected: { tid: string; orderId: string; amount: number },
+  approvedAt: Date | null, previous: Record<string, unknown> | undefined,
+) {
+  const hasRows = Boolean(raw.cancels) || Object.keys(raw).some((key) => key.startsWith("cancels."));
+  const history = hasRows ? normalizeNiceCancelHistory(raw, expected) : null;
+  if (history && !history.history.verified) return null;
+  const topDate = parsePaymentEventDate(raw.cancelledAt);
+  if (raw.cancelledAt && !topDate) return null;
+  const canceledAt = history?.canceledAt ?? topDate?.toISOString();
+  if (!canceledAt || (approvedAt && new Date(canceledAt) < approvedAt) ||
+      history?.history.events.some((event) => approvedAt && new Date(event.canceledAt) < approvedAt)) return null;
+
+  const oldEvents = verifiedNiceCancelEvents(previous?.cancelHistory, expected.amount, "canceled");
+  if (Object.hasOwn(previous ?? {}, "cancelHistory") && !oldEvents && !history) return null;
+  const oldDate = oldEvents?.at(-1)?.canceledAt ?? parsePaymentEventDate(previous?.canceledAt)?.toISOString();
+  const oldScalar = previous?.cancelAmount === expected.amount && oldDate;
+  if ((oldEvents || oldScalar) && oldDate !== canceledAt) return null;
+  if (oldEvents && history && JSON.stringify(oldEvents) !== JSON.stringify(history.history.events)) return null;
+
+  const cancelAmount = history ? history.cancelAmount : oldEvents ? previous?.cancelAmount ?? null : expected.amount;
+  const amounts = [raw.cancAmt, raw.cancelAmount, raw.cancelAmt].filter((value) => value != null && value !== "");
+  if (amounts.some((value) => !/^\d+$/.test(value) || Number(value) !== cancelAmount)) return null;
+
+  return {
+    canceledAt, cancelAmount,
+    ...(history ? { cancelHistory: history.history } : {}),
+  };
 }
 
 function mapNicePgStatusToInternalPaymentStatus(params: {
@@ -228,13 +260,19 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
     });
     const resultCode = pick(pgRaw, "resultCode", "ResultCode");
     const orderId = String(application.paymentInfo?.rawSummary?.orderId ?? application.paymentInfo?.orderId ?? "");
-    const verified = orderId && verifiedStringingNiceResult(pgRaw, { tid, orderId, amount: application.totalPrice }, secretKey);
+    const amount = application.totalPrice;
+    const storedAmounts = [application.paymentInfo?.total, application.paymentInfo?.rawSummary?.totalAmount];
+    const expected = { tid, orderId, amount };
+    const verified = orderId && Number.isSafeInteger(amount) && amount > 0 &&
+      storedAmounts.every((value) => value == null || String(value) === String(amount)) &&
+      verifiedStringingNiceResult(pgRaw, expected, secretKey);
+    const verifiedStatus = verified ? normalizeNicePgStatus(verified.status ?? "") : "";
     if (!verified || verified.code !== "0000" || application.cancelRequest?.pgCancelClaim ||
         ![null, undefined, "none", "rejected", "거절"].includes(application.cancelRequest?.status) ||
-        !["paid", "canceled", "partialcanceled"].includes(normalizeNicePgStatus(verified.status ?? "")) ||
-        (verified.status === "canceled" && (verified.balance !== "0" || !verified.canceledAt)) ||
-        (verified.status === "paid" && (!verified.paidAt || application.servicePaid !== true ||
-          application.paymentStatus !== "결제완료"))) {
+        !["paid", "canceled"].includes(verifiedStatus) ||
+        (verifiedStatus === "canceled" && verified.balance !== "0") ||
+        (verifiedStatus === "paid" && (!verified.paidAt || application.servicePaid !== true ||
+          verified.balance !== String(amount) || application.paymentStatus !== "결제완료"))) {
       return NextResponse.json(
         {
           success: false,
@@ -250,10 +288,19 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
     const previousPaymentInfoStatus = String(
       (application as any)?.paymentInfo?.status ?? "",
     ).trim();
-    const cancelAmount = Math.floor(
-      Number(pick(pgRaw, "cancAmt", "cancelAmount", "cancelAmt")) || 0,
-    );
-    const canceledAt = pick(pgRaw, "canceledAt", "cancelledAt", "cancelDate", "cancelDt");
+    const syncValue = application.paymentInfo?.niceSync;
+    const previousSync = syncValue && typeof syncValue === "object" && !Array.isArray(syncValue) ? syncValue : undefined;
+    const isFullCancel = verifiedStatus === "canceled";
+    const storedApprovedAt = parsePaymentEventDate(application.paymentInfo?.approvedAt);
+    const approvedAt = verified.paidAt && (!storedApprovedAt || verified.paidAt > storedApprovedAt)
+      ? verified.paidAt : storedApprovedAt;
+    const cancelEvidence = isFullCancel ? fullCancelEvidence(pgRaw, expected, approvedAt, previousSync) : null;
+    if ((isFullCancel && !cancelEvidence) || (!isFullCancel && (
+      ["canceled", "결제취소"].includes(normalizeNicePgStatus(previousSync?.pgStatus ?? "")) ||
+      Object.hasOwn(previousSync ?? {}, "cancelHistory")
+    ))) {
+      return NextResponse.json({ success: false, code: "PAYMENT_CHECK_REQUIRED", error: STRINGING_PAYMENT_CHECK_REQUIRED }, { status: 409 });
+    }
     const mapped = mapNicePgStatusToInternalPaymentStatus({
       pgStatusRaw: pgStatus,
       previousPaymentStatus,
@@ -296,13 +343,13 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
               }
             : {}),
           "paymentInfo.niceSync": {
+            ...previousSync,
             lastSyncedAt: nowIso,
             source: "manual_sync_api",
             pgStatus: pgStatus || null,
             resultCode: resultCode || "0000",
             resultMsg: null,
-            canceledAt: canceledAt || null,
-            cancelAmount,
+            ...cancelEvidence,
           },
           updatedAt: new Date(),
         },
