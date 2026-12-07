@@ -101,9 +101,8 @@ export async function POST(req: Request) {
           if (!matchesStringingNiceSession(current, prior) || current.status !== prior.status) {
             throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
           }
-          if (current.amount !== application.totalPrice) throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
           if (current.status === "ready") {
-            if (current.tid || current.approvalStartedAt || current.approvedAt || current.cancelStartedAt ||
+            if (current.amount !== application.totalPrice || current.tid || current.approvalStartedAt || current.approvedAt || current.cancelStartedAt ||
                 current.canceledAt || current.resultCode || current.releasedAt || prior.paymentKey ||
                 prior.processingStartedAt || prior.confirmedPaymentSummary || prior.niceAutoCancel) {
               throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");

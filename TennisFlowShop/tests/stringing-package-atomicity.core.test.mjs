@@ -1060,6 +1060,10 @@ test("현재 ready만 교체하며 동시와 오래된 요청은 새 시도를 �
   const first = (await (await prepare()).json()).nice;
   const active = await (await prepare()).json();
   assert.equal(active.attemptId, first.attemptId);
+  app().totalPrice++;
+  assert.equal((await (await prepare({ expectedAttemptId: first.attemptId })).json()).code, "PAYMENT_CHECK_REQUIRED");
+  assert.equal(app().nicePaymentAttempt.id, first.attemptId);
+  app().totalPrice--;
   const requests = await Promise.all([
     prepare({ expectedAttemptId: first.attemptId }), prepare({ expectedAttemptId: first.attemptId }),
   ]);
