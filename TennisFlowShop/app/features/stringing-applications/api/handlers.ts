@@ -4184,17 +4184,7 @@ export async function handleSubmitStringingApplication(req: Request) {
       { status: result.replayed ? 200 : 201 },
     );
 
-    const hasGuestOrderToken = typeof guestOrderId === "string";
-    const hasGuestRentalToken = typeof guestRentalId === "string";
-    const hasOrderIdInPayload = typeof body?.orderId === "string" && body.orderId.trim().length > 0;
-    const hasRentalIdInPayload =
-      typeof body?.rentalId === "string" && body.rentalId.trim().length > 0;
-    const isGuestStandaloneSubmit =
-      !userId &&
-      !hasGuestOrderToken &&
-      !hasGuestRentalToken &&
-      !hasOrderIdInPayload &&
-      !hasRentalIdInPayload;
+    const isGuestStandaloneSubmit = !userId && !result.orderObjectId && !result.rentalObjectId;
 
     if (isGuestStandaloneSubmit) {
       const applicationAccessToken = signApplicationAccessToken({
