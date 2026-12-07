@@ -930,7 +930,7 @@ export default async function StringServiceSuccessPage(props: Props) {
                           <CompletedNiceSubmission applicationId={ownerApplicationId} />
                         ) : canContinueNicePayment ? (
                           <div className="mt-3">
-                            <ApplicationNiceCheckoutButton applicationId={ownerApplicationId} payableAmount={application.totalPrice}
+                            <ApplicationNiceCheckoutButton key={ownerApplicationId} applicationId={ownerApplicationId} payableAmount={application.totalPrice}
                               readyAttemptId={readyAttemptId} visit={isVisit} />
                           </div>
                         ) : null}
