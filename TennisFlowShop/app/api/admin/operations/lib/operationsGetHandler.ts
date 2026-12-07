@@ -14,6 +14,7 @@ import { ADMIN_EXPENSIVE_ENDPOINT_POLICIES } from "@/lib/admin/adminEndpointCost
 import { enforceAdminRateLimit } from "@/lib/admin/adminRateLimit";
 import { isApplicationEligibleForLinkedStage } from "@/lib/admin/linked-flow-stage";
 import { inferNextActionForOperationItem } from "@/lib/admin/next-action-guidance";
+import { isStandaloneNiceStringing, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
 import { getAdminOrderPaymentState } from "@/lib/admin/order-payment-display";
 import {
   countOperationSignalGroups,
@@ -624,7 +625,7 @@ function isTerminalOperationItem(item: OpItem) {
   if (isCancelApproved(item)) return true;
   if (item.kind === "order") return isOrderTerminalStatus(item.statusLabel);
   if (item.kind === "stringing_application") {
-    if (item.shippingFollowupRequired) return false;
+    if (item.shippingFollowupRequired || item.paymentNeedsCheck) return false;
     return isApplicationTerminalStatus(item.statusLabel);
   }
   if (item.kind === "rental") return isRentalTerminalStatus(item);
@@ -1201,6 +1202,8 @@ export async function handleAdminOperationsGet(
     status: 1,
     paymentStatus: 1,
     paymentInfo: 1,
+    paymentMethod: 1,
+    nicePaymentAttempt: 1,
     packageApplied: 1,
     paymentSource: 1,
     servicePaid: 1,
@@ -2023,6 +2026,7 @@ export async function handleAdminOperationsGet(
         : null;
 
     const paymentDerived = deriveStringingPaymentLabel(a);
+    const workPaymentCheckRequired = !isStringingCanceledStatus(a.status) && needsStringingNicePaymentCheck(a);
     const paymentSource = getString(a?.paymentSource) ?? "";
     const hasExplicitPaymentStatus = Boolean(getString(a?.paymentStatus));
     const hasPaymentSource = Boolean(paymentSource.trim());
@@ -2066,11 +2070,12 @@ export async function handleAdminOperationsGet(
       reviewInfoReasons.push("신청서 결제상태를 정책 규칙으로 파생했습니다.");
     if (paymentDerived.source === "unknown")
       reviewActionReasons.push("신청서 결제소스를 판별할 수 없어 확인이 필요합니다.");
+    if (workPaymentCheckRequired) reviewActionReasons.push("카드 결제 승인을 확인한 뒤 작업을 진행해주세요.");
     reviewReasons.push(...reviewActionReasons, ...reviewInfoReasons);
     const reviewLevel: AdminOperationReviewLevel =
       reviewActionReasons.length > 0 ? "action" : reviewInfoReasons.length > 0 ? "info" : "none";
 
-    const shippingFollowupRequired = needsStringingShippingFollowup(a);
+    const shippingFollowupRequired = !workPaymentCheckRequired && needsStringingShippingFollowup(a);
     const stringingShippingPendingReason = "교체완료 상태지만 배송/반송 운송장 정보가 없습니다.";
     const stringingShippingNextAction = "배송/반송 운송장 등록 여부를 확인하세요.";
 
@@ -2096,6 +2101,7 @@ export async function handleAdminOperationsGet(
       title: "교체 서비스 신청",
       statusLabel: String(a?.status ?? "접수완료"),
       paymentLabel: paymentDerived.paymentLabel,
+      paymentNeedsCheck: isStandaloneNiceStringing(a) ? workPaymentCheckRequired : undefined,
       amount,
       amountNote,
       amountReference: amount === 0 && serviceFeeBefore > 0 ? serviceFeeBefore : undefined,
@@ -2166,6 +2172,9 @@ export async function handleAdminOperationsGet(
       }),
       ...(shippingFollowupRequired
         ? { stage: "운송장 확인", nextAction: stringingShippingNextAction }
+        : {}),
+      ...(workPaymentCheckRequired && cancel.status !== "requested"
+        ? { stage: "카드 결제 승인 확인", nextAction: "카드 결제 승인 확인 필요" }
         : {}),
     };
   });
@@ -2437,7 +2446,7 @@ export async function handleAdminOperationsGet(
       ["결제취소", "결제실패", "확인필요"].includes(item.paymentLabel ?? ""),
     );
   const itemNeedsPaymentCheck = (item: OpItem) => {
-    if (item.kind === "order" && typeof item.paymentNeedsCheck === "boolean") {
+    if (typeof item.paymentNeedsCheck === "boolean") {
       return item.paymentNeedsCheck;
     }
     return item.paymentLabel === "결제대기" || item.paymentLabel === "확인필요";

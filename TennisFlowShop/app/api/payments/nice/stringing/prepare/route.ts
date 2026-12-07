@@ -6,6 +6,7 @@ import {
   saveStringingNiceAttempt, saveStringingNiceSession, stringingNiceSessionFilter,
   StringingNiceAttemptError, type StringingNiceAttempt,
 } from "@/lib/payments/nice/stringing-attempt";
+import { STRINGING_NICE_HOLD_MS } from "@/app/features/stringing-applications/lib/slotEngine";
 import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
 import { ensureTossPaymentSessionIndexes, tossPaymentSessions } from "@/lib/payments/toss/session";
 import { getBaseUrl } from "@/lib/getBaseUrl";
@@ -114,7 +115,7 @@ export async function POST(req: Request) {
 
         await checkStringingNiceVisit(db, application, tx, now);
         const id = new ObjectId();
-        const expiresAt = new Date(now.getTime() + 30 * 60 * 1000);
+        const expiresAt = new Date(now.getTime() + STRINGING_NICE_HOLD_MS);
         const attempt: StringingNiceAttempt = {
           id: String(id), status: "ready", orderId: createNiceOrderId(), amount: application.totalPrice,
           createdAt: now, expiresAt,

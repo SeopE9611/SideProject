@@ -189,6 +189,10 @@ function seed(consumed = true) {
   };
 }
 const stockAudit = load("lib/product-stock-audit.ts", { mongodb: { ObjectId } });
+const slotEngine = load("app/features/stringing-applications/lib/slotEngine.ts");
+const stringingPaymentPolicy = load("lib/payments/nice/stringing-payment-policy.ts", {
+  "@/lib/date/payment-event-date": load("lib/date/payment-event-date.ts"),
+});
 const passes = load("lib/passes.service.ts", { mongodb: { ObjectId }, "@/lib/pass-status": load("lib/pass-status.ts") });
 function stubImports(path, overrides) {
   const source = ts.createSourceFile(path, read(path), ts.ScriptTarget.ES2022, true);
@@ -209,6 +213,7 @@ function handlers(m) {
       "@/lib/status/flow-status": load("lib/status/flow-status.ts"),
     }),
     "@/app/features/stringing-applications/lib/collection": { normalizeCollection: (v) => v },
+    "@/lib/payments/nice/stringing-payment-policy": stringingPaymentPolicy,
     "@/lib/search-email": { normalizeEmailForSearch: (v) => v?.toLowerCase() ?? "" },
     "@/app/features/stringing-applications/lib/visitReservationGuard": { guardVisitReservation: async (p) => {
       assert.ok(p.session.inTransaction()); assert.equal(String(p.excludeApplicationId), String(appId));
@@ -250,7 +255,7 @@ function submit(m) {
     }),
     "@/app/features/stringing-applications/lib/collection": { normalizeCollection: (v) => v },
     "@/app/features/stringing-applications/lib/package-pricing": load("app/features/stringing-applications/lib/package-pricing.ts"),
-    "@/app/features/stringing-applications/lib/slotEngine": { loadStringingSettings: async () => ({}), resolveDaySchedule: () => ({ interval: 30 }) },
+    "@/app/features/stringing-applications/lib/slotEngine": { ...slotEngine, loadStringingSettings: async () => ({}), resolveDaySchedule: () => ({ interval: 30 }) },
     "@/app/features/stringing-applications/lib/visitReservationGuard": { guardVisitReservation: async (p) => { assert.ok(p.session.inTransaction()); m.slots.push(p); } },
     "@/lib/passes.service": passes,
     "@/lib/pricing": { calcStringingTotal: async () => 10000, calcStringingMountingFeeByProductId: async () => 10000 },
@@ -744,6 +749,97 @@ test("관리자 수동 재고 수정은 저장된 최신 값과 비교한다", a
 
 const offlineKst = load("lib/date/kst.ts");
 
+const nicePending = {
+  paymentMethod: "nicepay", paymentStatus: "결제대기", servicePaid: false, totalPrice: 12000,
+  paymentInfo: { provider: "nicepay", status: "결제대기" }, packageApplied: false,
+  nicePaymentAttempt: { status: "unstarted" },
+};
+
+test("NICE 방문 슬롯은 증거가 있는 보류 만료만 해제하고 다중 슬롯 정원을 유지한다", async () => {
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() - 1);
+  const visit = {
+    ...nicePending, collectionMethod: "visit", visitSlotCount: 2,
+    stringDetails: { preferredTime: "10:00" }, niceVisitHoldUntil: expiresAt,
+  };
+  const attempt = { id: String(appId), orderId: "previous", amount: 12000, expiresAt };
+  const times = ["10:00", "10:30", "11:00"];
+  const count = async (docs, capacity = 1) => {
+    const db = { collection: () => ({ find: () => ({ toArray: async () => docs }) }) };
+    return Array.from(await slotEngine.findFullyBookedTimesWithSpan(db, "2026-12-14", capacity, times));
+  };
+  const knownExpired = { ...visit, nicePaymentAttempt: { ...attempt, status: "expired" } };
+  const unknown = { ...visit, nicePaymentAttempt: { ...attempt, status: "approval_unknown" } };
+  const ready = { ...visit, nicePaymentAttempt: { ...attempt, status: "ready", resultCode: "P091" } };
+  const legacy = { ...visit, nicePaymentAttempt: null };
+  const paid = { ...visit, paymentStatus: "결제완료", servicePaid: true };
+  assert.deepEqual(await count([visit, knownExpired]), []);
+  for (const active of [ready, unknown, legacy, paid, { ...visit, niceVisitHoldUntil: new Date(now.getTime() + 60000) },
+    { ...knownExpired, nicePaymentAttempt: { ...knownExpired.nicePaymentAttempt, approvalStartedAt: now } }]) {
+    assert.deepEqual(await count([active]), ["10:00", "10:30"]);
+  }
+  assert.deepEqual(await count([ready, unknown, visit], 2), ["10:00", "10:30"]);
+});
+
+test("미결제 NICE 신청은 관리자 작업 전이·PATCH 우회를 차단하고 일반 수정은 유지한다", async () => {
+  const m = model(seed(false));
+  Object.assign(m.data.stringing_applications[0], nicePending);
+  const route = handlers(m);
+  for (const status of ["접수완료", "작업 중", "교체완료", "draft"]) {
+    assert.equal((await route.handleUpdateApplicationStatus(request({ status }), context)).status, 409);
+  }
+  assert.equal((await route.handlePatchStringingApplication(patchRequest({
+    status: "교체완료", servicePaid: true,
+  }), String(appId), { isAdmin: true })).status, 403);
+  assert.equal((await route.handlePatchStringingApplication(patchRequest({
+    stringDetails: { requirements: "작업 요청" },
+  }), String(appId), { isAdmin: true })).status, 200);
+});
+
+test("신규·레거시 승인 증거만 작업을 허용하며 다른 결제 흐름은 건드리지 않는다", () => {
+  const approvedAt = new Date();
+  const info = { provider: "nicepay", status: "결제완료", tid: "verifiedTid", approvedAt,
+    rawSummary: { orderId: "verified-order", totalAmount: 12000 } };
+  const paid = { ...nicePending, nicePaymentAttempt: null, paymentStatus: "결제완료", servicePaid: true, paymentInfo: info };
+  const current = { ...paid, nicePaymentAttempt: {
+    status: "approved", resultCode: "0000", tid: info.tid, orderId: info.rawSummary.orderId, amount: 12000, approvedAt,
+  } };
+  const blocked = stringingPaymentPolicy.needsStringingNicePaymentCheck;
+  for (const app of [paid, current, { ...nicePending, orderId }, { ...nicePending, rentalId: orderId },
+    { ...nicePending, packageApplied: true }, { ...nicePending, paymentMethod: "bank_transfer", paymentInfo: { provider: "bank_transfer" } }]) {
+    assert.equal(blocked(app), false);
+  }
+  for (const app of [nicePending, { ...current, paymentStatus: "결제취소" },
+    { ...current, paymentInfo: { ...info, niceSync: { pgStatus: "partialCancelled" } } },
+    { ...current, cancelRequest: { pgCancelClaim: { status: "processing" } } },
+    { ...current, nicePaymentAttempt: { ...current.nicePaymentAttempt, status: "approval_unknown" } },
+    { ...paid, paymentInfo: { ...info, approvedAt: "2026-12-14T10:00:00" } },
+    { ...paid, paymentInfo: { ...info, rawSummary: { ...info.rawSummary, totalAmount: 1 } } }]) {
+    assert.equal(blocked(app), true);
+  }
+});
+
+test("미결제·취소·승인 불명 NICE는 고객 확정·포인트 적립을 하지 않는다", async () => {
+  for (const payment of [nicePending, { ...nicePending, paymentStatus: "결제취소" },
+    { ...nicePending, nicePaymentAttempt: { status: "approval_unknown" } }]) {
+    const m = model(seed(false));
+    Object.assign(m.data.stringing_applications[0], payment, { status: "교체완료" });
+    const path = "app/api/applications/stringing/[id]/confirm/route.ts";
+    const route = load(path, stubImports(path, {
+      mongodb: { ObjectId }, "next/server": { NextResponse: Response },
+      "next/headers": { cookies: async () => new Map([["accessToken", { value: "synthetic" }]]) },
+      "@/lib/auth.utils": { verifyAccessToken: () => ({ sub: String(userId) }) },
+      "@/lib/mongodb": { default: Promise.resolve(m.db.client) },
+      "@/lib/status/flow-status": load("lib/status/flow-status.ts"),
+      "@/lib/points.policy": { calcOrderEarnPoints: () => 100 },
+      "@/lib/payments/nice/stringing-payment-policy": stringingPaymentPolicy,
+    }));
+    const before = clone(m.data);
+    assert.equal((await route.POST(request(), { params: Promise.resolve({ id: String(appId) }) })).status, 409);
+    assert.deepEqual(m.data, before);
+  }
+});
+
 function stringingNiceFixture(overrides = {}) {
   const routeRoot = "app/api/payments/nice/stringing";
   const amount = 12000;
@@ -827,6 +923,7 @@ function stringingNiceFixture(overrides = {}) {
         ? { ok: true, ownerUserId: String(userId) } : { ok: false, response: Response.json({}, { status: 403 }) },
     },
     "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
+    "@/app/features/stringing-applications/lib/slotEngine": slotEngine,
     "@/lib/getBaseUrl": { getBaseUrl: () => "https://synthetic.invalid" },
   }).POST;
   const returnRoute = load(`${routeRoot}/return/route.ts`, {

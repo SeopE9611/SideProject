@@ -12,8 +12,12 @@ const runId = `stringing-nice-integration:${randomUUID()}`;
 const marker = { stringingNiceIntegrationRunId: runId };
 const applications = "stringing_applications";
 const sessions = "toss_payment_sessions";
-const collections = [sessions, applications];
+const visitGuards = "stringing_visit_slot_guards";
+const collections = [sessions, applications, visitGuards];
 const ids = Object.fromEntries(collections.map((name) => [name, new Set()]));
+const visitDate = new Date(Date.now() + (90 + parseInt(runId.slice(-4), 16) % 180) * 86400000).toISOString().slice(0, 10);
+const visitTimes = ["10:00", "10:30"];
+const allowedGuardIds = visitTimes.map((time) => `${visitDate}:${time}`);
 const owner = new ObjectId();
 const syntheticKey = "stringing-integration-client";
 const syntheticSecret = "stringing-integration-secret";
@@ -74,22 +78,42 @@ async function verifyDemo(db) {
 }
 
 const track = (name, id) => ids[name].add(String(id));
-const owned = (name, filter) => ({ $and: [filter, marker, { _id: { $in: [...ids[name]].map((id) => new ObjectId(id)) } }] });
+const owned = (name, filter) => ({
+  $and: [filter, marker, { _id: { $in: [...ids[name]].map((id) => name === visitGuards ? id : new ObjectId(id)) } }],
+});
 
 function scopedDb(db, state) {
   return {
     client: { startSession: (options) => db.client.startSession(options) },
     collection(name) {
+      if (name === "settings") return {
+        findOne: async ({ _id }) => {
+          assert.equal(_id, "stringingSlots");
+          return { _id, capacity: 1, interval: 30, start: "10:00", end: "11:00",
+            businessDays: [0, 1, 2, 3, 4, 5, 6], bookingWindowDays: 300 };
+        },
+      };
       assert.ok(collections.includes(name));
       const col = db.collection(name);
       return {
+        find(filter, options) {
+          assert.equal(name, applications);
+          assert.equal(filter["stringDetails.preferredDate"], visitDate);
+          return col.find(owned(name, filter), options);
+        },
         async findOne(filter, options) {
           const document = await col.findOne(owned(name, filter), options);
           if (name === applications && options?.session) await state.race?.(filter, options.session);
           return document;
         },
         insertOne(doc, options) {
-          assert.ok(name === sessions && options?.session?.inTransaction());
+          assert.ok(options?.session?.inTransaction());
+          if (name === visitGuards) {
+            assert.ok(allowedGuardIds.includes(doc._id) && doc.date === visitDate && visitTimes.includes(doc.time));
+            track(name, doc._id);
+            return col.insertOne({ ...doc, ...marker }, options);
+          }
+          assert.equal(name, sessions);
           assert.ok(doc._id instanceof ObjectId && doc.stringingAttemptId === String(doc._id));
           assert.ok(doc.provider === "nicepay" && doc.flowType === "stringing_application" && ids[applications].has(doc.applicationId));
           track(name, doc._id);
@@ -148,6 +172,13 @@ function modules(db, state, mock) {
   const clock = state.clock;
   const loadModule = (path, imports = {}) => load(path, imports, clock);
   const dates = loadModule("lib/date/payment-event-date.ts");
+  const slots = loadModule("app/features/stringing-applications/lib/slotEngine.ts");
+  const visitGuard = loadModule("app/features/stringing-applications/lib/visitReservationGuard.ts", { "./slotEngine": slots });
+  const booking = { guardVisitReservation: async (params) => {
+    assert.ok(params.session.inTransaction() && ids[applications].has(String(params.excludeApplicationId)));
+    state.visitChecks++;
+    return visitGuard.guardVisitReservation(params);
+  } };
   const sharedSession = loadModule("lib/payments/toss/session.ts", { mongodb: { ObjectId } });
   const paymentSession = {
     ...sharedSession,
@@ -164,13 +195,22 @@ function modules(db, state, mock) {
   shared["@/lib/payments/nice/stringing-attempt"] = loadModule("lib/payments/nice/stringing-attempt.ts", {
     "node:crypto": { createHash, timingSafeEqual }, "node:buffer": { Buffer }, mongodb: { ObjectId },
     "@/app/features/stringing-applications/lib/collection": loadModule("app/features/stringing-applications/lib/collection.ts"),
-    "@/app/features/stringing-applications/lib/visitReservationGuard": { guardVisitReservation: async ({ session, excludeApplicationId }) => {
-      assert.ok(session.inTransaction() && ids[applications].has(String(excludeApplicationId)));
-      state.visitChecks++;
-    } },
+    "@/app/features/stringing-applications/lib/visitReservationGuard": booking,
     "@/lib/date/payment-event-date": dates, "@/lib/payments/toss/session": paymentSession,
   });
   return {
+    slots,
+    confirm: loadModule("app/api/applications/stringing/[id]/confirm/route.ts", {
+      ...shared,
+      "next/headers": { cookies: async () => new Map([["accessToken", { value: "test" }]]) },
+      "@/lib/auth.utils": { verifyAccessToken: () => ({ sub: String(owner) }) },
+      "@/lib/points.policy": { calcOrderEarnPoints: () => 100 },
+      "@/lib/points.service": { grantPoints: () => { throw new Error("POINTS_WRITE_FORBIDDEN"); } },
+      "@/lib/payments/nice/stringing-payment-policy": loadModule("lib/payments/nice/stringing-payment-policy.ts", {
+        "@/lib/date/payment-event-date": dates,
+      }),
+      "@/lib/status/flow-status": loadModule("lib/status/flow-status.ts"),
+    }).POST,
     prepare: loadModule("app/api/payments/nice/stringing/prepare/route.ts", {
       ...shared,
       "@/app/api/applications/stringing/_helpers/access-gate": {
@@ -179,6 +219,7 @@ function modules(db, state, mock) {
           : { ok: false, response: Response.json({}, { status: 403 }) },
       },
       "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
+      "@/app/features/stringing-applications/lib/slotEngine": slots,
       "@/lib/getBaseUrl": { getBaseUrl: () => "https://integration.invalid" },
     }).POST,
     returned: loadModule("app/api/payments/nice/stringing/return/route.ts", {
@@ -289,8 +330,13 @@ async function exercise(db, errorCount) {
   };
 
   phase = "동시 Prepare 및 방문 가드 호출";
-  const visitId = await create({ collectionMethod: "visit", visitSlotCount: 1,
-    stringDetails: { preferredDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10), preferredTime: "23:59" } });
+  // DB에 같은 날짜의 문서가 있으면 중단한다. 실행 중에도 조회·수정·정리는 실행 표식과 ID를 모두 요구한다.
+  assert.equal(await db.collection(visitGuards).countDocuments({ _id: { $in: allowedGuardIds } }), 0);
+  const visit = { collectionMethod: "visit", visitSlotCount: 2,
+    stringDetails: { preferredDate: visitDate, preferredTime: visitTimes[0] } };
+  const visitId = await create({ ...visit, niceVisitHoldUntil: new Date(state.clock.now - 1000) });
+  const reserved = async () => Array.from(await api.slots.findFullyBookedTimesWithSpan(scoped, visitDate, 1, visitTimes));
+  assert.deepEqual(await reserved(), []);
   const contenders = new Set();
   let release;
   const bothRead = new Promise((resolve) => { release = resolve; });
@@ -309,6 +355,26 @@ async function exercise(db, errorCount) {
   const winningOrder = (await concurrent.find((res) => res.ok).json()).nice.orderId;
   assert.ok(state.visitChecks >= 1);
   assert.equal(await db.collection(sessions).countDocuments(owned(sessions, { applicationId: String(visitId) })), 1);
+  assert.deepEqual(await reserved(), visitTimes);
+
+  phase = "예약 보류 만료·늦은 Return·다른 신청의 슬롯 확보";
+  const beforeHoldExpiry = approvals;
+  state.clock.now += 31 * 60 * 1000;
+  try {
+    assert.deepEqual(await reserved(), visitTimes);
+    assert.equal(redirectCode(await returned(visitId, winningOrder)), "SESSION_EXPIRED");
+    assert.deepEqual(await reserved(), []);
+    const other = await create({ ...visit, niceVisitHoldUntil: new Date(state.clock.now - 1000) });
+    await prepared(other);
+    assert.deepEqual(await reserved(), visitTimes);
+    assert.equal((await (await prepare(visitId)).json()).code, "VISIT_SLOT_UNAVAILABLE");
+  } finally { state.clock.now = Date.now(); }
+  assert.equal(approvals, beforeHoldExpiry);
+
+  phase = "미결제 교체완료 신청의 고객 확정 차단";
+  const unpaidCompleted = await create({ status: "교체완료" });
+  assert.equal((await api.confirm(post({}), { params: Promise.resolve({ id: String(unpaidCompleted) }) })).status, 409);
+  assert.equal((await application(unpaidCompleted)).userConfirmedAt, undefined);
   assert.equal((await application(visitId)).nicePaymentAttempt.orderId, winningOrder);
 
   phase = "세션 삽입 실패 롤백";

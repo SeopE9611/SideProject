@@ -15,6 +15,7 @@ import {
 
 import { createPackagePaymentCheckFilter } from "@/app/api/admin/_lib/packagePaymentCheckFilter";
 import { OFFLINE_PACKAGE_ORDER_FILTER } from "@/app/api/admin/offline/_lib/packageOrderOffline";
+import { stringingNeedsNicePaymentCheckFilter } from "@/lib/payments/nice/stringing-payment-policy";
 import type { SidebarBadgeKey } from "@/components/admin/sidebar-navigation";
 import type {
   OperationGroupCounts,
@@ -137,6 +138,7 @@ const rentalRepresentativeGroupFilter: Filter<Document> = {
 };
 
 const stringingNeedsActionFilter: Filter<Document> = {
+  $nor: [stringingNeedsNicePaymentCheckFilter],
   status: {
     $in: [
       "submitted",
@@ -320,6 +322,7 @@ const orderShippingMissingFilter: Filter<Document> = {
 };
 
 const stringingShippingMissingFilter: Filter<Document> = {
+  $nor: [stringingNeedsNicePaymentCheckFilter],
   $and: [
     { status: { $in: ["completed", "교체완료", "work_done", "done"] } },
     {
@@ -668,7 +671,12 @@ export async function countAdminOperationTaskCounts(
       safeCount(db, "orders", orderPaymentCheckFilter, "order payment check"),
     ),
     measure("operationCounts.stringingApplications.paymentCheck", () =>
-      safeCount(db, "stringing_applications", paymentCheckFilter, "stringing payment check"),
+      safeCount(db, "stringing_applications", {
+        $or: [paymentCheckFilter, {
+          ...stringingNeedsNicePaymentCheckFilter,
+          status: { $nin: ["draft", "취소", "canceled", "cancelled"] },
+        }],
+      }, "stringing payment check"),
     ),
     measure("operationCounts.rentals.paymentCheck", () =>
       safeCount(db, "rental_orders", paymentCheckFilter, "rental payment check"),

@@ -165,6 +165,7 @@ interface ApplicationDetail {
   status: string;
   paymentStatus?: string | null;
   nicePaymentCheckAvailable?: boolean;
+  workPaymentCheckRequired?: boolean;
   paymentSource?: string | null;
   linkedPayment?: {
     source: "order" | "rental" | "application" | "package" | null;
@@ -1212,6 +1213,7 @@ export default function StringingApplicationDetailClient({
     !isCancelled &&
     !isCancelRequested &&
     !isUserConfirmed &&
+    !data.workPaymentCheckRequired &&
     confirmableStatuses.includes(data.status);
   const showConfirmExchangeButton = !isLinkedApplication && (canConfirmExchange || isUserConfirmed);
   // 라켓 종류 요약 문자열 (라인 기반 집계 우선)
@@ -1412,6 +1414,12 @@ export default function StringingApplicationDetailClient({
           actionLabel: linkedStageCtaLabel,
           actionHref: linkedAdminHref ?? undefined,
         }
+        : data.workPaymentCheckRequired
+          ? {
+              tone: "warning",
+              title: "카드 결제 승인 확인 필요",
+              description: "결제 승인 확인 후 접수·작업·교체 완료를 처리할 수 있습니다.",
+            }
         : lowerStatus.includes("접수") || lowerStatus.includes("검토")
           ? {
               tone: "warning",
@@ -2261,6 +2269,7 @@ export default function StringingApplicationDetailClient({
                                   }
                                 }}
                                 disabled={isCancelled || isLinkedApplication}
+                                workPaymentCheckRequired={data.workPaymentCheckRequired}
                               />
                             )}
                           </div>

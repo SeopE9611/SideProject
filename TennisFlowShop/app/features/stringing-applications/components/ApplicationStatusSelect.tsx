@@ -19,6 +19,7 @@ interface Props {
   currentStatus: string;
   onUpdated?: () => void; // 상태 변경 후 SWR 갱신 트리거
   disabled?: boolean;
+  workPaymentCheckRequired?: boolean;
 }
 
 export function ApplicationStatusSelect({
@@ -26,6 +27,7 @@ export function ApplicationStatusSelect({
   currentStatus,
   onUpdated,
   disabled = false,
+  workPaymentCheckRequired = false,
 }: Props) {
   const [isPending, startTransition] = useTransition();
   const [selectedStatus, setSelectedStatus] = useState(currentStatus);
@@ -72,7 +74,7 @@ export function ApplicationStatusSelect({
       </SelectTrigger>
       <SelectContent>
         {APPLICATION_STATUSES.map((status) => (
-          <SelectItem key={status} value={status}>
+          <SelectItem key={status} value={status} disabled={workPaymentCheckRequired && ["접수완료", "작업 중", "교체완료"].includes(status)}>
             <Badge
               variant={badgeToneVariant(getApplicationStatusTone(status))}
               className="px-2 py-1 rounded text-ui-label"

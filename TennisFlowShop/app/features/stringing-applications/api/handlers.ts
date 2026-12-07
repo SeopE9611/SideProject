@@ -2,6 +2,10 @@ import { orderCancelSnapshot, isOrderCancellationInFlight, OrderCancelConflict }
 import { saveStringingParentOrder, submitStringingApplicationCore } from "@/app/features/stringing-applications/api/submit-core";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import { guardVisitReservation } from "@/app/features/stringing-applications/lib/visitReservationGuard";
+import {
+  isStandaloneNiceStringing, isStringingWorkStatus, needsStringingNicePaymentCheck,
+  STRINGING_PAYMENT_REQUIRED_MESSAGE,
+} from "@/lib/payments/nice/stringing-payment-policy";
 import { getCustomerTransactionPaymentStatusLabel } from "@/app/mypage/_lib/flow-display";
 import {
   buildSlotSummaryForDate,
@@ -595,7 +599,7 @@ class StringingCancelWriteError extends Error {
 function stringingCancellationSnapshot(expected: Document): Document {
   const snapshot: Document = { _id: expected._id };
   for (const key of [
-    "status", "orderId", "rentalId", "paymentSource", "cancelRequest",
+    "status", "orderId", "rentalId", "paymentSource", "paymentMethod", "cancelRequest", "userConfirmedAt",
     "paymentStatus", "paymentInfo", "totalPrice", "servicePaid", "packageApplied", "packagePassId", "nicePaymentAttempt",
     "meta", "stockDeduction", "stockRestore", "stringDetails", "stringItems", "updatedAt",
   ]) snapshot[key] = expected[key] ?? null;
@@ -1749,6 +1753,7 @@ export async function handleGetStringingApplication(req: Request, id: string) {
       status: app.status,
       paymentStatus: app.paymentStatus,
       nicePaymentCheckAvailable: !!app.nicePaymentAttempt?.orderId && app.paymentInfo?.provider === "nicepay",
+      workPaymentCheckRequired: needsStringingNicePaymentCheck(app),
       linkedPayment,
       shippingInfo: app.shippingInfo || null,
       collectionMethod,
@@ -2159,6 +2164,13 @@ export async function handleUpdateApplicationStatus(
   const now = new Date();
   const wasCanceled = isCancelApplicationStatus(beforeAppDoc?.status);
   const willBeCanceled = isCancelApplicationStatus(status);
+  const standaloneNice = isStandaloneNiceStringing(beforeAppDoc);
+  if (standaloneNice && !willBeCanceled && (wasCanceled || status === "draft")) {
+    return NextResponse.json({ error: "취소된 카드 신청서를 다시 열거나 임시저장으로 되돌릴 수 없습니다." }, { status: 409 });
+  }
+  if (isStringingWorkStatus(status) && needsStringingNicePaymentCheck(beforeAppDoc)) {
+    return NextResponse.json({ error: STRINGING_PAYMENT_REQUIRED_MESSAGE, code: "STRINGING_PAYMENT_CHECK_REQUIRED" }, { status: 409 });
+  }
   if (isStandaloneNiceCancelLocked(beforeAppDoc) ||
       (willBeCanceled && (requiresStandaloneNiceCancellation(beforeAppDoc) || hasUntrackedStringingNicePayment(beforeAppDoc)))) {
     return standaloneNiceCancelConflict("NICEPAY 취소 진행·재조정은 전용 관리자 취소 API에서 처리해주세요.");
@@ -2235,7 +2247,7 @@ export async function handleUpdateApplicationStatus(
     const result = await db
       .collection("stringing_applications")
       .updateOne(
-        session || requiresStandaloneNiceCancellation(beforeAppDoc)
+        session
           ? { _id: new ObjectId(id) }
           : stringingCancellationSnapshot(beforeAppDoc),
         updateOps, { session },
@@ -3331,12 +3343,23 @@ export async function handleUpdateShippingInfo(
     }
 
     if (!(app as any).orderId) {
+      const standaloneNice = isStandaloneNiceStringing(app);
+      if (standaloneNice && typeof newShippingInfo.collectionMethod === "string" &&
+          normalizeCollection(newShippingInfo.collectionMethod) !== normalizeCollection(app.collectionMethod ?? app.shippingInfo?.collectionMethod ?? "")) {
+        return NextResponse.json({ error: "카드 결제 신청서의 수령 방식을 변경할 수 없습니다." }, { status: 409 });
+      }
+      if (needsStringingNicePaymentCheck(app) && (changedMethod || changedEst || changedTracking || changedCourier ||
+          newShippingInfo.invoice || newShippingInfo.estimatedDate)) {
+        return NextResponse.json({ error: STRINGING_PAYMENT_REQUIRED_MESSAGE, code: "STRINGING_PAYMENT_CHECK_REQUIRED" }, { status: 409 });
+      }
       if (hasUnresolvedStringingNiceApproval(app) ||
           (app.nicePaymentAttempt?.status === "ready" && typeof newShippingInfo.collectionMethod === "string")) {
         return standaloneNiceCancelConflict("결제 시도가 진행 중이거나 결과 확인이 필요합니다.");
       }
       const saved = await db.collection("stringing_applications").updateOne(
-        app.nicePaymentAttempt ? stringingCancellationSnapshot(app) : { _id: new ObjectId(id) }, updateDoc,
+        standaloneNice || app.nicePaymentAttempt
+          ? { ...stringingCancellationSnapshot(app), shippingInfo: app.shippingInfo ?? null }
+          : { _id: new ObjectId(id) }, updateDoc,
       );
       if (!saved.matchedCount) return standaloneNiceCancelConflict();
       return NextResponse.json({ success: true });

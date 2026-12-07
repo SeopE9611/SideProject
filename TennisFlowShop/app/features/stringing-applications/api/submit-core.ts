@@ -10,6 +10,7 @@ import {
 import {
   loadStringingSettings,
   resolveDaySchedule,
+  STRINGING_NICE_HOLD_MS,
 } from "@/app/features/stringing-applications/lib/slotEngine";
 import { normalizeEmail } from "@/lib/claims";
 import { calcStringingMountingFeeByProductId, calcStringingTotal } from "@/lib/pricing";
@@ -595,6 +596,7 @@ export async function submitStringingApplicationCore({
     });
   }
 
+  const submittedAt = new Date();
   const updateDoc: Record<string, unknown> = {
     ...(shouldPreservePortfolioDemoInventory() ? createPortfolioDemoInteractionMeta() : {}),
     orderId: orderObjectId,
@@ -619,7 +621,7 @@ export async function submitStringingApplicationCore({
     packagePassId,
     packageRedeemedAt,
     status: "검토 중",
-    submittedAt: new Date(),
+    submittedAt,
     userId,
     guestName: userId ? null : name,
     guestEmail: userId ? null : (email ?? ""),
@@ -940,7 +942,12 @@ export async function submitStringingApplicationCore({
       $set: updateDoc,
       $setOnInsert: {
         createdAt: new Date(), servicePaid: false,
-        ...(standalonePaymentMethod === "nicepay" ? { nicePaymentAttempt: { status: "unstarted" } } : {}),
+        ...(standalonePaymentMethod === "nicepay" && !packageApplied
+          ? {
+              nicePaymentAttempt: { status: "unstarted" },
+              ...(cm === "visit" ? { niceVisitHoldUntil: new Date(submittedAt.getTime() + STRINGING_NICE_HOLD_MS) } : {}),
+            }
+          : {}),
       },
     },
     { upsert: true, session },

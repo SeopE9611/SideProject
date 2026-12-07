@@ -1,4 +1,40 @@
-import type { ClientSession, Db, ObjectId } from "mongodb";
+import type { ClientSession, Db, Document, ObjectId } from "mongodb";
+
+export const STRINGING_NICE_HOLD_MS = 30 * 60 * 1000;
+
+const stringingVisitHoldProjection = {
+  collectionMethod: 1, "shippingInfo.collectionMethod": 1,
+  orderId: 1, rentalId: 1, paymentSource: 1, packageApplied: 1,
+  paymentMethod: 1, paymentStatus: 1, servicePaid: 1, totalPrice: 1,
+  "paymentInfo.provider": 1, "paymentInfo.status": 1, "paymentInfo.tid": 1,
+  "paymentInfo.approvedAt": 1, "paymentInfo.niceSync.pgStatus": 1,
+  nicePaymentAttempt: 1, niceVisitHoldUntil: 1, cancelRequest: 1,
+} as const;
+
+export function isStringingVisitHoldReleased(app: Document, now: Date): boolean {
+  const attempt = app.nicePaymentAttempt;
+  const collection = String(app.collectionMethod ?? app.shippingInfo?.collectionMethod ?? "").toLowerCase();
+  if (!attempt || !["visit", "방문", "매장"].includes(collection) ||
+      app.orderId || app.rentalId || app.packageApplied || /^\s*(order|rental):/.test(String(app.paymentSource ?? "")) ||
+      app.paymentMethod !== "nicepay" || app.paymentInfo?.provider !== "nicepay" ||
+      app.servicePaid !== false || app.paymentStatus !== "결제대기" ||
+      !["결제대기", "ready"].includes(app.paymentInfo?.status) ||
+      app.paymentInfo?.tid || app.paymentInfo?.approvedAt || app.paymentInfo?.niceSync?.pgStatus ||
+      ![null, undefined, "none", "rejected", "거절"].includes(app.cancelRequest?.status) ||
+      app.cancelRequest?.pgCancelClaim || attempt.tid || attempt.approvalStartedAt ||
+      attempt.approvedAt || attempt.cancelStartedAt || attempt.canceledAt || attempt.resultCode) return false;
+
+  // 최초 제출에서만 발행한다. 기존 문서의 createdAt이나 세션 누락은 기한의 근거가 아니다.
+  if (attempt.status === "unstarted") {
+    return !attempt.id && !attempt.orderId && app.niceVisitHoldUntil instanceof Date &&
+      app.niceVisitHoldUntil <= now;
+  }
+  // 서버가 세션과 함께 만료를 확정한 기록만 인정한다. ready나 TTL 삭제는 점유를 유지한다.
+  return attempt.status === "expired" && typeof attempt.orderId === "string" && !!attempt.orderId &&
+    typeof attempt.id === "string" && /^[a-f\d]{24}$/i.test(attempt.id) &&
+    Number.isSafeInteger(attempt.amount) && attempt.amount > 0 && attempt.amount === app.totalPrice &&
+    attempt.expiresAt instanceof Date && attempt.expiresAt <= now;
+}
 
 export type ExceptionItem = {
   date: string;
@@ -298,6 +334,7 @@ export async function findFullyBookedTimesWithSpan(
           "stringDetails.preferredTime": 1,
           visitSlotCount: 1,
           status: 1,
+          ...stringingVisitHoldProjection,
         },
         session,
       },
@@ -306,8 +343,10 @@ export async function findFullyBookedTimesWithSpan(
 
   // 각 시간대별 점유 인원 수
   const counts = new Map<string, number>();
+  const now = new Date();
 
   for (const doc of docs) {
+    if (isStringingVisitHoldReleased(doc, now)) continue;
     const baseTime = doc.stringDetails?.preferredTime;
     if (!baseTime || typeof baseTime !== "string") continue;
 
@@ -349,7 +388,7 @@ export async function findFullyBookedTimesWithSpan(
 
 /**
  * 5) 해당 날짜에서 "capacity 이상" 찬 시간대 목록 조회
- *  - 기존 aggregate 그대로 분리
+ *  - 단일 시작 슬롯 기준
  */
 export async function findFullyBookedTimes(
   db: Db,
@@ -358,24 +397,24 @@ export async function findFullyBookedTimes(
 ): Promise<string[]> {
   const EXCLUDED = ["취소", "draft"];
 
-  const rows = await db
+  const docs = await db
     .collection("stringing_applications")
-    .aggregate([
-      {
-        $match: {
-          "stringDetails.preferredDate": date,
-          "stringDetails.preferredTime": { $type: "string", $ne: "" },
-          status: { $nin: EXCLUDED },
-        },
-      },
-      { $group: { _id: "$stringDetails.preferredTime", count: { $sum: 1 } } },
-      { $match: { count: { $gte: capacity } } },
-      { $project: { _id: 0, time: "$_id" } },
-      { $sort: { time: 1 } },
-    ] as any[])
+    .find({
+      "stringDetails.preferredDate": date,
+      "stringDetails.preferredTime": { $type: "string", $ne: "" },
+      status: { $nin: EXCLUDED },
+    }, { projection: { "stringDetails.preferredTime": 1, ...stringingVisitHoldProjection } })
     .toArray();
 
-  return rows.map((r: any) => String(r.time).trim()).filter(Boolean);
+  const counts = new Map<string, number>();
+  const now = new Date();
+  for (const doc of docs) {
+    if (isStringingVisitHoldReleased(doc, now)) continue;
+    const time = doc.stringDetails?.preferredTime;
+    if (typeof time === "string") counts.set(time, (counts.get(time) ?? 0) + 1);
+  }
+  return [...counts.keys()].sort().filter((time) => (counts.get(time) ?? 0) >= capacity)
+    .map((time) => time.trim()).filter(Boolean);
 }
 
 /**
