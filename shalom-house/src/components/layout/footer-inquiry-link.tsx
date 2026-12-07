@@ -1,23 +1,8 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
-
-type BrowserNavigation = EventTarget & {
-  readonly currentEntry: NavigationHistoryEntry | null;
-};
-
-type BrowserNavigateEvent = Event & {
-  readonly destination: Pick<NavigationHistoryEntry, "key" | "url" | "sameDocument">;
-  readonly hashChange: boolean;
-  readonly navigationType: NavigationType;
-  readonly sourceElement: Element | null;
-};
-
-type InquiryVisit = {
-  sourceKey: string;
-  sourceUrl: string;
-  targetKey?: string;
-};
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 type FooterInquiryLinkProps = {
   href: string;
@@ -26,73 +11,47 @@ type FooterInquiryLinkProps = {
 };
 
 export function FooterInquiryLink({ href, className, children }: FooterInquiryLinkProps) {
-  const linkRef = useRef<HTMLAnchorElement>(null);
+  const pathname = usePathname();
+  const pendingFocus = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    const link = linkRef.current;
-    const { navigation } = window as Window & { navigation?: BrowserNavigation };
-    if (!link || !navigation) return;
+  useLayoutEffect(() => () => pendingFocus.current?.abort(), []);
 
-    const target = new URL(link.href);
-    const controller = new AbortController();
-    const { signal } = controller;
-    let visit: InquiryVisit | null = null;
-    let returning = false;
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    if (!pending || pending.signal.aborted) return;
 
-    function clearVisit() {
-      visit = null;
-      returning = false;
+    pending.abort();
+    const target = new URL(href, window.location.href);
+    if (pathname === target.pathname && window.location.href === target.href) {
+      document.getElementById(target.hash.slice(1))?.focus({ preventScroll: true });
     }
+  }, [href, pathname]);
 
-    function handleNavigate(event: Event) {
-      const { destination, hashChange, navigationType, sourceElement } = event as BrowserNavigateEvent;
-      const current = navigation?.currentEntry;
-      if (!current?.url) return;
-
-      // 같은 URL을 다시 열거나 현재 기록만 갱신해도 기존 방문 위치는 유지한다.
-      if (navigationType === "replace" && destination.sameDocument && destination.url === current.url) return;
-
-      returning = false;
-      if (sourceElement === link && navigationType === "push" && hashChange && destination.sameDocument && destination.url === target.href) {
-        visit = { sourceKey: current.key, sourceUrl: current.url };
-        return;
-      }
-
-      if (visit?.targetKey && navigationType === "traverse" && destination.sameDocument) {
-        returning = current.key === visit.targetKey && destination.key === visit.sourceKey;
-        const goingForward = current.key === visit.sourceKey && destination.key === visit.targetKey;
-        if (returning || goingForward) return;
-      }
-
-      clearVisit();
-    }
-
-    function handleHashChange(event: HashChangeEvent) {
-      if (!visit) return;
-      const current = navigation?.currentEntry;
-
-      if (!visit.targetKey && event.oldURL === visit.sourceUrl && event.newURL === target.href && current?.url === target.href) {
-        visit.targetKey = current.key;
-        return;
-      }
-
-      if (!returning) return;
-      returning = false;
-      if (current?.key !== visit.sourceKey || event.oldURL !== target.href || event.newURL !== visit.sourceUrl) return;
-
-      // 브라우저의 스크롤 복원 이후 양식에 남아 있는 포커스만 되돌린다.
+  function handleNavigate() {
+    pendingFocus.current?.abort();
+    const current = new URL(window.location.href);
+    const target = new URL(href, current);
+    if (current.pathname === target.pathname) {
       const inquiry = document.getElementById(target.hash.slice(1));
-      if (link?.isConnected && inquiry?.contains(document.activeElement)) {
-        link.focus({ preventScroll: true });
-      }
+      if (current.href === target.href) inquiry?.scrollIntoView();
+      inquiry?.focus({ preventScroll: true });
+      return;
     }
 
-    navigation.addEventListener("navigate", handleNavigate, { signal });
-    window.addEventListener("hashchange", handleHashChange, { signal });
-    window.addEventListener("pagehide", clearVisit, { signal });
+    const pending = new AbortController();
+    pendingFocus.current = pending;
+    const { signal } = pending;
+    const cancel = () => pending.abort();
 
-    return () => controller.abort();
-  }, [href]);
+    document.addEventListener("pointerdown", cancel, { capture: true, signal });
+    document.addEventListener("keydown", cancel, { capture: true, signal });
+    document.addEventListener("click", cancel, { capture: true, signal });
+    document.addEventListener("focusin", (event) => {
+      if (event.target !== document.body) cancel();
+    }, { signal });
+    window.addEventListener("popstate", cancel, { signal });
+    window.addEventListener("pagehide", cancel, { signal });
+  }
 
-  return <a ref={linkRef} href={href} className={className}>{children}</a>;
+  return <Link href={href} className={className} onNavigate={handleNavigate}>{children}</Link>;
 }
