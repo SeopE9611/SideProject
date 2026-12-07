@@ -114,7 +114,7 @@ function load(path, imports, clock) {
   const { outputText } = ts.transpileModule(input, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
-  const module = { exports: {} };
+  const compiledModule = { exports: {} };
   // 만료 경계는 코드의 시계만 전진시킨다. 실제 DB의 TTL 시간은 바뀌지 않는다.
   class FixtureDate extends Date {
     constructor(...args) { super(...(args.length ? args : [clock.now])); }
@@ -128,8 +128,8 @@ function load(path, imports, clock) {
   })((id) => {
     assert.ok(Object.hasOwn(imports, id));
     return imports[id];
-  }, module, module.exports);
-  return module.exports;
+  }, compiledModule, compiledModule.exports);
+  return compiledModule.exports;
 }
 
 const sign = (material) => createHash("sha256").update(material + syntheticSecret).digest("hex");
