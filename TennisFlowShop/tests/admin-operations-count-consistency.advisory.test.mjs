@@ -74,11 +74,15 @@ test("Operations 빠른 보기와 신호 집계는 같은 대표 그룹 판정�
     linkedFlowStatusIssue: { code: "LINKED_STATUS_MISMATCH" },
   });
   const stringing = group([item({ kind: "stringing_application", statusLabel: "작업 중" })]);
-  const groups = [payment, packagePayment, shipping, rental, cancel, linkedIssue, stringing];
+  const blockedStringing = group([item({
+    kind: "stringing_application", statusLabel: "작업 중", paymentLabel: "결제완료",
+    paymentNeedsCheck: true, nextAction: "운송장 확인",
+  })]);
+  const groups = [payment, packagePayment, shipping, rental, cancel, linkedIssue, stringing, blockedStringing];
 
   assert.deepEqual(countOperationSignalGroups(groups), {
     cancelRequests: 1,
-    paymentCheck: 1,
+    paymentCheck: 2,
     packagePaymentCheck: 1,
     shippingMissing: 1,
     stringingWork: 1,
@@ -88,6 +92,8 @@ test("Operations 빠른 보기와 신호 집계는 같은 대표 그룹 판정�
     academyApplications: 0,
   });
   assert.equal(matchesOperationsQuickView(payment, "paymentCheck"), true);
+  assert.equal(matchesOperationsQuickView(blockedStringing, "paymentCheck"), true);
+  assert.equal(matchesOperationsQuickView(blockedStringing, "shippingMissing"), false);
   assert.equal(matchesOperationsQuickView(packagePayment, "paymentCheck"), false);
   assert.equal(matchesOperationsQuickView(shipping, "shippingMissing"), true);
   assert.equal(matchesOperationsQuickView(rental, "rentalDue"), true);

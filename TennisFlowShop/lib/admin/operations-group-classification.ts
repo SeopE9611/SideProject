@@ -36,7 +36,7 @@ function itemNeedsPaymentCheck(item: AdminOperationItem) {
     "동기화 필요",
   ];
 
-  if (item.kind === "order" && typeof item.paymentNeedsCheck === "boolean") {
+  if (typeof item.paymentNeedsCheck === "boolean") {
     return item.paymentNeedsCheck;
   }
 
@@ -83,6 +83,7 @@ export function hasShippingMissing(group: OperationGroupLike) {
   ];
 
   return group.items.some((item) => {
+    if (item.kind === "stringing_application" && item.paymentNeedsCheck) return false;
     if (item.shippingFollowupRequired === true) return true;
 
     const statusText = `${item.statusDisplayLabel ?? ""} ${item.statusLabel ?? ""}`;
@@ -137,7 +138,7 @@ export function hasStringingWork(group: OperationGroupLike) {
   ];
 
   return group.items.some((item) => {
-    if (item.kind !== "stringing_application") return false;
+    if (item.kind !== "stringing_application" || item.paymentNeedsCheck) return false;
     const status = normalizeText(item.statusLabel).replace(/\s+/g, "");
     return !terminalStatuses.some((value) => status === value.replace(/\s+/g, ""));
   });

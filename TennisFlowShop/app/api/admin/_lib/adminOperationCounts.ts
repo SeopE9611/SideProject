@@ -488,6 +488,10 @@ const standaloneStringingRepresentativeGroupFilter: Filter<Document> = {
     {
       $or: [
         {
+          ...stringingNeedsNicePaymentCheckFilter,
+          status: { $in: ["completed", "교체완료", "done", "work_done"] },
+        },
+        {
           status: {
             $nin: [
               "completed",

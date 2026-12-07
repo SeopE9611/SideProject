@@ -3345,8 +3345,9 @@ export async function handleUpdateShippingInfo(
     if (!(app as any).orderId) {
       const standaloneNice = isStandaloneNiceStringing(app);
       if (standaloneNice && typeof newShippingInfo.collectionMethod === "string" &&
-          normalizeCollection(newShippingInfo.collectionMethod) !== normalizeCollection(app.collectionMethod ?? app.shippingInfo?.collectionMethod ?? "")) {
-        return NextResponse.json({ error: "카드 결제 신청서의 수령 방식을 변경할 수 없습니다." }, { status: 409 });
+          (normalizeCollection(newShippingInfo.collectionMethod) === "visit") !==
+          (normalizeCollection(app.collectionMethod ?? app.shippingInfo?.collectionMethod ?? "") === "visit")) {
+        return NextResponse.json({ error: "카드 결제 신청서의 방문 예약 방식은 배송 정보에서 변경할 수 없습니다." }, { status: 409 });
       }
       if (needsStringingNicePaymentCheck(app) && (changedMethod || changedEst || changedTracking || changedCourier ||
           newShippingInfo.invoice || newShippingInfo.estimatedDate)) {
