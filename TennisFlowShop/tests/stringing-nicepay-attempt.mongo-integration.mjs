@@ -146,7 +146,8 @@ function load(path, imports, clock) {
     static [Symbol.hasInstance](date) { return date instanceof Date; }
   }
   vm.runInNewContext(`(function(require,module,exports){${outputText}\n})`, {
-    Date: FixtureDate, Request, Response, URL, URLSearchParams,
+    // 라우트·슬롯 가드·MongoDB 드라이버가 같은 Error 계층으로 오류를 판별한다.
+    Date: FixtureDate, Error, Request, Response, URL, URLSearchParams,
     process: { env: Object.freeze({ NICEPAY_CLIENT_KEY: syntheticKey, NICEPAY_SECRET_KEY: syntheticSecret }) },
     fetch: () => { throw new Error("LIVE_IO_FORBIDDEN"); },
   })((id) => {
@@ -357,18 +358,34 @@ async function exercise(db, errorCount) {
   assert.equal(await db.collection(sessions).countDocuments(owned(sessions, { applicationId: String(visitId) })), 1);
   assert.deepEqual(await reserved(), visitTimes);
 
-  phase = "예약 보류 만료·늦은 Return·다른 신청의 슬롯 확보";
   const beforeHoldExpiry = approvals;
-  state.clock.now += 31 * 60 * 1000;
+  phase = "예약 보류 / 만료 직전 점유";
+  const expiresAt = (await application(visitId)).nicePaymentAttempt.expiresAt.getTime();
   try {
-    assert.deepEqual(await reserved(), visitTimes);
-    assert.equal(redirectCode(await returned(visitId, winningOrder)), "SESSION_EXPIRED");
-    assert.deepEqual(await reserved(), []);
+    state.clock.now = expiresAt - 1;
+    await checkReservation(reserved, visitTimes);
+    state.clock.now = expiresAt + 1;
+    phase = "예약 보류 / 만료 직후 Return 전 점유";
+    await checkReservation(reserved, visitTimes);
+    phase = "예약 보류 / 늦은 Return";
+    const late = await returned(visitId, winningOrder);
+    const location = late.headers.get("location");
+    checkHttp(late, location ? redirectCode(late) : null, 303, "SESSION_EXPIRED");
+    phase = "예약 보류 / 서버 만료 기록 후 해제";
+    await checkReservation(reserved, []);
+    phase = "예약 보류 / 다른 신청의 슬롯 확보";
     const other = await create({ ...visit, niceVisitHoldUntil: new Date(state.clock.now - 1000) });
-    await prepared(other);
-    assert.deepEqual(await reserved(), visitTimes);
-    assert.equal((await (await prepare(visitId)).json()).code, "VISIT_SLOT_UNAVAILABLE");
+    const replacement = await prepare(other);
+    const replacementBody = await replacement.json().catch(() => null);
+    checkHttp(replacement, replacementBody?.code ?? null, 200, null);
+    assert.ok(replacementBody?.nice?.orderId);
+    await checkReservation(reserved, visitTimes);
+    phase = "예약 보류 / 기존 신청의 재확보 거절";
+    const rejected = await prepare(visitId);
+    const rejectedBody = await rejected.json().catch(() => null);
+    checkHttp(rejected, rejectedBody?.code ?? null, 409, "VISIT_SLOT_UNAVAILABLE");
   } finally { state.clock.now = Date.now(); }
+  phase = "예약 보류 / 늦은 승인 호출 없음";
   assert.equal(approvals, beforeHoldExpiry);
 
   phase = "미결제 교체완료 신청의 고객 확정 차단";
@@ -517,6 +534,44 @@ async function cleanup(db) {
   if (clean) console.log("정리 완료: 테스트 문서 잔여 0건");
 }
 
+function checkHttp(response, code, expectedStatus, expectedCode) {
+  try {
+    assert.equal(response.status, expectedStatus);
+    assert.equal(code, expectedCode);
+  } catch (error) {
+    const allowed = ["SESSION_EXPIRED", "VISIT_SLOT_UNAVAILABLE", "PAYMENT_CHECK_REQUIRED",
+      "PAYMENT_ATTEMPT_ACTIVE", "PAYMENT_NOT_AVAILABLE", "PAYMENT_AUTH_UNVERIFIED", "PAYMENT_ERROR"];
+    console.error("HTTP 검증", {
+      expectedStatus, actualStatus: response.status,
+      expectedCode, actualCode: code == null ? null : allowed.includes(code) ? code : "기타",
+    });
+    throw error;
+  }
+}
+
+async function checkReservation(readReserved, expected) {
+  const actual = await readReserved();
+  try {
+    assert.deepEqual(actual, expected);
+  } catch (error) {
+    console.error("예약 점유 검증", {
+      expected, actual: actual.map((time) => visitTimes.includes(time) ? time : "기타"),
+    });
+    throw error;
+  }
+}
+
+function reportFailure(error) {
+  process.exitCode = 1;
+  console.error(`실패: ${phase} / ${runId}`);
+  if (error instanceof assert.AssertionError && typeof error.stack === "string") {
+    const locations = [...error.stack.matchAll(/stringing-nicepay-attempt\.mongo-integration\.mjs:(\d+):(\d+)/g)];
+    for (const [, line, column] of locations.slice(0, 3)) {
+      console.error(`검증 위치: stringing-nicepay-attempt.mongo-integration.mjs:${line}:${column}`);
+    }
+  }
+}
+
 async function main() {
   const client = new MongoClient(demoUri(), {
     tls: true, readPreference: "primary", monitorCommands: true,
@@ -538,16 +593,12 @@ async function main() {
     await verifyDemo(db);
     await exercise(db, errorCount);
     console.log(`통과: 데모 결제 시도·복구 보호·동기화 / write conflict ${errorCount(112)}건`);
-  } catch {
-    process.exitCode = 1;
-    console.error(`실패: ${phase} / ${runId}`);
+  } catch (error) {
+    reportFailure(error);
   } finally {
     try { await cleanup(db); }
     finally { await client.close(); }
   }
 }
 
-await main().catch(() => {
-  process.exitCode = 1;
-  console.error(`실패: ${phase} / ${runId}`);
-});
+await main().catch(reportFailure);
