@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 
+import { FooterInquiryLink } from "@/components/layout/footer-inquiry-link";
 import { LineIcon } from "@/components/ui/line-icon";
 import { siteConfig } from "@/config/site";
 import { getCurrentAdmin } from "@/features/admin-auth/admin-auth.service";
@@ -22,16 +23,20 @@ export async function SiteFooter() {
       <div className="mx-auto max-w-site px-page py-7 sm:px-page-wide sm:py-9">
         <nav aria-label="푸터 이용 안내">
           <ul className="flex flex-wrap gap-x-6 gap-y-1 border-b border-primary-foreground/20 pb-4">
-            {siteConfig.footerNavigation.map((item) => (
-              <li key={item.href}>
-                <Link
-                  className="inline-flex min-h-11 items-center text-small hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-surface"
-                  href={item.href}
-                >
-                  {item.label}
-                </Link>
-              </li>
-            ))}
+            {siteConfig.footerNavigation.map((item) => {
+              const FooterLink = item.href === "/support/contact#inquiry-form" ? FooterInquiryLink : Link;
+
+              return (
+                <li key={item.href}>
+                  <FooterLink
+                    className="inline-flex min-h-11 items-center text-small hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-surface"
+                    href={item.href}
+                  >
+                    {item.label}
+                  </FooterLink>
+                </li>
+              );
+            })}
             {contact.showInstagram && contact.instagramUrl ? (
               <li>
                 <a
