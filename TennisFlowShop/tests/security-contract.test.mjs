@@ -127,6 +127,89 @@ for (const options of [{ readOnly: true }, { isSyncingNice: true }, { missingOrd
   });
 }
 
+function stringingNiceSyncFixture(response) {
+  const path = "app/features/stringing-applications/components/StringingApplicationDetailClient.tsx";
+  const file = ts.createSourceFile(path, read(path), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const helpers = file.statements.filter((node) => ts.isFunctionDeclaration(node) &&
+    ["getNiceLookupStatusLabel", "getNiceSyncFailure"].includes(node.name?.text));
+  const component = file.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "AdminStringingNiceSync");
+  const callback = component.body.statements.filter(ts.isVariableStatement)
+    .flatMap((node) => [...node.declarationList.declarations])
+    .find((node) => node.name.getText(file) === "handleNiceSync");
+  const labels = loadSecurityTs(read("lib/status-labels/base.ts"));
+  const csrfKeys = loadSecurityTs(read("lib/admin/adminCsrf.ts"));
+  const calls = { requests: 0, refreshes: 0, result: null };
+  const requestRef = { current: null };
+  const fetcher = loadSecurityTs(read("lib/admin/adminFetcher.ts"), { "@/lib/admin/adminCsrf": csrfKeys }, {
+    fetch: async (path, init) => {
+      calls.requests++;
+      assert.equal(path, "/api/applications/stringing/synthetic/payment-sync");
+      assert.equal(init.method, "POST");
+      assert.equal(init.credentials, "include");
+      return response();
+    },
+  });
+  const { run } = loadSecurityTs(
+    `${helpers.map((node) => node.getText(file)).join("\n")}\nexport const run = ${callback.initializer.getText(file)};`, {}, {
+      ...labels, ...fetcher, TypeError, AbortController, requestRef, applicationId: "synthetic",
+      setIsSyncingNice: () => {},
+      setResult: (value) => { calls.result = value; },
+      mutate: async () => { calls.refreshes++; },
+    },
+  );
+  return { run, calls, requestRef };
+}
+
+test("교체서비스 PG 조회 전용은 PG 상태만 안내하고 동기화 성공만 신청서를 갱신한다", async () => {
+  for (const [pgStatus, label] of [["paid", "결제완료"], ["ready", "결제대기"], ["partialcanceled", "부분취소"], ["unrecognized", "확인 필요"]]) {
+    const { run, calls } = stringingNiceSyncFixture(() => Response.json({ success: true, code: "PAYMENT_LOOKUP_ONLY", pgStatus }));
+    await run();
+    assert.equal(calls.result.title, `PG 거래 조회 완료 · ${label}`);
+    assert.match(calls.result.description, /승인 반영과 환불 후처리는 실행하지 않았습니다/);
+    assert.equal(calls.refreshes, 0);
+  }
+  const fixture = stringingNiceSyncFixture(() => Response.json({ success: true }));
+  await fixture.run();
+  assert.equal(fixture.calls.result.title, "결제 상태 동기화 완료");
+  assert.equal(fixture.calls.refreshes, 1);
+});
+
+test("교체서비스 PG 오류는 구조화된 코드와 HTTP 상태로 구분한다", async () => {
+  for (const [status, code, title] of [
+    [409, "PAYMENT_CHECK_REQUIRED", "PG 결제 확인 필요"],
+    [200, "PAYMENT_CHECK_REQUIRED", "PG 결제 확인 필요"],
+    [401, undefined, "관리자 인증 또는 권한 확인 필요"],
+    [403, "FORBIDDEN", "관리자 인증 또는 권한 확인 필요"],
+    [403, undefined, "요청 권한 또는 보안 검증 오류"],
+    [502, undefined, "PG 요청 실패"],
+  ]) {
+    const { run, calls } = stringingNiceSyncFixture(() => Response.json({
+      success: false, code, error: "고객용 오류",
+    }, { status }));
+    await run();
+    assert.equal(calls.result.title, title);
+    assert.doesNotMatch(calls.result.description, /고객용 오류|결제실패/);
+    if (code === "PAYMENT_CHECK_REQUIRED") assert.match(calls.result.description, /승인 여부가 확인되기 전까지 작업을 진행하지/);
+    assert.equal(calls.refreshes, 0);
+  }
+  const { run, calls } = stringingNiceSyncFixture(() => { throw new TypeError("fetch failed"); });
+  await run();
+  assert.match(calls.result.description, /네트워크 연결/);
+});
+
+test("교체서비스 PG 조회 중 중복 요청과 화면 이탈 후 결과 표시를 막는다", async () => {
+  let respond;
+  const { run, calls, requestRef } = stringingNiceSyncFixture(() => new Promise((resolve) => { respond = resolve; }));
+  const pending = run();
+  await run();
+  assert.equal(calls.requests, 1);
+  requestRef.current.abort();
+  respond(Response.json({ success: true }));
+  await pending;
+  assert.equal(calls.result, null);
+  assert.equal(calls.refreshes, 0);
+});
+
 test("보안 계약: CSRF 실패, Origin 불일치, 토큰 오류, 재전송(멱등성) 케이스를 강제한다", () => {
   const verifyAdminCsrf = read("lib/admin/verifyAdminCsrf.ts");
   const adminGuard = read("lib/admin.guard.ts");
