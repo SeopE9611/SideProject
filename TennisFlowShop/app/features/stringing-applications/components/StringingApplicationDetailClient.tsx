@@ -1497,20 +1497,21 @@ export default function StringingApplicationDetailClient({
     (isAdmin || (userEditableStatuses ?? []).includes(data.status)) &&
     !completedLikeStatuses.includes(data.status);
   const shouldShowReturnMethod = !(data.orderId && data.orderHasRacket === true);
+  const needsCustomerCardPaymentCheck = !isAdmin && data.workPaymentCheckRequired === true;
   const userNextTodo =
-    !isAdmin && !isLinkedApplication && showConfirmExchangeButton && canConfirmExchange
+    !needsCustomerCardPaymentCheck && !isAdmin && !isLinkedApplication && showConfirmExchangeButton && canConfirmExchange
       ? {
           label: "교체가 완료되면 이용 확정을 진행해 주세요.",
           ctaLabel: "이용 확정",
           onCtaClick: handleConfirmExchange,
         }
-      : !isAdmin && needsInboundTracking && !hasTracking
+      : !needsCustomerCardPaymentCheck && !isAdmin && needsInboundTracking && !hasTracking
         ? {
             label: "라켓을 보내셨다면 운송장을 등록해 주세요.",
             ctaLabel: "운송장 등록",
             ctaHref: inboundTrackingHref,
           }
-        : !isAdmin && needsInboundTracking && hasTracking
+        : !needsCustomerCardPaymentCheck && !isAdmin && needsInboundTracking && hasTracking
           ? {
               label: "매장 입고 확인을 기다리고 있습니다.",
               description: "등록한 라켓 발송 운송장 기준으로 매장 도착 확인을 기다려주세요.",
@@ -1535,11 +1536,13 @@ export default function StringingApplicationDetailClient({
       ? "취소 완료"
       : isCancelRequested
         ? "취소 요청 확인 대기"
-        : customerStatusLabel.includes("작업")
-          ? "스트링 작업 진행 상황 확인"
-          : customerStatusLabel.includes("완료")
-            ? "완성 라켓 배송/수령 확인"
-            : "매장 확인 대기");
+        : needsCustomerCardPaymentCheck
+          ? "카드 결제 상태 확인"
+          : customerStatusLabel.includes("작업")
+            ? "스트링 작업 진행 상황 확인"
+            : customerStatusLabel.includes("완료")
+              ? "완성 라켓 배송/수령 확인"
+              : "매장 확인 대기");
   const showUserCancelStatusBanner = !isAdmin && isCancelRequested;
 
   const detailGridClass = isAdmin ? "grid grid-cols-12 gap-4" : "w-full space-y-5";
@@ -1573,6 +1576,9 @@ export default function StringingApplicationDetailClient({
               >
                 {applicationStatusLabel}
               </Badge>
+              {needsCustomerCardPaymentCheck && (
+                <Badge variant={paymentStatusBadgeSpec.variant}>{paymentStatusLabel}</Badge>
+              )}
             </div>
           }
           identifier={`신청번호: #${toShortApplicationId(data.id)}`}
@@ -1615,7 +1621,9 @@ export default function StringingApplicationDetailClient({
             </>
           }
           nextActionTitle={userNextActionLabel}
-          nextActionDescription={userNextTodo?.description}
+          nextActionDescription={needsCustomerCardPaymentCheck && !isCancelled && !isCancelRequested
+            ? "결제 확인 후 방문 또는 라켓 발송 안내를 확인해주세요."
+            : userNextTodo?.description}
           nextActionSlot={
             userNextTodo?.ctaLabel ? (
               <Button
@@ -2923,7 +2931,7 @@ export default function StringingApplicationDetailClient({
                           </p>
                           {isVisit && (
                             <p>
-                              방문 예약:{" "}
+                              {needsCustomerCardPaymentCheck ? "방문 희망 일시" : "방문 예약"}:{" "}
                               <span className="font-medium text-foreground">{visitTimeLabel}</span>
                             </p>
                           )}
@@ -2944,10 +2952,10 @@ export default function StringingApplicationDetailClient({
                                 </a>
                               </p>
                             ) : (
-                              <p>운송장: 등록 필요</p>
+                              <p>{needsCustomerCardPaymentCheck ? "운송장 미등록" : "운송장: 등록 필요"}</p>
                             ))}
                         </div>
-                        {needsInboundTracking && (
+                        {!needsCustomerCardPaymentCheck && needsInboundTracking && (
                           <Button
                             asChild
                             size="sm"
