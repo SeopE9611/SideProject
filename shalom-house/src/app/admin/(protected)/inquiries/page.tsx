@@ -54,6 +54,8 @@ export default async function InquiriesPage({
   const href = (next: number) =>
     `/admin/inquiries?${new URLSearchParams({ ...(status ? { status } : {}), ...(kind ? { kind } : {}), page: String(next) })}`;
 
+  const returnTo = href(page);
+
   return (
     <div className="admin-list-layout">
       <AdminPageHeader title="문의 관리" description="접수된 문의의 종류와 처리 상태를 확인하고 관리합니다." />
@@ -182,7 +184,7 @@ export default async function InquiriesPage({
                   </p>
                   <Link
                     className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                    href={`/admin/inquiries/${item.id}`}
+                    href={`/admin/inquiries/${item.id}?${new URLSearchParams({ returnTo })}`}
                   >
                     보기
                   </Link>

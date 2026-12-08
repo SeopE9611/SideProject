@@ -10,6 +10,8 @@ import { getAdminInquiry } from "@/features/inquiries/inquiry.admin-repository";
 import { inquiryAuditActionLabels, inquiryAuditFieldLabels } from "@/features/inquiries/inquiry.audit";
 import { inquiryKindLabels, inquiryStatusLabels } from "@/features/inquiries/inquiry.types";
 import { createTelephoneHref } from "@/features/site-content/site-content.types";
+import { normalizeAdminListPage } from "@/lib/admin-list-page";
+import { getAdminListReturnHref } from "@/lib/admin-list-return";
 import { formatAdminDate } from "@/lib/format-admin-date";
 
 const statusTone = {
@@ -37,16 +39,23 @@ function DateValue({ value }: { value: string | null }) {
   return value ? <time dateTime={value}>{formatAdminDate(value)}</time> : "—";
 }
 
-export default async function InquiryPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function InquiryPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ returnTo?: string | string[] }>;
+}) {
   const auth = await authorizeCurrentAdmin("inquiries.manage");
   if (!auth.ok) redirect("/admin?forbidden=1");
   const inquiry = await getAdminInquiry((await params).id);
   if (!inquiry) notFound();
+  const backHref = getAdminListReturnHref("/admin/inquiries", (await searchParams).returnTo, normalizeAdminListPage);
 
   return (
     <div className="admin-detail-layout">
       <AdminDetailHeader
-        backHref="/admin/inquiries"
+        backHref={backHref}
         backLabel="문의 관리"
         eyebrow="문의 · 상세"
         title={inquiry.reference}
@@ -133,6 +142,7 @@ export default async function InquiryPage({ params }: { params: Promise<{ id: st
         <div className="mt-5">
           <AdminInquiryUpdateForm
             id={inquiry.id}
+            returnTo={backHref === "/admin/inquiries" ? undefined : backHref}
             expectedUpdatedAt={inquiry.updatedAt}
             initialStatus={inquiry.status}
             initialInternalNote={inquiry.internalNote}

@@ -1,3 +1,4 @@
+import { isInquiryKind, isInquiryStatus } from "@/features/inquiries/inquiry.types";
 import { normalizeAdminTitleSearch } from "@/lib/admin-title-search";
 import { isNewsApprovalStatus, isNewsCategory, isNewsPublicationStatus } from "@/features/news/news.types";
 import { isProgramApprovalStatus, isProgramPublicationStatus } from "@/features/programs/program.types";
@@ -9,8 +10,9 @@ import {
   isTransparencyPublicationStatus,
 } from "@/features/transparency/transparency.types";
 
-type AdminListPath = "/admin/news" | "/admin/programs" | "/admin/gallery" | "/admin/transparency";
+type AdminListPath = "/admin/news" | "/admin/programs" | "/admin/gallery" | "/admin/transparency" | "/admin/inquiries";
 const filtersByPath: Record<AdminListPath, Record<string, (value: unknown) => boolean>> = {
+  "/admin/inquiries": { status: isInquiryStatus, kind: isInquiryKind },
   "/admin/news": { category: isNewsCategory, publication: isNewsPublicationStatus, approval: isNewsApprovalStatus },
   "/admin/programs": { publicationStatus: isProgramPublicationStatus, approvalStatus: isProgramApprovalStatus },
   "/admin/gallery": {
