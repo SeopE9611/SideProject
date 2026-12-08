@@ -79,12 +79,12 @@ import {
 import { readCancelRequestError } from "@/lib/cancel-request/refund-account-client";
 import { bankLabelMap, stringColorLabel } from "@/lib/constants";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
-import { adminMutator } from "@/lib/admin/adminFetcher";
+import { AdminFetchError, adminMutator } from "@/lib/admin/adminFetcher";
 import { formatGaugeLabel } from "@/lib/formatGaugeLabel";
 import { normalizeOrderShippingMethod } from "@/lib/order-shipping";
 import { getStringingPaymentMethodDisplayLabel } from "@/lib/payments/stringing-payment-method-display";
 import { getCourierDisplayName } from "@/lib/shipping/courier-map";
-import { getCommonApplicationStatusLabel } from "@/lib/status-labels/base";
+import { getCommonApplicationStatusLabel, getCommonPaymentStatusLabel } from "@/lib/status-labels/base";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -120,6 +120,116 @@ interface Props {
   isAdmin?: boolean /** 관리자 여부(기본: true) */;
   userEditableStatuses?: string[] /** 일반 사용자가 편집 가능한 상태 */;
   readOnly?: boolean /** Portfolio Demo 관리자 조회 전용 여부 */;
+}
+
+function getNiceLookupStatusLabel(status?: string | null): string {
+  switch (status) {
+    case "ready":
+      return "결제대기";
+    case "paid":
+    case "canceled":
+    case "partialcanceled":
+    case "failed":
+      return getCommonPaymentStatusLabel(status) ?? "확인 필요";
+    default:
+      return "확인 필요";
+  }
+}
+
+function getNiceSyncFailure(error: unknown): { title: string; description: string } {
+  if (error instanceof AdminFetchError) {
+    const payload = error.payload;
+    const code = payload && typeof payload === "object" && "code" in payload ? payload.code : undefined;
+    switch (code) {
+      case "PAYMENT_CHECK_REQUIRED":
+        return {
+          title: "PG 결제 확인 필요",
+          description: "PG 결제 결과를 확인하지 못했습니다. NICEPAY 관리자에서 거래 내역을 확인해 주세요. 결제 확인이 필요한 신청은 승인 여부가 확인되기 전까지 작업을 진행하지 마세요.",
+        };
+      case "LINKED_APPLICATION_PAYMENT_SYNC_FORBIDDEN":
+        return { title: "조회 경로 확인 필요", description: "연결된 주문 또는 대여 상세에서 PG 상태를 확인해 주세요." };
+      case "NICE_CONFIG_MISSING":
+        return { title: "PG 요청 실패", description: "NICEPAY 연동 설정을 확인해 주세요." };
+      case "PORTFOLIO_DEMO_READ_ONLY":
+        return { title: "조회 전용 화면", description: "이 화면에서는 PG 상태를 다시 확인할 수 없습니다." };
+      case "INVALID_APPLICATION_ID":
+      case "APPLICATION_NOT_FOUND":
+        return { title: "신청서 확인 필요", description: "신청 목록에서 대상 신청서를 다시 확인해 주세요." };
+    }
+    if (error.status === 401) {
+      return { title: "관리자 로그인 필요", description: "관리자 계정으로 다시 로그인해 주세요." };
+    }
+    if (code === "FORBIDDEN") {
+      return { title: "관리자 권한 확인 필요", description: "현재 계정의 관리자 권한과 로그인 상태를 확인해 주세요." };
+    }
+    if (error.status === 403) {
+      return { title: "요청 권한 또는 보안 검증 오류", description: "관리자 권한을 확인하고 페이지를 새로고침한 뒤 다시 시도해 주세요." };
+    }
+  }
+  if (error instanceof TypeError) {
+    return { title: "PG 요청 전송 결과 확인 불가", description: "네트워크 연결을 확인한 뒤 신청서 상태를 다시 확인해 주세요." };
+  }
+  return { title: "PG 요청 실패", description: "신청서의 최신 상태를 확인한 뒤 다시 시도해 주세요." };
+}
+
+function AdminStringingNiceSync({ applicationId, mutate }: { applicationId: string; mutate: () => Promise<unknown> }) {
+  const requestRef = useRef<AbortController | null>(null);
+  const [isSyncingNice, setIsSyncingNice] = useState(false);
+  const [result, setResult] = useState<{ title: string; description: string } | null>(null);
+
+  useEffect(() => () => requestRef.current?.abort(), []);
+
+  const handleNiceSync = async () => {
+    if (requestRef.current) return;
+    const request = new AbortController();
+    requestRef.current = request;
+    setIsSyncingNice(true);
+    setResult(null);
+    try {
+      const json = await adminMutator<{ success?: boolean; code?: string; pgStatus?: string | null }>(
+        `/api/applications/stringing/${encodeURIComponent(applicationId)}/payment-sync`,
+        { method: "POST", signal: request.signal },
+      );
+      if (request.signal.aborted) return;
+      if (!json?.success) throw new AdminFetchError("PG 요청 실패", 200, json);
+      if (json.code === "PAYMENT_LOOKUP_ONLY") {
+        setResult({
+          title: `PG 거래 조회 완료 · ${getNiceLookupStatusLabel(json.pgStatus)}`,
+          description: "조회 전용 결과입니다. 신청서 승인 반영과 환불 후처리는 실행하지 않았습니다.",
+        });
+        return;
+      }
+      const refreshed = await mutate().then(() => true, () => false);
+      if (request.signal.aborted) return;
+      setResult({
+        title: "결제 상태 동기화 완료",
+        description: refreshed
+          ? "신청서에 표시된 결제 정보를 확인해 주세요."
+          : "신청서 정보 갱신에 실패했습니다. 페이지를 새로고침해 반영된 결제 정보를 확인해 주세요.",
+      });
+    } catch (error) {
+      if (!request.signal.aborted) setResult(getNiceSyncFailure(error));
+    } finally {
+      requestRef.current = null;
+      if (!request.signal.aborted) setIsSyncingNice(false);
+    }
+  };
+
+  return (
+    <div className="mt-3 space-y-2">
+      <Button type="button" variant="outline" size="sm" onClick={handleNiceSync} disabled={isSyncingNice}>
+        {isSyncingNice ? "PG 상태 확인 중..." : "PG 상태 다시 확인"}
+      </Button>
+      <div role="status">
+        {result && (
+          <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-ui-body-sm">
+            <p className="font-medium">{result.title}</p>
+            <p className="text-muted-foreground">{result.description}</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function StringingDetailShell({ isAdmin, children }: { isAdmin: boolean; children: ReactNode }) {
@@ -498,7 +608,6 @@ export default function StringingApplicationDetailClient({
   // 교체 확정 전용 로딩 상태
   const [isConfirmSubmitting, setIsConfirmSubmitting] = useState(false);
   const [isLineDetailsExpanded, setIsLineDetailsExpanded] = useState(isAdmin);
-  const [isSyncingNice, setIsSyncingNice] = useState(false);
 
   // 1) 버튼에서 모달 여는 함수
   const handleOpenCancelDialog = () => {
@@ -770,28 +879,6 @@ export default function StringingApplicationDetailClient({
     },
   );
 
-  const handleNiceSync = async () => {
-    if (!data?.id || isSyncingNice) return;
-    setIsSyncingNice(true);
-    try {
-      const json = await adminMutator<{ success?: boolean; code?: string; pgStatus?: string; error?: string }>(`/api/applications/stringing/${data.id}/payment-sync`, {
-        method: "POST",
-      });
-      if (!json?.success) {
-        throw new Error(json?.error || "PG 상태 재동기화에 실패했습니다.");
-      }
-      if (json.code === "PAYMENT_LOOKUP_ONLY") {
-        showSuccessToast(`PG 조회 결과: ${json.pgStatus || "확인 필요"}. PG 거래 조회만 완료했습니다. 승인 반영이나 환불 후처리는 실행되지 않았습니다.`);
-        return;
-      }
-      await mutate();
-      showSuccessToast("결제 상태 재동기화를 완료했습니다.");
-    } catch (error: any) {
-      showErrorToast(error?.message || "PG 상태 재동기화 중 오류가 발생했습니다.");
-    } finally {
-      setIsSyncingNice(false);
-    }
-  };
   useEffect(() => {
     const lineCount = Array.isArray(data?.lines) ? data.lines.length : 0;
     setIsLineDetailsExpanded(isAdmin ? lineCount <= 3 : false);
@@ -3296,16 +3383,7 @@ export default function StringingApplicationDetailClient({
                                 showAdminPgDetails={isAdmin}
                               />
                               {canSyncStandaloneNicePayment && (
-                                <div className="mt-3">
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={handleNiceSync}
-                                    disabled={isSyncingNice}
-                                  >
-                                    {isSyncingNice ? "PG 상태 동기화 중..." : "PG 상태 다시 확인"}
-                                  </Button>
-                                </div>
+                                <AdminStringingNiceSync key={data.id} applicationId={data.id} mutate={mutate} />
                               )}
                               {isLinkedApplication && (
                                 <p className="mt-2 border-l-2 border-primary/30 bg-primary/5 px-3 py-2 text-ui-body-sm leading-relaxed text-foreground/80">
