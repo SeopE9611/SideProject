@@ -99,6 +99,91 @@ test("브라우저 재요청 키는 계정별로 공유하고 종료 후 오래�
 
 test("일반 신청 화면의 기존 카드 복구는 고객의 이어가기 동작으로 시작한다", () => {
   const apply = read("app/services/apply/page.tsx");
-  assert.match(apply, /onClick=\{\(\) => void continueNiceSubmission\(\)\}/);
+  assert.match(apply, /resolveCheckout=\{continueNiceSubmission\}/);
   assert.doesNotMatch(apply, /niceSubmissionKeyRef|router\.replace\(`\/services\/success/);
+});
+
+test("신청 화면과 마이페이지는 권한을 확인한 기존 신청서 결제로 진입한다", () => {
+  const apply = read("app/services/apply/page.tsx");
+  const recovery = apply.slice(apply.indexOf("const continueNiceSubmission"), apply.indexOf("// 2) 주문 상세"));
+  const detail = read("app/features/stringing-applications/components/StringingApplicationDetailClient.tsx");
+  const status = read("lib/payments/nice/stringing-checkout-view.ts");
+  assert.match(recovery, /recoverNiceSubmission\(owner, saved.key, signal\)/);
+  assert.match(recovery, /result.id !== id/);
+  assert.doesNotMatch(recovery, /router\.(push|replace)|checkoutTotal|doSubmit/);
+  assert.match(detail, /niceCheckout\?\.state === "available"[\s\S]*payableAmount=\{data.niceCheckout.amount\}/);
+  assert.match(status, /canStartStringingNiceAttempt\(app\)/);
+  assert.match(status, /isStringingCanceledStatus\(app.status\)/);
+});
+
+function runCheckoutClick({ checkout, activeAttempt, preparation, resolveLater } = {}) {
+  const path = "app/services/apply/_components/ApplicationNiceCheckoutButton.tsx";
+  const file = ts.createSourceFile(path, read(path), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const component = file.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "ApplicationNiceCheckoutButton");
+  const handler = component.body.statements.filter(ts.isVariableStatement)
+    .flatMap((node) => [...node.declarationList.declarations])
+    .find((node) => node.name.getText(file) === "handleClick");
+  const calls = { prepare: [], sdk: [], blocked: false, observed: null };
+  const requestRef = { current: null };
+  const busy = { current: false };
+  const { outputText } = ts.transpileModule(`exports.click = ${handler.initializer.getText(file)};`, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  const noop = () => {};
+  vm.runInNewContext(outputText, {
+    exports, AbortController, requestRef, busy,
+    disabled: false, scriptReady: true, retryBlocked: false, amountChanged: false, terminal: false, payableAmount: 30000,
+    onPaymentFlowStart: noop, setLoading: noop, setMessage: noop, setStored: noop, setSlotUnavailable: noop, setAmountChanged: noop,
+    setAttemptId: (id) => { calls.observed = id; },
+    setReleaseAttemptId: noop, setRetryBlocked: (flag) => { calls.blocked = flag; },
+    stringingPaymentMessage: (code) => code, PAYMENT_MESSAGES: {},
+    finish: () => { busy.current = false; },
+    resolveCheckout: checkout ? async () => { await resolveLater; return { id: "stored-id", niceCheckout: checkout }; } : undefined,
+    savedId: checkout ? undefined : "mypage-id", applicationId: checkout ? undefined : "mypage-id",
+    expectedAmount: 12000, attemptId: activeAttempt,
+    submitApplication: () => { assert.fail("저장된 신청을 다시 제출할 수 없습니다."); },
+    prepare: async (...args) => { calls.prepare.push(args); return preparation; },
+    requestNicePayWithRootScrollGuard: (params) => { calls.sdk.push(params); },
+  });
+  return { click: exports.click, calls, requestRef };
+}
+
+test("기존 신청 이어가기는 저장 금액을 비교하며 권한 확인·종료 상태에서는 결제 준비를 호출하지 않는다", async () => {
+  const preparation = { success: true, nice: { attemptId: "created", amount: 12000 } };
+  const fixture = runCheckoutClick({ checkout: { state: "available", amount: 12000 }, preparation });
+  await fixture.click();
+  assert.deepEqual(fixture.calls.prepare, [["stored-id", undefined]]);
+  assert.equal(fixture.calls.sdk[0].amount, 12000);
+  const mismatch = runCheckoutClick({ checkout: { state: "available", amount: 11000 }, preparation });
+  await mismatch.click();
+  assert.equal(mismatch.calls.sdk.length, 0);
+  for (const state of ["paid", "canceled", "check_required"]) {
+    const denied = runCheckoutClick({ checkout: { state, amount: 12000 }, preparation });
+    await denied.click();
+    assert.equal(denied.calls.prepare.length, 0);
+  }
+});
+
+test("결제 이어가기는 명시적으로 확인한 ready만 교체하고 연속 클릭과 늦은 결과를 막는다", async () => {
+  const checkout = { state: "available", amount: 12000, readyAttemptId: "ready-id" };
+  const pending = runCheckoutClick({ checkout });
+  await pending.click();
+  assert.equal(pending.calls.prepare.length, 0);
+  assert.equal(pending.calls.observed, "ready-id");
+
+  const stale = runCheckoutClick({ activeAttempt: "old", preparation: { code: "PAYMENT_CHECK_REQUIRED" } });
+  await stale.click();
+  assert.deepEqual(stale.calls.prepare, [["mypage-id", "old"]]);
+  assert.equal(stale.calls.sdk.length, 0);
+  assert.equal(stale.calls.blocked, true);
+
+  let release;
+  const delayed = runCheckoutClick({ checkout: { state: "available", amount: 12000 }, resolveLater: new Promise((resolve) => { release = resolve; }) });
+  const first = delayed.click();
+  await delayed.click();
+  delayed.requestRef.current.abort();
+  release();
+  await first;
+  assert.equal(delayed.calls.prepare.length, 0);
 });

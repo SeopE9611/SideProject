@@ -1,5 +1,5 @@
 import ApplicationNiceCheckoutButton, { CompletedNiceSubmission } from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
-import { canStartStringingNiceAttempt } from "@/lib/payments/nice/stringing-attempt";
+import { getStringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import { getNiceStringingPaymentLabel, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import {
@@ -391,10 +391,8 @@ export default async function StringServiceSuccessPage(props: Props) {
     !needsStandaloneCardPaymentCheck;
   const isCanceledStandaloneCard = needsStandaloneCardPaymentCheck && application.status === "취소";
   const nicePaymentLabel = getNiceStringingPaymentLabel(application);
-  const readyAttemptId = application.nicePaymentAttempt?.status === "ready"
-    ? application.nicePaymentAttempt.id : undefined;
-  const canContinueNicePayment = canStartStringingNiceAttempt(application) &&
-    ["unstarted", "ready", "expired", "declined", "canceled"].includes(application.nicePaymentAttempt?.status);
+  const niceCheckout = getStringingNiceCheckoutView(application);
+  const canContinueNicePayment = niceCheckout?.state === "available";
 
   const applicationFlowHref = `/mypage?tab=orders&flowType=application&flowId=${encodeURIComponent(String(application._id))}&from=orders`;
   const orderFlowHref = order?._id
@@ -955,7 +953,7 @@ export default async function StringServiceSuccessPage(props: Props) {
                         ) : canContinueNicePayment ? (
                           <div className="mt-3">
                             <ApplicationNiceCheckoutButton key={ownerApplicationId} applicationId={ownerApplicationId} payableAmount={application.totalPrice}
-                              readyAttemptId={readyAttemptId} visit={isVisit} />
+                              readyAttemptId={niceCheckout.readyAttemptId} visit={niceCheckout.visit} />
                           </div>
                         ) : null}
                       </div>

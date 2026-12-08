@@ -11,6 +11,7 @@ import { collectionMethodLabel } from "@/app/features/stringing-applications/lib
 import Link from "next/link";
 import { stringingPaymentMessage } from "@/app/services/apply/_components/stringing-payment-copy";
 import { getNiceSubmissionKey, getNiceSubmissionOwner, readNiceSubmission, rememberNiceSubmission } from "@/app/services/apply/_components/nice-submission.client";
+import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import ApplicationNiceCheckoutButton from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
 import ApplyHero from "@/app/services/apply/_components/ApplyHero";
 import {
@@ -314,6 +315,7 @@ export default function StringServiceApplyPage() {
   const [niceOwner, setNiceOwner] = useState<string | null>(null);
   const [pendingNice, setPendingNice] = useState<ReturnType<typeof readNiceSubmission>>(null);
   const [legacyNiceAvailable, setLegacyNiceAvailable] = useState(false);
+  const [isContinuingNice, setIsContinuingNice] = useState(false);
   const [submittedNice, setSubmittedNice] = useState<{ key: string; id: string } | null>(null);
   const submittedNiceId = pendingNice?.key === submittedNice?.key ? submittedNice?.id : undefined;
   useEffect(() => {
@@ -339,9 +341,9 @@ export default function StringServiceApplyPage() {
     };
   }, [isSingleApplyMode, failedPaymentApplicationId]);
 
-  const recoverNiceSubmission = async (owner: string, key: string) => {
+  const recoverNiceSubmission = async (owner: string, key: string, signal?: AbortSignal) => {
     const response = await fetch("/api/applications/stringing/submit", {
-      method: "POST", credentials: "include",
+      method: "POST", credentials: "include", signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ paymentMethod: "nicepay", niceSubmissionKey: key, niceSubmissionOwner: owner, recoverNiceSubmission: true }),
     });
@@ -349,20 +351,28 @@ export default function StringServiceApplyPage() {
     return { status: response.status, id: response.ok && typeof result?.applicationId === "string" ? result.applicationId as string : null };
   };
 
-  const continueNiceSubmission = async () => {
-    try {
-      const owner = await getNiceSubmissionOwner();
-      if (!owner || owner !== niceOwner) throw new Error();
-      const pending = readNiceSubmission(owner);
-      const saved = pending ?? readNiceSubmission();
-      if (!saved) throw new Error();
-      const { id } = await recoverNiceSubmission(owner, saved.key);
-      if (!id) throw new Error();
-      await rememberNiceSubmission(owner, saved.key, id, !pending);
-      router.push(`/services/success?applicationId=${encodeURIComponent(id)}`);
-    } catch {
-      showErrorToast("이어갈 신청을 확인하지 못했습니다. 처음 신청한 계정과 신청 내역을 확인해주세요.");
+  const continueNiceSubmission = async (signal: AbortSignal) => {
+    const owner = await getNiceSubmissionOwner();
+    if (!owner || owner !== niceOwner || signal.aborted) throw new Error("APPLICATION_ACCESS_REQUIRED");
+    const pending = readNiceSubmission(owner);
+    const saved = pending ?? readNiceSubmission();
+    if (!saved) throw new Error("APPLICATION_ACCESS_REQUIRED");
+    const { id, status } = await recoverNiceSubmission(owner, saved.key, signal);
+    if (!id) throw new Error([401, 403, 404].includes(status) ? "APPLICATION_ACCESS_REQUIRED" : "PAYMENT_CHECK_REQUIRED");
+    if (signal.aborted || !await rememberNiceSubmission(owner, saved.key, id, !pending)) {
+      throw new Error("APPLICATION_ACCESS_REQUIRED");
     }
+    const response = await fetch(`/api/applications/stringing/${encodeURIComponent(id)}`, {
+      credentials: "include", cache: "no-store", signal,
+    });
+    if (!response.ok) {
+      throw new Error([401, 403, 404].includes(response.status) ? "APPLICATION_ACCESS_REQUIRED" : "PAYMENT_CHECK_REQUIRED");
+    }
+    const result: { id?: string; niceCheckout?: StringingNiceCheckoutView | null } = await response.json();
+    if (result.id !== id || !result.niceCheckout || result.niceCheckout.state === "available" && result.niceCheckout.amount === null) {
+      throw new Error("PAYMENT_CHECK_REQUIRED");
+    }
+    return { id, niceCheckout: result.niceCheckout };
   };
 
   // 2) 주문 상세를 조회해 현재 신청 가능 상태(남은 슬롯/신청 이력)를 안내에 반영
@@ -1824,12 +1834,17 @@ export default function StringServiceApplyPage() {
           <div className="grid items-start gap-5 bp-lg:grid-cols-[minmax(0,1fr)_320px] bp-xl:grid-cols-[minmax(0,820px)_340px] bp-xl:justify-center">
             {/* 메인 폼 */}
             <div className="min-w-0">
-              {isSingleApplyMode && !paymentError && (pendingNice || legacyNiceAvailable) && (
+              {isSingleApplyMode && !paymentError && !submittedNiceId && (pendingNice || legacyNiceAvailable) && (
                 <PublicSurface className="mb-4" padding="sm">
                   <p className="text-ui-body-sm">이 브라우저에서 시작한 카드 신청을 확인할 수 있습니다.</p>
-                  <Button type="button" variant="outline" onClick={() => void continueNiceSubmission()}>
-                    기존 카드 신청 이어가기
-                  </Button>
+                  <ApplicationNiceCheckoutButton
+                    key={niceOwner ?? "checking"}
+                    disabled={!niceOwner || isSubmitting}
+                    resolveCheckout={continueNiceSubmission}
+                    savedApplicationLinkId={pendingNice?.applicationId}
+                    onPaymentFlowStart={() => { setIsContinuingNice(true); setIsIntentionalSubmitFlow(true); }}
+                    onPaymentFlowEnd={() => { setIsContinuingNice(false); setIsIntentionalSubmitFlow(false); }}
+                  />
                 </PublicSurface>
               )}
               {paymentError ? (
@@ -1939,7 +1954,7 @@ export default function StringServiceApplyPage() {
                         showCardCheckout || submittedNiceId ? (
                           <ApplicationNiceCheckoutButton
                             key={niceOwner ?? "checking"}
-                            disabled={!niceOwner || isSubmitting || isOrderSlotBlocked}
+                            disabled={!niceOwner || isSubmitting || isOrderSlotBlocked || isContinuingNice || Boolean(pendingNice?.applicationId && !submittedNiceId)}
                             payableAmount={checkoutTotal}
                             submitApplication={() => doSubmit(false)}
                             applicationId={submittedNiceId ?? undefined}

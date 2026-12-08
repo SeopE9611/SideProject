@@ -1,5 +1,8 @@
 "use client";
 
+import ApplicationNiceCheckoutButton from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
+import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
+
 import ApplicationStatusBadge from "@/app/features/stringing-applications/components/ApplicationStatusBadge";
 import { ApplicationStatusSelect } from "@/app/features/stringing-applications/components/ApplicationStatusSelect";
 import CustomerEditForm from "@/app/features/stringing-applications/components/CustomerEditForm";
@@ -275,6 +278,7 @@ interface ApplicationDetail {
   status: string;
   paymentStatus?: string | null;
   nicePaymentCheckAvailable?: boolean;
+  niceCheckout?: StringingNiceCheckoutView | null;
   workPaymentCheckRequired?: boolean;
   niceStringingPaymentLabel?: string | null;
   paymentSource?: string | null;
@@ -1671,10 +1675,15 @@ export default function StringingApplicationDetailClient({
           identifier={`신청번호: #${toShortApplicationId(data.id)}`}
           actions={
             <>
-              {data.niceStringingPaymentLabel && data.workPaymentCheckRequired && !isCancelled && (
-                <Button asChild variant="outline">
-                  <Link href={`/services/success?applicationId=${encodeURIComponent(data.id)}`}>카드 결제 상태 및 이어가기</Link>
-                </Button>
+              {!readOnly && data.niceCheckout?.state === "available" && data.niceCheckout.amount !== null && (
+                <ApplicationNiceCheckoutButton key={data.id} applicationId={data.id}
+                  payableAmount={data.niceCheckout.amount} readyAttemptId={data.niceCheckout.readyAttemptId}
+                  visit={data.niceCheckout.visit} onVisitChanged={() => void mutate()} />
+              )}
+              {data.niceCheckout?.state === "check_required" && (
+                <p className="text-ui-label text-muted-foreground">
+                  카드 승인 여부가 확인되기 전까지 중복 결제하지 말고 매장에 문의해 주세요.
+                </p>
               )}
               <Button
                 asChild
