@@ -178,8 +178,8 @@ test("교체서비스 PG 오류는 구조화된 코드와 HTTP 상태로 구분�
   for (const [status, code, title] of [
     [409, "PAYMENT_CHECK_REQUIRED", "PG 결제 확인 필요"],
     [200, "PAYMENT_CHECK_REQUIRED", "PG 결제 확인 필요"],
-    [401, undefined, "관리자 인증 또는 권한 확인 필요"],
-    [403, "FORBIDDEN", "관리자 인증 또는 권한 확인 필요"],
+    [401, undefined, "관리자 로그인 필요"],
+    [403, "FORBIDDEN", "관리자 권한 확인 필요"],
     [403, undefined, "요청 권한 또는 보안 검증 오류"],
     [502, undefined, "PG 요청 실패"],
   ]) {

@@ -156,8 +156,11 @@ function getNiceSyncFailure(error: unknown): { title: string; description: strin
       case "APPLICATION_NOT_FOUND":
         return { title: "신청서 확인 필요", description: "신청 목록에서 대상 신청서를 다시 확인해 주세요." };
     }
-    if (error.status === 401 || code === "FORBIDDEN") {
-      return { title: "관리자 인증 또는 권한 확인 필요", description: "관리자 계정의 로그인 상태와 권한을 확인해 주세요." };
+    if (error.status === 401) {
+      return { title: "관리자 로그인 필요", description: "관리자 계정으로 다시 로그인해 주세요." };
+    }
+    if (code === "FORBIDDEN") {
+      return { title: "관리자 권한 확인 필요", description: "현재 계정의 관리자 권한과 로그인 상태를 확인해 주세요." };
     }
     if (error.status === 403) {
       return { title: "요청 권한 또는 보안 검증 오류", description: "관리자 권한을 확인하고 페이지를 새로고침한 뒤 다시 시도해 주세요." };
