@@ -10,7 +10,7 @@ import { normalizeCollection } from "@/app/features/stringing-applications/lib/c
 import { collectionMethodLabel } from "@/app/features/stringing-applications/lib/fulfillment-labels";
 import Link from "next/link";
 import { stringingPaymentMessage } from "@/app/services/apply/_components/stringing-payment-copy";
-import { getNiceSubmissionKey, getNiceSubmissionOwner, readNiceSubmission, rememberNiceSubmission } from "@/app/services/apply/_components/nice-submission.client";
+import { clearCompletedNiceSubmission, getNiceSubmissionKey, getNiceSubmissionOwner, readNiceSubmission, rememberNiceSubmission } from "@/app/services/apply/_components/nice-submission.client";
 import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import ApplicationNiceCheckoutButton from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
 import ApplyHero from "@/app/services/apply/_components/ApplyHero";
@@ -316,6 +316,7 @@ export default function StringServiceApplyPage() {
   const [pendingNice, setPendingNice] = useState<ReturnType<typeof readNiceSubmission>>(null);
   const [legacyNiceAvailable, setLegacyNiceAvailable] = useState(false);
   const [isContinuingNice, setIsContinuingNice] = useState(false);
+  const [closedNiceKey, setClosedNiceKey] = useState<string | null>(null);
   const [submittedNice, setSubmittedNice] = useState<{ key: string; id: string } | null>(null);
   const submittedNiceId = pendingNice?.key === submittedNice?.key ? submittedNice?.id : undefined;
   useEffect(() => {
@@ -368,9 +369,13 @@ export default function StringServiceApplyPage() {
     if (!response.ok) {
       throw new Error([401, 403, 404].includes(response.status) ? "APPLICATION_ACCESS_REQUIRED" : "PAYMENT_CHECK_REQUIRED");
     }
-    const result: { id?: string; niceCheckout?: StringingNiceCheckoutView | null } = await response.json();
+    const result: { id?: string; status?: string; niceCheckout?: StringingNiceCheckoutView | null } = await response.json();
     if (result.id !== id || !result.niceCheckout || result.niceCheckout.state === "available" && result.niceCheckout.amount === null) {
       throw new Error("PAYMENT_CHECK_REQUIRED");
+    }
+    if (!signal.aborted && (result.niceCheckout.state === "paid" || result.status === "취소")) {
+      await clearCompletedNiceSubmission(owner, id);
+      if (!signal.aborted && readNiceSubmission(owner)?.key !== saved.key) setClosedNiceKey(saved.key);
     }
     return { id, niceCheckout: result.niceCheckout };
   };
@@ -1954,7 +1959,7 @@ export default function StringServiceApplyPage() {
                         showCardCheckout || submittedNiceId ? (
                           <ApplicationNiceCheckoutButton
                             key={niceOwner ?? "checking"}
-                            disabled={!niceOwner || isSubmitting || isOrderSlotBlocked || isContinuingNice || Boolean(pendingNice?.applicationId && !submittedNiceId)}
+                            disabled={!niceOwner || isSubmitting || isOrderSlotBlocked || isContinuingNice || Boolean(pendingNice?.applicationId && pendingNice.key !== closedNiceKey && !submittedNiceId)}
                             payableAmount={checkoutTotal}
                             submitApplication={() => doSubmit(false)}
                             applicationId={submittedNiceId ?? undefined}
