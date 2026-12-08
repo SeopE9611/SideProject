@@ -383,11 +383,13 @@ export default async function StringServiceSuccessPage(props: Props) {
   const isNicePayment =
     (application as any)?.paymentInfo?.provider === "nicepay" ||
     (application as any)?.paymentMethod === "nicepay";
+  const needsStandaloneCardPaymentCheck = needsStringingNicePaymentCheck(application);
   const isNicePaymentConfirmed = isNicePayment && application.servicePaid === true &&
     application.paymentStatus === "결제완료" && !!application.paymentInfo?.approvedAt &&
     !!application.paymentInfo?.tid &&
     (!application.paymentInfo?.niceSync?.pgStatus || application.paymentInfo.niceSync.pgStatus === "paid") &&
-    !needsStringingNicePaymentCheck(application);
+    !needsStandaloneCardPaymentCheck;
+  const isCanceledStandaloneCard = needsStandaloneCardPaymentCheck && application.status === "취소";
   const nicePaymentLabel = getNiceStringingPaymentLabel(application);
   const readyAttemptId = application.nicePaymentAttempt?.status === "ready"
     ? application.nicePaymentAttempt.id : undefined;
@@ -410,6 +412,21 @@ export default async function StringServiceSuccessPage(props: Props) {
       : applicationFlowHref;
   const shippingRegisterHref = `/services/applications/${applicationId}/shipping?return=${encodeURIComponent(mypageFlowHref)}`;
   const progressGuide = (() => {
+    if (needsStandaloneCardPaymentCheck) {
+      return {
+        status: isCanceledStandaloneCard ? "신청 취소" : (nicePaymentLabel ?? "카드 결제 확인 필요"),
+        todo: isCanceledStandaloneCard
+          ? "신청 내역에서 취소 및 결제 상태를 확인해주세요."
+          : canContinueNicePayment
+            ? "아래 결제 안내에서 현재 상태를 확인해주세요."
+            : "결제 결과를 확인할 때까지 중복 결제하지 마세요.",
+        next: isCanceledStandaloneCard
+          ? "다음 안내는 신청 내역에서 확인할 수 있습니다."
+          : "결제 확인 후 방문 또는 라켓 발송 안내를 확인해주세요.",
+        primaryLabel: "마이페이지 > 주문/신청 내역 확인",
+        primaryHref: mypageFlowHref,
+      };
+    }
     if (isRentalBasedApplication) {
       return {
         status: "대여 라켓 준비 중",
@@ -464,6 +481,13 @@ export default async function StringServiceSuccessPage(props: Props) {
     };
   })();
 
+  const resultTitle = isCanceledStandaloneCard
+    ? "신청이 취소되었습니다"
+    : (isNicePayment || needsStandaloneCardPaymentCheck) && !isNicePaymentConfirmed
+      ? "신청서가 저장되었습니다"
+      : "신청이 완료되었습니다";
+  const applicationStatusLabel = needsStandaloneCardPaymentCheck ? progressGuide.status : "접수 완료";
+
   // 로그인 여부 확인
   const refreshToken = cookieStore.get("refreshToken")?.value;
   let isLoggedIn = false;
@@ -482,10 +506,10 @@ export default async function StringServiceSuccessPage(props: Props) {
         <div className="bg-background py-8 bp-md:py-12">
           <SiteContainer>
             <ResultState
-              status="success"
-              title={isNicePayment && !isNicePaymentConfirmed ? "신청서가 저장되었습니다" : "신청이 완료되었습니다"}
+              status={needsStandaloneCardPaymentCheck ? "info" : "success"}
+              title={resultTitle}
               description="현재 상태와 다음 단계, 필요한 작업을 확인해주세요."
-              icon={<CheckCircle className="h-6 w-6" />}
+              icon={needsStandaloneCardPaymentCheck ? <FileText className="h-6 w-6" /> : <CheckCircle className="h-6 w-6" />}
               className="py-8 bp-sm:py-10"
             >
               <div className="mx-auto inline-flex items-center gap-2 rounded-control border border-border/70 bg-muted/20 px-3 py-2 text-ui-body-sm font-medium text-foreground">
@@ -545,9 +569,9 @@ export default async function StringServiceSuccessPage(props: Props) {
                       </p>
                     </div>
                     <div className="text-right">
-                      <Badge variant="success" className="px-4 py-2 text-ui-body-sm font-medium">
-                        <CheckCircle className="h-4 w-4 mr-2" />
-                        접수 완료
+                      <Badge variant={needsStandaloneCardPaymentCheck ? "secondary" : "success"} className="px-4 py-2 text-ui-body-sm font-medium">
+                        {!needsStandaloneCardPaymentCheck && <CheckCircle className="h-4 w-4 mr-2" />}
+                        {applicationStatusLabel}
                       </Badge>
                     </div>
                   </div>
@@ -572,7 +596,7 @@ export default async function StringServiceSuccessPage(props: Props) {
                         <p className="mt-1 text-muted-foreground">{progressGuide.next}</p>
                       </div>
                     </div>
-                    {needsInboundTracking && !hasTracking && (
+                    {!needsStandaloneCardPaymentCheck && needsInboundTracking && !hasTracking && (
                       <div className="mt-4 flex flex-col gap-2 bp-sm:flex-row">
                         <Button asChild variant="highlight" size="lg" className="flex-1" wrap="responsive">
                           <Link href={progressGuide.primaryHref}>{progressGuide.primaryLabel}</Link>
@@ -679,11 +703,11 @@ export default async function StringServiceSuccessPage(props: Props) {
 
                     <div className="border-b border-border/70 py-4">
                       <div className="flex items-center mb-3">
-                        <CheckCircle className="h-6 w-6 text-primary mr-3" />
+                        {needsStandaloneCardPaymentCheck ? <FileText className="h-6 w-6 text-muted-foreground mr-3" /> : <CheckCircle className="h-6 w-6 text-primary mr-3" />}
                         <h3 className="font-ui-medium text-foreground">현재 상태</h3>
                       </div>
                       <p className="text-ui-card-title-lg font-ui-medium text-foreground">
-                        접수 완료
+                        {applicationStatusLabel}
                       </p>
                     </div>
 
@@ -916,7 +940,7 @@ export default async function StringServiceSuccessPage(props: Props) {
                         <CreditCard className="h-6 w-6 mr-3 text-primary" />
                         {isNicePaymentConfirmed ? "카드/간편결제 완료" : "카드/간편결제 상태 확인 필요"}
                       </h3>
-                      <div className="rounded-control border border-success/30 bg-success/10 px-3 py-3 bp-md:px-4">
+                      <div className={`rounded-control border px-3 py-3 bp-md:px-4 ${needsStandaloneCardPaymentCheck ? "border-border bg-muted/20" : "border-success/30 bg-success/10"}`}>
                         <p className="font-ui-medium text-foreground">
                           {isNicePaymentConfirmed ? "카드/간편결제가 완료되었습니다." : "신청 내역에서 결제 상태를 확인해주세요."}
                         </p>
@@ -1162,13 +1186,15 @@ export default async function StringServiceSuccessPage(props: Props) {
                   <li className="flex items-start">
                     <CheckCircle className="h-5 w-5 text-primary mr-3 mt-0.5 flex-shrink-0" />
                     <span className="text-foreground">
-                      신청서에 따라 장착 담당자가 확인 후 연락드릴 예정입니다.
+                      {needsStandaloneCardPaymentCheck
+                        ? "진행 상태는 신청 내역에서 확인할 수 있습니다."
+                        : "신청서에 따라 장착 담당자가 확인 후 연락드릴 예정입니다."}
                     </span>
                   </li>
                   <li className="flex items-start">
                     <CheckCircle className="h-5 w-5 text-primary mr-3 mt-0.5 flex-shrink-0" />
                     <span className="text-foreground">
-                      문의 사항은 고객센터(02-1234-5678)로 연락 주세요.
+                      문의 사항은 <Link href="/support" className="underline underline-offset-2">고객센터</Link>로 연락 주세요.
                     </span>
                   </li>
                 </ul>
