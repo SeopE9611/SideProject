@@ -62,10 +62,12 @@ export function AdminNavigation({
   ].filter((group) => group.items.length);
   const matches = (href: string) =>
     href === "/admin" ? pathname === href : pathname === href || pathname.startsWith(href + "/");
-  const activeGroup = groups.find((group) => group.items.some((item) => matches(item.href)))?.id ?? "home";
+  const activeGroup = groups.find((group) => group.items.some((item) => matches(item.href)));
+  const activeItem = activeGroup?.items.find((item) => matches(item.href));
   const [selection, setSelection] = useState<{ path: string; id: string } | null>(null);
-  const selected = selection?.path === pathname ? selection.id : activeGroup;
-  const group = groups.find((item) => item.id === selected) ?? groups[0];
+  const selected = selection?.path === pathname ? selection.id : activeGroup?.id;
+  const group = groups.find((item) => item.id === selected) ?? activeGroup ?? groups[0];
+  const isBrowsing = group.id !== activeGroup?.id;
   return (
     <>
       <nav className="workbench-rail" aria-label="업무 영역">
@@ -81,16 +83,23 @@ export function AdminNavigation({
             key={item.id}
             type="button"
             aria-pressed={group.id === item.id}
+            aria-current={activeGroup?.id === item.id ? "location" : undefined}
             aria-controls="workspace-navigation"
             onClick={() => setSelection({ path: pathname, id: item.id })}
           >
             <span aria-hidden="true">{item.mark}</span>
             {item.label}
+            {activeGroup?.id === item.id ? <small className="workbench-current-marker" aria-hidden="true">현재</small> : null}
           </button>
         ))}
       </nav>
       <nav id="workspace-navigation" className="workbench-context" aria-label="관리자 메뉴">
-        <strong>{group.label}</strong>
+        <div className="workbench-context-labels">
+          {isBrowsing && activeGroup && activeItem ? (
+            <span>현재 위치: {activeGroup.label} / {activeItem.label}</span>
+          ) : null}
+          <strong>{isBrowsing ? "탐색 중: " : ""}{group.label}</strong>
+        </div>
         <ul>
           {group.items.map((item) => (
             <li key={item.href}>

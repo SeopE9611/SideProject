@@ -750,6 +750,13 @@
   font-size: 1.6rem;
   line-height: 1;
 }
+.workbench-current-marker {
+  border: 1px solid currentColor;
+  border-radius: var(--radius-control);
+  padding-inline: 0.3rem;
+  font-size: 0.7rem;
+  line-height: 1.25;
+}
 .workbench-rail button[aria-pressed="true"] {
   background: var(--color-primary-soft);
   color: var(--color-primary);
@@ -817,14 +824,21 @@
   border-bottom: 1px solid var(--color-border);
   background: white;
 }
-.workbench-context > strong {
+.workbench-context-labels {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 0.8rem;
   color: var(--color-muted-foreground);
-  white-space: nowrap;
+}
+.workbench-context-labels strong {
+  white-space: normal;
 }
 .workbench-context ul {
   display: flex;
   flex-wrap: wrap;
+  min-width: 0;
   gap: 0.25rem 1.5rem;
 }
 .workbench-context a {
@@ -1449,10 +1463,13 @@ body:has(.admin-sticky-form-actions) .admin-form-feedback button {
   }
   .workbench-rail button {
     flex: 1;
+    min-width: 0;
     min-height: 54px;
     padding: 0.5rem;
     flex-direction: row;
+    flex-wrap: wrap;
     justify-content: center;
+    overflow-wrap: anywhere;
   }
   .workbench-rail button > span {
     display: none;
