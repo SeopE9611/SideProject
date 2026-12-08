@@ -5,11 +5,13 @@ import { useAdminUnsavedChangesGuard } from "@/lib/use-admin-unsaved-changes-gua
 type ResponseBody = { error?: string; fieldErrors?: Record<string, string>; redirectTo?: string };
 export function AdminInquiryUpdateForm({
   id,
+  returnTo,
   expectedUpdatedAt,
   initialStatus,
   initialInternalNote,
 }: {
   id: string;
+  returnTo?: string;
   expectedUpdatedAt: string;
   initialStatus: InquiryStatus;
   initialInternalNote: string;
@@ -52,14 +54,10 @@ export function AdminInquiryUpdateForm({
       });
       const body: ResponseBody | null = await response.json().catch(() => null);
       const redirectTo = body?.redirectTo;
-      if (
-        response.ok &&
-        typeof redirectTo === "string" &&
-        redirectTo.length > 0 &&
-        redirectTo.startsWith(`/admin/inquiries/${id}`)
-      )
-        navigateAfterSave(() => location.assign(redirectTo));
-      else if (body?.error === "validation") {
+      if (response.ok && redirectTo === `/admin/inquiries/${id}?updated=1`) {
+        const destination = returnTo ? `${redirectTo}&${new URLSearchParams({ returnTo })}` : redirectTo;
+        navigateAfterSave(() => location.assign(destination));
+      } else if (body?.error === "validation") {
         setErrors(body.fieldErrors ?? {});
         setMessage("입력 내용을 확인해 주세요.");
       } else
