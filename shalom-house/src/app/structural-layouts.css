@@ -1002,16 +1002,66 @@
   flex-direction: column;
   gap: 1rem;
 }
-.admin-list-layout .admin-filter label {
+.admin-filter-applied {
+  margin-block-start: 0.75rem;
+  padding-block-start: 0.5rem;
+  border-block-start: 1px solid var(--color-border);
   font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.admin-filter-applied ul {
+  display: grid;
+  gap: 0.25rem;
+  margin-block-start: 0.25rem;
+}
+.admin-filter > form > label {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.admin-filter > form > label > :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  padding: 0.5rem 0.75rem;
+  background-color: var(--color-background);
+  font-weight: 400;
 }
 .admin-list-layout .admin-filter form > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
-.admin-list-layout .admin-filter button,
-.admin-list-layout .admin-filter form a {
+.admin-filter > form > div:last-child > :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 2.75rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
   font-size: 0.8rem;
+  font-weight: 600;
   padding: 0.5rem 0.7rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.admin-filter > form > div:last-child > button {
+  background-color: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-primary-foreground);
+}
+.admin-filter > form > div:last-child > a {
+  color: var(--color-primary);
+}
+.admin-filter > form :is(input, select, button, a):focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
 }
 .admin-list-layout > section:not(.admin-filter) {
   background: white;

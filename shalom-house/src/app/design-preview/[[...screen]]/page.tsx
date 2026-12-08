@@ -208,16 +208,20 @@ export default async function DesignPreview({
                 headingId="demo-filter"
                 title="보기 조건"
                 totalItems={records.filter((row) => !query.status || row.value === query.status).length}
+                appliedConditions={[
+                  query.status === "draft" && "상태: 작성 중",
+                  query.status === "review" && "상태: 검토 중",
+                  query.status === "published" && "상태: 게시",
+                ]}
                 page={1}
                 totalPages={1}
               >
                 <form method="get" action={base} className="mt-4 grid gap-4">
-                  <label className="grid gap-2">
+                  <label>
                     상태
                     <select
                       name="status"
                       defaultValue={query.status ?? ""}
-                      className="min-h-11 border border-border-strong p-2"
                     >
                       <option value="">전체</option>
                       <option value="draft">작성 중</option>
@@ -226,10 +230,10 @@ export default async function DesignPreview({
                     </select>
                   </label>
                   <div className="flex gap-3">
-                    <button className="bg-primary text-white p-3" type="submit">
+                    <button type="submit">
                       적용
                     </button>
-                    <Link className="institution-link" href={base}>
+                    <Link href={base}>
                       초기화
                     </Link>
                   </div>

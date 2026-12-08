@@ -86,14 +86,17 @@ export default async function InquiriesPage({
         totalItems={data.total}
         page={page}
         totalPages={totalPages}
+        appliedConditions={[
+          kind && `문의 종류: ${inquiryKindLabels[kind]}`,
+          status && `처리 상태: ${inquiryStatusLabels[status]}`,
+        ]}
       >
         <form key={filterFormKey} method="get" action="/admin/inquiries" className="mt-4 grid gap-3 sm:grid-cols-2">
-          <label className="grid gap-2 font-semibold">
+          <label>
             문의 종류
             <select
               name="kind"
               defaultValue={kind ?? ""}
-              className="min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 font-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               <option value="">전체</option>
               {inquiryKinds.map((k) => (
@@ -103,12 +106,11 @@ export default async function InquiriesPage({
               ))}
             </select>
           </label>
-          <label className="grid gap-2 font-semibold">
+          <label>
             처리 상태
             <select
               name="status"
               defaultValue={status ?? ""}
-              className="min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 font-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               <option value="">전체</option>
               {inquiryStatuses.map((s) => (
@@ -121,13 +123,11 @@ export default async function InquiriesPage({
           <div className="flex flex-wrap gap-3 sm:col-span-2">
             <button
               type="submit"
-              className="inline-flex min-h-11 items-center rounded-control bg-primary px-5 py-2 font-semibold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               필터 적용
             </button>
             <Link
               href="/admin/inquiries"
-              className="inline-flex min-h-11 items-center rounded-control border border-border-strong px-5 py-2 font-semibold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               필터 초기화
             </Link>

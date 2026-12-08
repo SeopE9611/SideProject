@@ -75,12 +75,23 @@ export default async function AdminGalleryPage({ searchParams }: { searchParams:
       <AdminPageHeader title="활동사진 관리" description="비공개 초안과 인물·홈페이지 공개 동의 상태를 관리합니다."
         actions={canCreate ? <Link href="/admin/gallery/new" className="inline-flex min-h-11 items-center rounded-control bg-primary px-4 py-2 font-semibold text-primary-foreground">새 활동사진 초안</Link> : undefined}
       />
-      <AdminFilterPanel headingId="gallery-filter" title="활동사진 필터" totalItems={result.totalItems} page={result.page} totalPages={result.totalPages}>
+      <AdminFilterPanel
+        headingId="gallery-filter"
+        title="활동사진 필터"
+        totalItems={result.totalItems}
+        page={result.page}
+        totalPages={result.totalPages}
+        appliedConditions={[
+          subjectPresence && `인물 상태: ${getGallerySubjectPresenceLabel(subjectPresence)}`,
+          consentStatus && `동의 상태: ${getGalleryConsentStatusLabel(consentStatus)}`,
+          publicationStatus && `게시 상태: ${getGalleryPublicationStatusLabel(publicationStatus)}`,
+        ]}
+      >
         <form key={filterFormKey} className="mt-4 grid gap-3 lg:grid-cols-3" action="/admin/gallery">
-          <label className="grid gap-2 font-semibold">인물 상태<select name="subjectPresence" defaultValue={subjectPresence ?? ""} className="min-h-11 rounded-control border border-border-strong bg-background px-3 font-normal"><option value="">전체</option><option value="none">인물 없음</option><option value="non_identifiable">개인 식별 불가</option><option value="identifiable">개인 식별 가능</option></select></label>
-          <label className="grid gap-2 font-semibold">동의 상태<select name="consentStatus" defaultValue={consentStatus ?? ""} className="min-h-11 rounded-control border border-border-strong bg-background px-3 font-normal"><option value="">전체</option><option value="not_required">별도 동의 불필요</option><option value="pending">동의 확인 중</option><option value="confirmed">공개 동의 확인</option><option value="withdrawn">공개 동의 철회</option></select></label>
-          <label className="grid gap-2 font-semibold">게시 상태<select name="publicationStatus" defaultValue={publicationStatus ?? ""} className="min-h-11 rounded-control border border-border-strong bg-background px-3 font-normal"><option value="">전체</option><option value="draft">작성 중</option><option value="review">검토 중</option><option value="published">게시</option><option value="archived">보관</option></select></label>
-          <div className="flex flex-wrap gap-3 lg:col-span-3"><button className="min-h-11 rounded-control bg-primary px-5 py-2 font-semibold text-primary-foreground">필터 적용</button><Link href="/admin/gallery" className="inline-flex min-h-11 items-center rounded-control border border-border-strong px-5 py-2 font-semibold text-primary">필터 초기화</Link></div>
+          <label>인물 상태<select name="subjectPresence" defaultValue={subjectPresence ?? ""}><option value="">전체</option><option value="none">인물 없음</option><option value="non_identifiable">개인 식별 불가</option><option value="identifiable">개인 식별 가능</option></select></label>
+          <label>동의 상태<select name="consentStatus" defaultValue={consentStatus ?? ""}><option value="">전체</option><option value="not_required">별도 동의 불필요</option><option value="pending">동의 확인 중</option><option value="confirmed">공개 동의 확인</option><option value="withdrawn">공개 동의 철회</option></select></label>
+          <label>게시 상태<select name="publicationStatus" defaultValue={publicationStatus ?? ""}><option value="">전체</option><option value="draft">작성 중</option><option value="review">검토 중</option><option value="published">게시</option><option value="archived">보관</option></select></label>
+          <div className="flex flex-wrap gap-3 lg:col-span-3"><button>필터 적용</button><Link href="/admin/gallery">필터 초기화</Link></div>
         </form>
       </AdminFilterPanel>
       <section className={styles.list} aria-labelledby="gallery-list"><h2 id="gallery-list" className="sr-only">활동사진 목록</h2>

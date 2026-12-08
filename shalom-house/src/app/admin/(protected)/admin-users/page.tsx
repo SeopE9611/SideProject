@@ -93,15 +93,18 @@ export default async function Page({
         totalItems={total}
         page={page}
         totalPages={totalPages}
+        appliedConditions={[
+          filters.role && `역할: ${adminRoleLabels[filters.role]}`,
+          filters.status && `상태: ${adminUserStatusLabels[filters.status]}`,
+        ]}
       >
         <form key={filterFormKey} method="get" action="/admin/admin-users" className="mt-4 grid gap-3 sm:grid-cols-2">
-          <label htmlFor="admin-user-role-filter" className="grid min-w-0 gap-2 font-semibold">
+          <label htmlFor="admin-user-role-filter">
             역할
             <select
               id="admin-user-role-filter"
               name="role"
               defaultValue={filters.role ?? ""}
-              className="min-h-11 w-full min-w-0 rounded-control border border-border-strong bg-background px-3 py-2 font-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               <option value="">모든 역할</option>
               {adminRoles.map((x) => (
@@ -111,13 +114,12 @@ export default async function Page({
               ))}
             </select>
           </label>
-          <label htmlFor="admin-user-status-filter" className="grid min-w-0 gap-2 font-semibold">
+          <label htmlFor="admin-user-status-filter">
             상태
             <select
               id="admin-user-status-filter"
               name="status"
               defaultValue={filters.status ?? ""}
-              className="min-h-11 w-full min-w-0 rounded-control border border-border-strong bg-background px-3 py-2 font-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               <option value="">모든 상태</option>
               {adminUserStatuses.map((x) => (
@@ -130,13 +132,11 @@ export default async function Page({
           <div className="flex flex-wrap gap-3 sm:col-span-2">
             <button
               type="submit"
-              className="inline-flex min-h-11 items-center rounded-control bg-primary px-5 py-2 font-semibold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               필터 적용
             </button>
             <Link
               href="/admin/admin-users"
-              className="inline-flex min-h-11 items-center rounded-control border border-border-strong px-5 py-2 font-semibold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               필터 초기화
             </Link>

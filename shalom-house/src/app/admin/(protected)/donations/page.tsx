@@ -126,6 +126,11 @@ export default async function Page({
         totalItems={data.total}
         page={page}
         totalPages={totalPages}
+        appliedConditions={[
+          status && `기록 상태: ${donationStatusLabels[status]}`,
+          method && `후원 방식: ${donationMethodLabels[method]}`,
+          month && `후원 월: ${month}`,
+        ]}
       >
         {donorId ? (
           <div className="mt-4 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-control border border-border bg-surface-subtle px-4 py-3">
@@ -144,12 +149,11 @@ export default async function Page({
           action="/admin/donations"
           className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
         >
-          <label className="grid gap-2 font-semibold">
+          <label>
             기록 상태
             <select
               name="status"
               defaultValue={status ?? ""}
-              className="min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 font-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               <option value="">전체 상태</option>
               {donationStatuses.map((item) => (
@@ -159,12 +163,11 @@ export default async function Page({
               ))}
             </select>
           </label>
-          <label className="grid gap-2 font-semibold">
+          <label>
             후원 방식
             <select
               name="method"
               defaultValue={method ?? ""}
-              className="min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 font-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               <option value="">전체 방식</option>
               {donationMethods.map((item) => (
@@ -174,26 +177,23 @@ export default async function Page({
               ))}
             </select>
           </label>
-          <label className="grid gap-2 font-semibold">
+          <label>
             후원 월
             <input
               name="month"
               type="month"
               defaultValue={month ?? ""}
-              className="min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 font-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             />
           </label>
           {donorId ? <input type="hidden" name="donorId" value={donorId} /> : null}
           <div className="flex flex-wrap gap-3 sm:col-span-2 xl:col-span-3">
             <button
               type="submit"
-              className="inline-flex min-h-11 items-center rounded-control bg-primary px-5 py-2 font-semibold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               필터 적용
             </button>
             <Link
               href="/admin/donations"
-              className="inline-flex min-h-11 items-center rounded-control border border-border-strong px-5 py-2 font-semibold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               필터 초기화
             </Link>
