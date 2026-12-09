@@ -15,3 +15,13 @@ export const PAYMENT_MESSAGES: Record<string, string> = {
 export function stringingPaymentMessage(code: string) {
   return Object.hasOwn(PAYMENT_MESSAGES, code) ? PAYMENT_MESSAGES[code] : PAYMENT_MESSAGES.PAYMENT_CHECK_REQUIRED;
 }
+
+export function stringingCheckoutLabel(state?: string | null): string | null {
+  switch (state) {
+    case "available": return "카드 결제 대기";
+    case "visit_required": return "방문 시간 변경 필요";
+    case "checking": return "결제 확인 중";
+    case "check_required": return "결제 확인 필요";
+    default: return null;
+  }
+}

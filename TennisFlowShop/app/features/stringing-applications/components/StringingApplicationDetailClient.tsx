@@ -1,6 +1,7 @@
 "use client";
 
 import ApplicationNiceCheckoutButton from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
+import { stringingCheckoutLabel } from "@/app/services/apply/_components/stringing-payment-copy";
 import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 
 import ApplicationStatusBadge from "@/app/features/stringing-applications/components/ApplicationStatusBadge";
@@ -1208,7 +1209,7 @@ export default function StringingApplicationDetailClient({
           })
         : isUnresolvedLinkedApplication
           ? "결제 상태 확인 중"
-          : data.niceStringingPaymentLabel ?? getCustomerTransactionPaymentStatusLabel({
+          : (!isAdmin ? stringingCheckoutLabel(data.niceCheckout?.state) : null) ?? data.niceStringingPaymentLabel ?? getCustomerTransactionPaymentStatusLabel({
               paymentStatus: applicationPaymentStatus,
               paymentMethod: applicationPaymentMethod,
               paymentProvider: applicationPaymentProvider,
