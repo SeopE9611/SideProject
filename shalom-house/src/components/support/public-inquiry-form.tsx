@@ -4,6 +4,14 @@ import { Button } from "@/components/ui/button";
 import { LineIcon } from "@/components/ui/line-icon";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
+  inquiryEmailMaxLength,
+  inquiryMessageMaxLength,
+  inquiryMessageMinLength,
+  inquiryNameMaxLength,
+  inquiryPhoneMaxLength,
+  validatePublicInquiryInput,
+} from "@/features/inquiries/inquiry.validation";
+import {
   inquiryKindLabels,
   inquiryKinds,
   isInquiryKind,
@@ -41,8 +49,8 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
       setPhoneInputError("숫자가 아닌 문자는 입력할 수 없습니다.");
       return true;
     }
-    if (value.length > 30) {
-      setPhoneInputError("전화번호는 최대 30자까지 입력할 수 있습니다.");
+    if (value.length > inquiryPhoneMaxLength) {
+      setPhoneInputError(`전화번호는 최대 ${inquiryPhoneMaxLength}자까지 입력할 수 있습니다.`);
       return true;
     }
     return false;
@@ -55,19 +63,48 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
       setPhoneInputError("");
     }
   }
+  function clearFieldError(name: string) {
+    setErrors((current) => {
+      const contactField = name === "phone" || name === "email";
+      if (!current[name] && !(contactField && current.contact)) return current;
+      const next = { ...current };
+      delete next[name];
+      if (contactField) delete next.contact;
+      return next;
+    });
+  }
+  function reportErrors(form: HTMLFormElement, fieldErrors: Record<string, string>) {
+    setErrors(fieldErrors);
+    setResult({ status: "error", message: "입력 내용을 확인해 주세요." });
+    const first = [
+      ["kind", "inquiry-kind"],
+      ["name", "inquiry-name"],
+      ["phone", "inquiry-phone"],
+      ["email", "inquiry-email"],
+      ["contact", "inquiry-phone"],
+      ["message", "inquiry-message"],
+      ["privacyConsent", "inquiry-privacy-consent"],
+    ].find(([key]) => fieldErrors[key]);
+    if (first) requestAnimationFrame(() => form.querySelector<HTMLElement>(`#${first[1]}`)?.focus());
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !consent) return;
+    if (busy) return;
+    const form = event.currentTarget;
+    const data = { ...Object.fromEntries(new FormData(form)), kind, privacyConsent: consent };
+    const validation = validatePublicInquiryInput(data);
+    if (!validation.ok) {
+      reportErrors(form, validation.fieldErrors);
+      return;
+    }
     setBusy(true);
     setErrors({});
     setResult(null);
-    const form = event.currentTarget;
-    const data = Object.fromEntries(new FormData(form));
     try {
       const response = await fetch("/api/inquiries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...data, privacyConsent: consent }),
+        body: JSON.stringify(validation.value),
       });
       const body = await response.json().catch(() => null);
       if (response.ok && body?.ok && isInquiryReference(body.reference)) {
@@ -80,8 +117,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
         setPhoneInputError("");
         setConsent(false);
       } else if (body?.error === "validation") {
-        setErrors(body.fieldErrors ?? {});
-        setResult({ status: "error", message: "입력 내용을 확인해 주세요." });
+        reportErrors(form, body.fieldErrors ?? {});
       } else if (body?.error === "rate_limited") {
         setResult({
           status: "warning",
@@ -105,7 +141,35 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
     ) : null;
   const described = (key: string) => (errors[key] ? `${key}-error` : undefined);
   return (
-    <form onSubmit={submit} aria-busy={busy} className="@container mt-3 space-y-6">
+    <form
+      noValidate
+      onSubmit={submit}
+      onChange={(event) => {
+        const field = event.target;
+        if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) clearFieldError(field.name);
+      }}
+      onBlur={(event) => {
+        const field = event.target;
+        if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
+        const name = field.name;
+        if (name !== "name" && name !== "phone" && name !== "email" && name !== "message") return;
+        const validation = validatePublicInquiryInput({
+          ...Object.fromEntries(new FormData(event.currentTarget)),
+          kind,
+          privacyConsent: consent,
+        });
+        const message = validation.ok ? undefined : validation.fieldErrors[name];
+        setErrors((current) => {
+          if (!message && !current[name]) return current;
+          const next = { ...current };
+          if (message) next[name] = message;
+          else delete next[name];
+          return next;
+        });
+      }}
+      aria-busy={busy}
+      className="@container mt-3 space-y-6"
+    >
       <p className="text-safe-wrap text-small text-muted-foreground">
         필수 항목을 입력해 주세요. <span className="font-bold text-foreground">(필수)</span>로 표시된 항목은 반드시
         입력해야 합니다.
@@ -120,7 +184,10 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
             value={kind}
             items={inquiryKindLabels}
             onValueChange={(value) => {
-              if (isInquiryKind(value)) setKind(value);
+              if (isInquiryKind(value)) {
+                setKind(value);
+                clearFieldError("kind");
+              }
             }}
           >
             <SelectTrigger
@@ -152,13 +219,13 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
             autoComplete="name"
             placeholder="이름을 입력해 주세요"
             required
-            maxLength={80}
+            maxLength={inquiryNameMaxLength}
             className={`${fieldClassName} ${placeholderClassName}`}
             aria-invalid={errors.name ? true : undefined}
             aria-describedby={joinDescriptionIds("inquiry-name-help", described("name"))}
           />
           <p id="inquiry-name-help" className="text-safe-wrap mt-1 text-small text-muted-foreground">
-            1~80자
+            1~{inquiryNameMaxLength}자 · 완성된 글자로 입력해 주세요.
           </p>
           {error("name")}
         </div>
@@ -203,7 +270,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
               )}
             />
             <p id="inquiry-phone-help" className="text-safe-wrap mt-1 text-small text-muted-foreground">
-              숫자만 입력해 주세요.
+              국내 전화번호를 하이픈 없이 숫자만 입력해 주세요. 해외 번호 대신 이메일을 입력해 주세요.
             </p>
             <p id="inquiry-phone-input-warning" aria-live="polite" aria-atomic="true">
               {phoneInputError ? (
@@ -222,6 +289,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
               name="email"
               type="email"
               autoComplete="email"
+              maxLength={inquiryEmailMaxLength}
               placeholder="name@example.com"
               className={`${fieldClassName} ${placeholderClassName}`}
               aria-invalid={errors.email || errors.contact ? true : undefined}
@@ -245,14 +313,14 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
           rows={8}
           placeholder="궁금한 점을 입력해 주세요."
           required
-          minLength={10}
-          maxLength={2000}
+          minLength={inquiryMessageMinLength}
+          maxLength={inquiryMessageMaxLength}
           className={`${fieldClassName} ${placeholderClassName}`}
           aria-invalid={errors.message ? true : undefined}
           aria-describedby={joinDescriptionIds("inquiry-message-help", described("message"))}
         />
         <p id="inquiry-message-help" className="text-safe-wrap mt-1 text-small text-muted-foreground">
-          10~2000자
+          {inquiryMessageMinLength}~{inquiryMessageMaxLength.toLocaleString("ko-KR")}자
         </p>
         {error("message")}
       </div>
@@ -296,7 +364,10 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
             id="inquiry-privacy-consent"
             type="checkbox"
             checked={consent}
-            onChange={(e) => setConsent(e.target.checked)}
+            onChange={(e) => {
+              setConsent(e.target.checked);
+              clearFieldError("privacyConsent");
+            }}
             required
             aria-invalid={errors.privacyConsent ? true : undefined}
             aria-describedby={errors.privacyConsent ? "inquiry-privacy-consent-error" : undefined}
