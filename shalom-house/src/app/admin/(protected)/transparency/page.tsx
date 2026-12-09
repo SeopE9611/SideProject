@@ -123,12 +123,24 @@ export default async function AdminTransparencyPage({
           </Link>
         ) : undefined}
       />
-      <AdminFilterPanel headingId="transparency-filter" title="자료공개 필터" totalItems={result.totalItems} page={result.page} totalPages={result.totalPages}>
-      <form key={filterFormKey} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <AdminFilterPanel
+        headingId="transparency-filter"
+        title="자료공개 필터"
+        totalItems={result.totalItems}
+        page={result.page}
+        totalPages={result.totalPages}
+        appliedConditions={[
+          filters.category && `분류: ${transparencyCategoryLabels[filters.category]}`,
+          filters.privacyReviewStatus && `개인정보 검토: ${transparencyPrivacyReviewStatusLabels[filters.privacyReviewStatus]}`,
+          filters.finalDocumentStatus && `최종본 상태: ${transparencyFinalDocumentStatusLabels[filters.finalDocumentStatus]}`,
+          filters.publicationStatus && `게시 상태: ${transparencyPublicationStatusLabels[filters.publicationStatus]}`,
+        ]}
+      >
+      <form className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <input type="hidden" name="page" value="1" />
         <label>
           분류
-          <select name="category" defaultValue={filters.category ?? ""} className="block min-h-11 w-full rounded-control border border-border-strong bg-background px-3">
+          <select name="category" key={filterFormKey} defaultValue={filters.category ?? ""}>
             <option value="">전체</option>
             {Object.entries(transparencyCategoryLabels).map(([value, label]) => (
               <option key={value} value={value}>
@@ -141,8 +153,8 @@ export default async function AdminTransparencyPage({
           개인정보 검토
           <select
             name="privacyReviewStatus"
+            key={filterFormKey}
             defaultValue={filters.privacyReviewStatus ?? ""}
-            className="block min-h-11 w-full rounded-control border border-border-strong bg-background px-3"
           >
             <option value="">전체</option>
             <option value="pending">{transparencyPrivacyReviewStatusLabels.pending}</option>
@@ -153,8 +165,8 @@ export default async function AdminTransparencyPage({
           최종본 상태
           <select
             name="finalDocumentStatus"
+            key={filterFormKey}
             defaultValue={filters.finalDocumentStatus ?? ""}
-            className="block min-h-11 w-full rounded-control border border-border-strong bg-background px-3"
           >
             <option value="">전체</option>
             <option value="draft">{transparencyFinalDocumentStatusLabels.draft}</option>
@@ -165,8 +177,8 @@ export default async function AdminTransparencyPage({
           게시 상태
           <select
             name="publicationStatus"
+            key={filterFormKey}
             defaultValue={filters.publicationStatus ?? ""}
-            className="block min-h-11 w-full rounded-control border border-border-strong bg-background px-3"
           >
             <option value="">전체</option>
             <option value="draft">{transparencyPublicationStatusLabels.draft}</option>
@@ -175,7 +187,7 @@ export default async function AdminTransparencyPage({
             <option value="archived">{transparencyPublicationStatusLabels.archived}</option>
           </select>
         </label>
-        <div className="flex flex-wrap gap-3 lg:col-span-4"><button className="min-h-11 rounded-control bg-primary px-5 py-2 font-semibold text-primary-foreground">필터 적용</button><Link href="/admin/transparency" className="inline-flex min-h-11 items-center rounded-control border border-border-strong px-5 py-2 font-semibold text-primary">필터 초기화</Link></div>
+        <div className="flex flex-wrap gap-3 lg:col-span-4"><button>필터 적용</button><Link href="/admin/transparency">필터 초기화</Link></div>
       </form>
       </AdminFilterPanel>
       <section className={styles.list} aria-labelledby="transparency-list">

@@ -96,14 +96,18 @@ export default async function Page({
         totalItems={data.total}
         page={page}
         totalPages={totalPages}
+        appliedConditions={[
+          type && `후원자 유형: ${donorTypeLabels[type]}`,
+          status && `상태: ${donorStatusLabels[status]}`,
+        ]}
       >
-        <form key={filterFormKey} method="get" action="/admin/donors" className="mt-4 grid gap-3 sm:grid-cols-2">
-          <label className="grid gap-2 font-semibold">
+        <form method="get" action="/admin/donors" className="mt-4 grid gap-3 sm:grid-cols-2">
+          <label>
             후원자 유형
             <select
               name="type"
+              key={filterFormKey}
               defaultValue={type ?? ""}
-              className="min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 font-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               <option value="">전체</option>
               {donorTypes.map((item) => (
@@ -113,12 +117,12 @@ export default async function Page({
               ))}
             </select>
           </label>
-          <label className="grid gap-2 font-semibold">
+          <label>
             상태
             <select
               name="status"
+              key={filterFormKey}
               defaultValue={status ?? ""}
-              className="min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 font-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               <option value="">전체</option>
               {donorStatuses.map((item) => (
@@ -131,13 +135,11 @@ export default async function Page({
           <div className="flex flex-wrap gap-3 sm:col-span-2">
             <button
               type="submit"
-              className="inline-flex min-h-11 items-center rounded-control bg-primary px-5 py-2 font-semibold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               필터 적용
             </button>
             <Link
               href="/admin/donors"
-              className="inline-flex min-h-11 items-center rounded-control border border-border-strong px-5 py-2 font-semibold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               필터 초기화
             </Link>

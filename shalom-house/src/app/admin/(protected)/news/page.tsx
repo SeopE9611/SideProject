@@ -100,36 +100,48 @@ export default async function AdminNewsPage({ searchParams }: { searchParams: Pr
         </>}
       />
 
-      <AdminFilterPanel headingId="admin-news-filter-heading" title="소식 필터" totalItems={result.totalItems} page={result.page} totalPages={result.totalPages}>
-        <form key={filterFormKey} method="get" action="/admin/news" className="mt-4 grid gap-3 lg:grid-cols-3">
-          <label className="grid min-w-0 gap-2 font-semibold lg:col-span-3">
+      <AdminFilterPanel
+        headingId="admin-news-filter-heading"
+        title="소식 필터"
+        totalItems={result.totalItems}
+        page={result.page}
+        totalPages={result.totalPages}
+        appliedConditions={[
+          q && `제목 검색: ${q}`,
+          category && `분류: ${getNewsCategoryLabel(category)}`,
+          publicationStatus && `게시 상태: ${simpleManagement || publicationStatus === "published" ? getNewsManagementStatusLabel(publicationStatus) : getNewsPublicationStatusLabel(publicationStatus)}`,
+          approvalStatus && `승인 상태: ${approvalStatus === "rejected" ? "공개 거부" : getNewsApprovalStatusLabel(approvalStatus)}`,
+        ]}
+      >
+        <form method="get" action="/admin/news" className="mt-4 grid gap-3 lg:grid-cols-3">
+          <label className="lg:col-span-3">
             제목 검색
             <input
               type="search"
               name="q"
+              key={filterFormKey}
               defaultValue={q}
               maxLength={ADMIN_TITLE_SEARCH_MAX_LENGTH}
-              className="min-h-11 min-w-0 rounded-control border border-border-strong bg-background px-3 py-2 font-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             />
           </label>
-          <label className="grid gap-2 font-semibold">
+          <label>
             분류
             <select
               name="category"
+              key={filterFormKey}
               defaultValue={category ?? ""}
-              className="min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 font-normal"
             >
               <option value="">전체 분류</option>
               <option value="notice">공지사항</option>
               <option value="activity">활동 소식</option>
             </select>
           </label>
-          <label className="grid gap-2 font-semibold">
+          <label>
             게시 상태
             <select
               name="publication"
+              key={filterFormKey}
               defaultValue={publicationStatus ?? ""}
-              className="min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 font-normal"
             >
               <option value="">전체 게시 상태</option>
               <option value="draft">{simpleManagement ? "임시저장" : "작성 중"}</option>
@@ -139,12 +151,12 @@ export default async function AdminNewsPage({ searchParams }: { searchParams: Pr
             </select>
           </label>
           {!simpleManagement ? (
-          <label className="grid gap-2 font-semibold">
+          <label>
             승인 상태
             <select
               name="approval"
+              key={filterFormKey}
               defaultValue={approvalStatus ?? ""}
-              className="min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 font-normal"
             >
               <option value="">전체 승인 상태</option>
               <option value="pending">승인 대기</option>
@@ -156,13 +168,11 @@ export default async function AdminNewsPage({ searchParams }: { searchParams: Pr
           <div className="flex flex-wrap gap-3 lg:col-span-3">
             <button
               type="submit"
-              className="inline-flex min-h-11 items-center rounded-control bg-primary px-5 py-2 font-semibold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               검색·필터 적용
             </button>
             <Link
               href="/admin/news"
-              className="inline-flex min-h-11 items-center rounded-control border border-border-strong px-5 py-2 font-semibold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               필터 초기화
             </Link>
