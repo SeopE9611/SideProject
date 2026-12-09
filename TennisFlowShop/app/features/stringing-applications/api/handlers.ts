@@ -1,3 +1,4 @@
+import { getStringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import { orderCancelSnapshot, isOrderCancellationInFlight, OrderCancelConflict } from "@/lib/orders/cancel-write-guard";
 import { saveStringingParentOrder, submitStringingApplicationCore } from "@/app/features/stringing-applications/api/submit-core";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
@@ -1752,6 +1753,7 @@ export async function handleGetStringingApplication(req: Request, id: string) {
       desiredDateTime: app.desiredDateTime,
       status: app.status,
       paymentStatus: app.paymentStatus,
+      niceCheckout: getStringingNiceCheckoutView(app),
       nicePaymentCheckAvailable: !!app.nicePaymentAttempt?.orderId && app.paymentInfo?.provider === "nicepay",
       workPaymentCheckRequired: needsStringingNicePaymentCheck(app),
       niceStringingPaymentLabel: getNiceStringingPaymentLabel(app),

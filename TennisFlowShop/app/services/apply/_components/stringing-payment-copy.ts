@@ -1,4 +1,6 @@
 export const PAYMENT_MESSAGES: Record<string, string> = {
+  APPLICATION_ACCESS_REQUIRED: "신청서에 접근할 수 없습니다. 처음 신청한 계정 또는 비회원 신청 내역을 확인해주세요.",
+  APPLICATION_CANCELED: "취소된 신청은 결제할 수 없습니다.",
   PAYMENT_ATTEMPT_ACTIVE: "진행 중인 결제 시도가 있습니다. 결제창을 닫았다면 이전 시도를 종료하고 새로 시작할 수 있습니다.",
   PAYMENT_CHECK_REQUIRED: "승인 여부를 확인해야 합니다. 중복 결제하지 말고 신청 내역을 확인하거나 매장에 문의해주세요.",
   PAYMENT_ALREADY_APPROVED: "이미 결제된 신청입니다. 신청 내역을 확인해주세요.",
