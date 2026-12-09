@@ -321,6 +321,7 @@ const isApplicationBeforeWork = (status?: string | null) => {
 };
 
 const isApplicationTrackingNeeded = (app?: ActivityApplicationSummary) => {
+  if (app?.cardCheckoutState && app.cardCheckoutState !== "paid") return false;
   if (!app) return false;
   if (isTerminalCanceledStatus(app.status)) return false;
 
@@ -1705,6 +1706,8 @@ export default function TransactionFlowList() {
                       });
                     }
                     if (
+                      !cardStatus &&
+                      applicationActionTarget.cardCheckoutState !== "canceled" &&
                       isStringingCompletedStatus(applicationActionTarget.status) &&
                       !applicationActionTarget.userConfirmedAt &&
                       !isLinkedApplicationConfirmSuppressed
@@ -1728,6 +1731,8 @@ export default function TransactionFlowList() {
                         ),
                       });
                     } else if (
+                      !cardStatus &&
+                      applicationActionTarget.cardCheckoutState !== "canceled" &&
                       !applicationActionTarget.orderId &&
                       !applicationActionTarget.rentalId &&
                       applicationActionTarget.userConfirmedAt

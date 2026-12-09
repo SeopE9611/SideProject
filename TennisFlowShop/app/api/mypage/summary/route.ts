@@ -1,3 +1,4 @@
+import { getStringingNiceCheckoutViews } from "@/lib/payments/nice/stringing-checkout-view";
 import {
   hasRentalReturnShipping,
   resolveApplicationTodoReason,
@@ -136,6 +137,16 @@ export async function GET() {
           projection: {
             _id: 1,
             status: 1,
+            stringDetails: 1,
+            paymentStatus: 1,
+            servicePaid: 1,
+            totalPrice: 1,
+            nicePaymentAttempt: 1,
+            paymentMethod: 1,
+            paymentInfo: 1,
+            paymentSource: 1,
+            packageApplied: 1,
+            cancelRequest: 1,
             shippingInfo: 1,
             collectionMethod: 1,
             userConfirmedAt: 1,
@@ -291,7 +302,8 @@ export async function GET() {
   }
 
   let todoApplicationCount = 0;
-  for (const app of standaloneApps as any[]) {
+  const checkoutViews = await getStringingNiceCheckoutViews(db, standaloneApps);
+  for (const [index, app] of standaloneApps.entries()) {
     const shipping = app.shippingInfo ?? {};
     const hasTracking = Boolean(getTrackingNoFromShippingInfo(shipping));
     const collectionMethod = normalizeCollection(
@@ -300,6 +312,7 @@ export async function GET() {
     const needsInboundTracking = collectionMethod === "self_ship";
 
     const needsAction = resolveApplicationTodoReason({
+      cardCheckoutState: checkoutViews[index]?.state,
       status: app?.status,
       hasTracking,
       needsInboundTracking,

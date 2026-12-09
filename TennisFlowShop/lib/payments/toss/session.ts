@@ -158,6 +158,7 @@ export type TossPaymentSession = {
   };
   createdAt: Date;
   updatedAt: Date;
+  // 결제 가능 기한. 거래 근거의 삭제 기한으로 사용하지 않는다.
   expiresAt: Date;
 };
 

@@ -220,7 +220,7 @@ export default function ApplicationNiceCheckoutButton({
           if (isCheckoutCurrent && !isCheckoutCurrent()) { finish(); return; }
           // 브라우저 관측으로 PG 결과를 기록하지 않는다. 서버가 이전 시도를 다시 확인한다.
           setAttemptId(preparedId);
-          setMessage("결제가 완료되지 않았습니다. 신청서는 저장되어 있습니다.");
+          setMessage("결제 완료를 확인하지 못했습니다. 신청서는 저장되어 있습니다.");
           finish();
         },
       });

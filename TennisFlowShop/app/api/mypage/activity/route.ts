@@ -1,4 +1,4 @@
-import { getStringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
+import { getStringingNiceCheckoutViews } from "@/lib/payments/nice/stringing-checkout-view";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import clientPromise from "@/lib/mongodb";
@@ -1024,7 +1024,7 @@ export async function GET(req: Request) {
   }
 
   // 단독 신청서는 “그 자체가 하나의 그룹”
-  const checkoutViews = await Promise.all(standaloneApps.map((app) => getStringingNiceCheckoutView(db, app)));
+  const checkoutViews = await getStringingNiceCheckoutViews(db, standaloneApps);
   for (const [index, doc] of standaloneApps.entries()) {
     const details = doc.stringDetails ?? {};
     const shipping = doc.shippingInfo ?? {};

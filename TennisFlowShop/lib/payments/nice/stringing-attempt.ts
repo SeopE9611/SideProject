@@ -82,6 +82,27 @@ export function matchesStringingNiceSession(
     attempt.expiresAt instanceof Date && session.expiresAt.getTime() === attempt.expiresAt.getTime();
 }
 
+export function hasStringingNiceRetryEvidence(
+  attempt: StringingNiceAttempt, session: TossPaymentSession, amount: number,
+): boolean {
+  const neverStarted = !attempt.tid && !attempt.approvalStartedAt && !session.paymentKey && !session.processingStartedAt;
+  switch (attempt.status) {
+    case "ready":
+      return neverStarted && attempt.amount === amount && !attempt.approvedAt && !attempt.cancelStartedAt &&
+        !attempt.canceledAt && !attempt.resultCode && !attempt.releasedAt && !session.confirmedPaymentSummary && !session.niceAutoCancel;
+    case "expired":
+      return neverStarted;
+    case "declined":
+      return Boolean(attempt.tid && attempt.resultCode && attempt.resultCode !== "0000" && attempt.approvalStartedAt &&
+        session.paymentKey === attempt.tid && session.failureCode === "APPROVAL_DECLINED");
+    case "canceled":
+      return Boolean(attempt.tid && attempt.canceledAt && attempt.approvedAt && attempt.cancelStartedAt &&
+        session.paymentKey === attempt.tid && session.niceAutoCancel?.status === "succeeded");
+    default:
+      return false;
+  }
+}
+
 export async function saveStringingNiceAttempt(
   db: Db, session: ClientSession, application: Document, next: StringingNiceAttempt,
   applicationFields: Document = {},

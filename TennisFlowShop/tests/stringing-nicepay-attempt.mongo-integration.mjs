@@ -64,7 +64,11 @@ async function verifyDemo(db) {
       Object.keys(index.key).length === 1 && index.key[field] === 1 && !index.hidden &&
       (!uniqueSparse || (index.unique && index.sparse && !index.partialFilterExpression)));
     assert.ok(hasIndex("_id"));
-    if (name === sessions) assert.ok(hasIndex("niceOrderId", true) && hasIndex("tossOrderId", true));
+    if (name === sessions) {
+      assert.ok(hasIndex("niceOrderId", true) && hasIndex("tossOrderId", true));
+      const expiryTtl = indexes.some((index) => index.key.expiresAt === 1 && index.expireAfterSeconds != null);
+      console.log(`세션 expiresAt TTL: ${expiryTtl ? "있음" : "없음"} / 논리 시간 검증과 실제 TTL 삭제는 별도`);
+    }
     console.log(`준비 확인: ${name} / 인덱스 ${indexes.length}개`);
   }
 
@@ -485,6 +489,9 @@ async function exercise(db, errorCount) {
   const beforeExpiry = approvals;
   state.clock.now += 31 * 60 * 1000;
   try {
+    const retained = await paymentSession(expiredOrder);
+    assert.ok(retained && retained.expiresAt < new Date(state.clock.now));
+    assert.equal(retained.applicationId, String(expiredId));
     const [old, replacement] = await Promise.all([returned(expiredId, expiredOrder), prepare(expiredId)]);
     assert.ok(["SESSION_EXPIRED", "PAYMENT_CHECK_REQUIRED"].includes(redirectCode(old)));
     assert.equal(replacement.status, 200);
