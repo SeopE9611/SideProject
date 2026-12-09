@@ -98,12 +98,13 @@ export default async function Page({
           filters.status && `상태: ${adminUserStatusLabels[filters.status]}`,
         ]}
       >
-        <form key={filterFormKey} method="get" action="/admin/admin-users" className="mt-4 grid gap-3 sm:grid-cols-2">
+        <form method="get" action="/admin/admin-users" className="mt-4 grid gap-3 sm:grid-cols-2">
           <label htmlFor="admin-user-role-filter">
             역할
             <select
               id="admin-user-role-filter"
               name="role"
+              key={filterFormKey}
               defaultValue={filters.role ?? ""}
             >
               <option value="">모든 역할</option>
@@ -119,6 +120,7 @@ export default async function Page({
             <select
               id="admin-user-status-filter"
               name="status"
+              key={filterFormKey}
               defaultValue={filters.status ?? ""}
             >
               <option value="">모든 상태</option>

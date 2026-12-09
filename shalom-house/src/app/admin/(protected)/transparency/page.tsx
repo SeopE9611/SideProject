@@ -136,11 +136,11 @@ export default async function AdminTransparencyPage({
           filters.publicationStatus && `게시 상태: ${transparencyPublicationStatusLabels[filters.publicationStatus]}`,
         ]}
       >
-      <form key={filterFormKey} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <form className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <input type="hidden" name="page" value="1" />
         <label>
           분류
-          <select name="category" defaultValue={filters.category ?? ""}>
+          <select name="category" key={filterFormKey} defaultValue={filters.category ?? ""}>
             <option value="">전체</option>
             {Object.entries(transparencyCategoryLabels).map(([value, label]) => (
               <option key={value} value={value}>
@@ -153,6 +153,7 @@ export default async function AdminTransparencyPage({
           개인정보 검토
           <select
             name="privacyReviewStatus"
+            key={filterFormKey}
             defaultValue={filters.privacyReviewStatus ?? ""}
           >
             <option value="">전체</option>
@@ -164,6 +165,7 @@ export default async function AdminTransparencyPage({
           최종본 상태
           <select
             name="finalDocumentStatus"
+            key={filterFormKey}
             defaultValue={filters.finalDocumentStatus ?? ""}
           >
             <option value="">전체</option>
@@ -175,6 +177,7 @@ export default async function AdminTransparencyPage({
           게시 상태
           <select
             name="publicationStatus"
+            key={filterFormKey}
             defaultValue={filters.publicationStatus ?? ""}
           >
             <option value="">전체</option>

@@ -101,18 +101,19 @@ export default async function AdminProgramsPage({ searchParams }: { searchParams
           approvalStatus && `승인 상태: ${getProgramApprovalStatusLabel(approvalStatus)}`,
         ]}
       >
-        <form key={filterFormKey} className="mt-4 grid gap-3 sm:grid-cols-2" method="get" action="/admin/programs">
+        <form className="mt-4 grid gap-3 sm:grid-cols-2" method="get" action="/admin/programs">
           <label className="sm:col-span-2">
             제목 검색
             <input
               type="search"
               name="q"
+              key={filterFormKey}
               defaultValue={search}
               maxLength={ADMIN_TITLE_SEARCH_MAX_LENGTH}
             />
           </label>
-          <label>게시 상태<select name="publicationStatus" defaultValue={publicationStatus ?? ""}><option value="">전체</option><option value="draft">작성 중</option><option value="review">검토 중</option><option value="published">게시</option><option value="archived">보관</option></select></label>
-          <label>승인 상태<select name="approvalStatus" defaultValue={approvalStatus ?? ""}><option value="">전체</option><option value="pending">승인 대기</option><option value="approved">승인 완료</option><option value="rejected">반려</option></select></label>
+          <label>게시 상태<select name="publicationStatus" key={filterFormKey} defaultValue={publicationStatus ?? ""}><option value="">전체</option><option value="draft">작성 중</option><option value="review">검토 중</option><option value="published">게시</option><option value="archived">보관</option></select></label>
+          <label>승인 상태<select name="approvalStatus" key={filterFormKey} defaultValue={approvalStatus ?? ""}><option value="">전체</option><option value="pending">승인 대기</option><option value="approved">승인 완료</option><option value="rejected">반려</option></select></label>
           <div className="flex flex-wrap gap-3 sm:col-span-2"><button type="submit">검색·필터 적용</button><Link href="/admin/programs">필터 초기화</Link></div>
         </form>
       </AdminFilterPanel>

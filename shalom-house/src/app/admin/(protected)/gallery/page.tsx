@@ -87,10 +87,10 @@ export default async function AdminGalleryPage({ searchParams }: { searchParams:
           publicationStatus && `게시 상태: ${getGalleryPublicationStatusLabel(publicationStatus)}`,
         ]}
       >
-        <form key={filterFormKey} className="mt-4 grid gap-3 lg:grid-cols-3" action="/admin/gallery">
-          <label>인물 상태<select name="subjectPresence" defaultValue={subjectPresence ?? ""}><option value="">전체</option><option value="none">인물 없음</option><option value="non_identifiable">개인 식별 불가</option><option value="identifiable">개인 식별 가능</option></select></label>
-          <label>동의 상태<select name="consentStatus" defaultValue={consentStatus ?? ""}><option value="">전체</option><option value="not_required">별도 동의 불필요</option><option value="pending">동의 확인 중</option><option value="confirmed">공개 동의 확인</option><option value="withdrawn">공개 동의 철회</option></select></label>
-          <label>게시 상태<select name="publicationStatus" defaultValue={publicationStatus ?? ""}><option value="">전체</option><option value="draft">작성 중</option><option value="review">검토 중</option><option value="published">게시</option><option value="archived">보관</option></select></label>
+        <form className="mt-4 grid gap-3 lg:grid-cols-3" action="/admin/gallery">
+          <label>인물 상태<select name="subjectPresence" key={filterFormKey} defaultValue={subjectPresence ?? ""}><option value="">전체</option><option value="none">인물 없음</option><option value="non_identifiable">개인 식별 불가</option><option value="identifiable">개인 식별 가능</option></select></label>
+          <label>동의 상태<select name="consentStatus" key={filterFormKey} defaultValue={consentStatus ?? ""}><option value="">전체</option><option value="not_required">별도 동의 불필요</option><option value="pending">동의 확인 중</option><option value="confirmed">공개 동의 확인</option><option value="withdrawn">공개 동의 철회</option></select></label>
+          <label>게시 상태<select name="publicationStatus" key={filterFormKey} defaultValue={publicationStatus ?? ""}><option value="">전체</option><option value="draft">작성 중</option><option value="review">검토 중</option><option value="published">게시</option><option value="archived">보관</option></select></label>
           <div className="flex flex-wrap gap-3 lg:col-span-3"><button>필터 적용</button><Link href="/admin/gallery">필터 초기화</Link></div>
         </form>
       </AdminFilterPanel>

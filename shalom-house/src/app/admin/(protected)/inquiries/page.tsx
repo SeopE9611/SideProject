@@ -91,11 +91,12 @@ export default async function InquiriesPage({
           status && `처리 상태: ${inquiryStatusLabels[status]}`,
         ]}
       >
-        <form key={filterFormKey} method="get" action="/admin/inquiries" className="mt-4 grid gap-3 sm:grid-cols-2">
+        <form method="get" action="/admin/inquiries" className="mt-4 grid gap-3 sm:grid-cols-2">
           <label>
             문의 종류
             <select
               name="kind"
+              key={filterFormKey}
               defaultValue={kind ?? ""}
             >
               <option value="">전체</option>
@@ -110,6 +111,7 @@ export default async function InquiriesPage({
             처리 상태
             <select
               name="status"
+              key={filterFormKey}
               defaultValue={status ?? ""}
             >
               <option value="">전체</option>

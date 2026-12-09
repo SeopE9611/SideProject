@@ -144,7 +144,6 @@ export default async function Page({
           </div>
         ) : null}
         <form
-          key={filterFormKey}
           method="get"
           action="/admin/donations"
           className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
@@ -153,6 +152,7 @@ export default async function Page({
             기록 상태
             <select
               name="status"
+              key={filterFormKey}
               defaultValue={status ?? ""}
             >
               <option value="">전체 상태</option>
@@ -167,6 +167,7 @@ export default async function Page({
             후원 방식
             <select
               name="method"
+              key={filterFormKey}
               defaultValue={method ?? ""}
             >
               <option value="">전체 방식</option>
@@ -182,6 +183,7 @@ export default async function Page({
             <input
               name="month"
               type="month"
+              key={filterFormKey}
               defaultValue={month ?? ""}
             />
           </label>

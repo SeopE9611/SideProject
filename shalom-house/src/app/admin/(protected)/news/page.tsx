@@ -113,12 +113,13 @@ export default async function AdminNewsPage({ searchParams }: { searchParams: Pr
           approvalStatus && `승인 상태: ${approvalStatus === "rejected" ? "공개 거부" : getNewsApprovalStatusLabel(approvalStatus)}`,
         ]}
       >
-        <form key={filterFormKey} method="get" action="/admin/news" className="mt-4 grid gap-3 lg:grid-cols-3">
+        <form method="get" action="/admin/news" className="mt-4 grid gap-3 lg:grid-cols-3">
           <label className="lg:col-span-3">
             제목 검색
             <input
               type="search"
               name="q"
+              key={filterFormKey}
               defaultValue={q}
               maxLength={ADMIN_TITLE_SEARCH_MAX_LENGTH}
             />
@@ -127,6 +128,7 @@ export default async function AdminNewsPage({ searchParams }: { searchParams: Pr
             분류
             <select
               name="category"
+              key={filterFormKey}
               defaultValue={category ?? ""}
             >
               <option value="">전체 분류</option>
@@ -138,6 +140,7 @@ export default async function AdminNewsPage({ searchParams }: { searchParams: Pr
             게시 상태
             <select
               name="publication"
+              key={filterFormKey}
               defaultValue={publicationStatus ?? ""}
             >
               <option value="">전체 게시 상태</option>
@@ -152,6 +155,7 @@ export default async function AdminNewsPage({ searchParams }: { searchParams: Pr
             승인 상태
             <select
               name="approval"
+              key={filterFormKey}
               defaultValue={approvalStatus ?? ""}
             >
               <option value="">전체 승인 상태</option>

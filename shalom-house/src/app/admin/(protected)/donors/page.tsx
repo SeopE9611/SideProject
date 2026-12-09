@@ -101,11 +101,12 @@ export default async function Page({
           status && `상태: ${donorStatusLabels[status]}`,
         ]}
       >
-        <form key={filterFormKey} method="get" action="/admin/donors" className="mt-4 grid gap-3 sm:grid-cols-2">
+        <form method="get" action="/admin/donors" className="mt-4 grid gap-3 sm:grid-cols-2">
           <label>
             후원자 유형
             <select
               name="type"
+              key={filterFormKey}
               defaultValue={type ?? ""}
             >
               <option value="">전체</option>
@@ -120,6 +121,7 @@ export default async function Page({
             상태
             <select
               name="status"
+              key={filterFormKey}
               defaultValue={status ?? ""}
             >
               <option value="">전체</option>

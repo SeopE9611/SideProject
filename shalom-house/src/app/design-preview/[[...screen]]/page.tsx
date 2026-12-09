@@ -216,11 +216,12 @@ export default async function DesignPreview({
                 page={1}
                 totalPages={1}
               >
-                <form key={query.status ?? ""} method="get" action={base} className="mt-4 grid gap-4">
+                <form method="get" action={base} className="mt-4 grid gap-4">
                   <label>
                     상태
                     <select
                       name="status"
+                      key={query.status ?? ""}
                       defaultValue={query.status ?? ""}
                     >
                       <option value="">전체</option>
