@@ -260,7 +260,7 @@ test("카드 버튼 생명주기는 계정·신청 키로 구분하고 레거시
     isCheckoutCurrent: () => current === key,
   });
   const old = render("member-a", null, a, props("app-a", 12000, a.key))();
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   render("member-a", { ...a, applicationId: "app-a" }, a, props("app-a", 12000, a.key));
   assert.equal(requests[0].signal.aborted, false);
 
@@ -269,7 +269,7 @@ test("카드 버튼 생명주기는 계정·신청 키로 구분하고 레거시
   await old;
   assert.equal(opened.length, 0, "리렌더 전 도착한 이전 Prepare 응답도 결제창을 열 수 없다");
   const next = render("member-a", b, a, props("app-b", 24000, b.key))();
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(requests[1].applicationId, "app-b");
   render("member-b", b, null, props("account-b-app", 32000, b.key));
   assert.equal(requests[1].signal.aborted, true);
@@ -277,7 +277,7 @@ test("카드 버튼 생명주기는 계정·신청 키로 구분하고 레거시
   await next;
   assert.equal(opened.length, 0);
   const newest = render("member-b", b, null, props("account-b-app", 32000, b.key))();
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   requests[2].respond({ json: async () => ({ success: true, nice: { amount: 32000 } }) });
   await newest;
   assert.deepEqual(opened, [32000]);
@@ -290,7 +290,7 @@ test("최초 신청 버튼은 제출 도중 applicationId가 채워져도 준비
   const pending = render("member-a", null, null, props)();
   render("member-a", null, null, { ...props, applicationId: "new-app" });
   submit("new-app");
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(requests[0].applicationId, "new-app");
   assert.equal(requests[0].signal.aborted, false);
   requests[0].respond({ json: async () => ({ success: true, nice: { amount: 12000 } }) });
@@ -307,7 +307,7 @@ test("종료된 신청의 상태는 같은 계정에서 새 키가 관측되면 
     assert.equal(requests.length, 0);
     const next = { resolveCheckout: async () => ({ id: "next-app", niceCheckout: { state: "available", amount: 24000 } }) };
     const pending = render("member-a", { key: "next" }, null, next)();
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(requests[0].applicationId, "next-app");
     requests[0].respond({ json: async () => ({ success: true, nice: { amount: 24000 } }) });
     await pending;
