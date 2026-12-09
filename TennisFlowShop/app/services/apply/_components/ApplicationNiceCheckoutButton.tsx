@@ -48,6 +48,7 @@ type ApplicationNiceCheckoutButtonProps = {
   payableAmount?: number;
   resolveCheckout?: (signal: AbortSignal) => Promise<{ id: string; niceCheckout: StringingNiceCheckoutView }>;
   onVisitChanged?: () => void;
+  isCheckoutCurrent?: () => boolean;
   applicationId?: string;
   savedApplicationLinkId?: string;
   readyAttemptId?: string;
@@ -59,7 +60,7 @@ type ApplicationNiceCheckoutButtonProps = {
 
 export default function ApplicationNiceCheckoutButton({
   disabled, payableAmount = 0, resolveCheckout, applicationId, savedApplicationLinkId, readyAttemptId, visit, submitApplication,
-  onPaymentFlowStart, onPaymentFlowEnd, onVisitChanged,
+  onPaymentFlowStart, onPaymentFlowEnd, onVisitChanged, isCheckoutCurrent,
 }: ApplicationNiceCheckoutButtonProps) {
   const router = useRouter();
   const [stored, setStored] = useState<Awaited<ReturnType<NonNullable<ApplicationNiceCheckoutButtonProps["resolveCheckout"]>>>>();
@@ -141,6 +142,7 @@ export default function ApplicationNiceCheckoutButton({
   const handleClick = async () => {
     if (busy.current || disabled || !scriptReady || retryBlocked || amountChanged || terminal ||
         (!resolveCheckout && payableAmount <= 0)) return;
+    if (isCheckoutCurrent && !isCheckoutCurrent()) return;
     const request = new AbortController();
     requestRef.current = request;
     busy.current = true;
@@ -172,8 +174,10 @@ export default function ApplicationNiceCheckoutButton({
       if (request.signal.aborted) return;
       if (!id) { finish(); return; }
 
+      if (isCheckoutCurrent && !isCheckoutCurrent()) { finish(); return; }
       const prepared = await prepare(id, attemptId);
       if (request.signal.aborted) return;
+      if (isCheckoutCurrent && !isCheckoutCurrent()) { finish(); return; }
       if (!prepared?.success || !prepared.nice) {
         const code = prepared?.code ?? "PAYMENT_CHECK_REQUIRED";
         if (code === "PAYMENT_ATTEMPT_ACTIVE" && !resolved && !applicationId && !resolveCheckout) {
@@ -203,6 +207,7 @@ export default function ApplicationNiceCheckoutButton({
         method: "card",
         fnError: () => {
           if (request.signal.aborted) return;
+          if (isCheckoutCurrent && !isCheckoutCurrent()) { finish(); return; }
           // 브라우저 관측으로 PG 결과를 기록하지 않는다. 서버가 이전 시도를 다시 확인한다.
           setAttemptId(preparedId);
           setMessage("신청서가 저장되었습니다. 결제창이 닫혔으며 결제 완료는 확인되지 않았습니다.");
@@ -220,6 +225,7 @@ export default function ApplicationNiceCheckoutButton({
 
   const changeVisitTime = async () => {
     if (busy.current || !savedId || !visitTime) return;
+    if (isCheckoutCurrent && !isCheckoutCurrent()) return;
     const request = new AbortController();
     requestRef.current = request;
     busy.current = true;
@@ -227,7 +233,7 @@ export default function ApplicationNiceCheckoutButton({
     try {
       if (releaseAttemptId) {
         const released = await prepare(savedId, releaseAttemptId, true);
-        if (request.signal.aborted) return;
+        if (request.signal.aborted || (isCheckoutCurrent && !isCheckoutCurrent())) return;
         if (!released?.released) {
           setRetryBlocked(true);
           setMessage(stringingPaymentMessage(released?.code ?? "PAYMENT_CHECK_REQUIRED"));
@@ -240,7 +246,7 @@ export default function ApplicationNiceCheckoutButton({
         method: "PATCH", credentials: "include", signal: request.signal, headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ stringDetails: { desiredDateTime: visitTime } }),
       });
-      if (request.signal.aborted) return;
+      if (request.signal.aborted || (isCheckoutCurrent && !isCheckoutCurrent())) return;
       if (!res.ok) {
         const data = await res.json().catch(() => null);
         setMessage(data?.error ?? "방문 시간을 저장하지 못했습니다. 다른 시간을 선택해주세요.");

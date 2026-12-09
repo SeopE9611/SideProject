@@ -133,7 +133,7 @@ function runCheckoutClick({ checkout, activeAttempt, preparation, resolveLater }
   const noop = () => {};
   vm.runInNewContext(outputText, {
     exports, AbortController, requestRef, busy,
-    disabled: false, scriptReady: true, retryBlocked: false, amountChanged: false, terminal: false, payableAmount: 30000,
+    isCheckoutCurrent: undefined, disabled: false, scriptReady: true, retryBlocked: false, amountChanged: false, terminal: false, payableAmount: 30000,
     onPaymentFlowStart: noop, setLoading: noop, setMessage: noop, setStored: noop, setSlotUnavailable: noop, setAmountChanged: noop,
     setAttemptId: (id) => { calls.observed = id; },
     setReleaseAttemptId: noop, setRetryBlocked: (flag) => { calls.blocked = flag; },
@@ -186,4 +186,131 @@ test("결제 이어가기는 명시적으로 확인한 ready만 교체하고 연
   release();
   await first;
   assert.equal(delayed.calls.prepare.length, 0);
+});
+
+// DOM 없이 실제 버튼의 상태 초기화, effect 정리, 비동기 콜백을 실행한다.
+// 렌더러는 전달된 React key가 달라질 때 상태와 effect를 새로 만든다.
+function checkoutLifecycle() {
+  const apply = ts.createSourceFile("apply.tsx", read("app/services/apply/page.tsx"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let identityExpression;
+  const find = (node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(apply) === "resumeNiceIdentity") identityExpression = node.initializer.getText(apply);
+    ts.forEachChild(node, find);
+  };
+  find(apply);
+  const { outputText } = ts.transpileModule(read("app/services/apply/_components/ApplicationNiceCheckoutButton.tsx"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true, target: ts.ScriptTarget.ES2022 },
+  });
+  let instance;
+  let cursor;
+  let frame;
+  const requests = [];
+  const opened = [];
+  const hook = (initial) => instance.hooks[cursor++] ??= initial();
+  const react = {
+    useRef: (current) => hook(() => ({ current })),
+    useState: (initial) => {
+      const entry = hook(() => ({ value: initial }));
+      return [entry.value, (value) => { entry.value = value; }];
+    },
+    useEffect: (run, deps) => {
+      const entry = hook(() => ({}));
+      if (!entry.deps || deps.some((value, index) => value !== entry.deps[index])) {
+        frame.push(() => { entry.cleanup?.(); entry.cleanup = run(); entry.deps = deps; });
+      }
+    },
+  };
+  const node = (type, props) => ({ type, props });
+  const imports = {
+    react, "react/jsx-runtime": { jsx: node, jsxs: node },
+    "@/components/ui/button": { Button: "button" },
+    "@/lib/payments/nice/client-scroll-lock": { requestNicePayWithRootScrollGuard: (payment) => opened.push(payment.amount) },
+    lucide-react: { Loader2: "loader" }, "next/link": "link", "next/navigation": { useRouter: () => ({ refresh() {} }) },
+    "./stringing-payment-copy": { PAYMENT_MESSAGES: {}, stringingPaymentMessage: (code) => code },
+    "./nice-submission.client": {},
+  };
+  const exports = {};
+  vm.runInNewContext(outputText, {
+    exports, require: (name) => { assert.ok(Object.hasOwn(imports, name)); return imports[name]; },
+    AbortController, document: { querySelector: () => ({ addEventListener() {}, removeEventListener() {} }) },
+    window: { AUTHNICE: { requestPay() {} } },
+    fetch: (_url, init) => new Promise((respond) => requests.push({ ...JSON.parse(init.body), signal: init.signal, respond })),
+  });
+  const render = (owner, pending, legacy, props) => {
+    const key = vm.runInNewContext(identityExpression, { niceOwner: owner, resumeNice: pending ?? legacy });
+    if (instance?.key !== key) {
+      instance?.hooks.forEach((entry) => entry.cleanup?.());
+      instance = { key, hooks: [] };
+    }
+    const draw = () => { cursor = 0; frame = []; const tree = exports.default(props); frame.forEach((run) => run()); return tree; };
+    draw();
+    const tree = draw();
+    return tree.props.children.find((child) => child?.type === "button")?.props.onClick;
+  };
+  return { render, requests, opened };
+}
+
+test("카드 버튼 생명주기는 계정·신청 키로 구분하고 레거시 이전은 같은 요청을 유지한다", async () => {
+  const { render, requests, opened } = checkoutLifecycle();
+  const a = { key: "key-a" };
+  const b = { key: "key-b" };
+  let current = a.key;
+  const props = (id, amount, key) => ({
+    resolveCheckout: async () => ({ id, niceCheckout: { state: "available", amount } }),
+    isCheckoutCurrent: () => current === key,
+  });
+  const old = render("member-a", null, a, props("app-a", 12000, a.key))();
+  await Promise.resolve();
+  render("member-a", { ...a, applicationId: "app-a" }, a, props("app-a", 12000, a.key));
+  assert.equal(requests[0].signal.aborted, false);
+
+  current = b.key;
+  requests[0].respond({ json: async () => ({ success: true, nice: { amount: 12000 } }) });
+  await old;
+  assert.equal(opened.length, 0, "리렌더 전 도착한 이전 Prepare 응답도 결제창을 열 수 없다");
+  const next = render("member-a", b, a, props("app-b", 24000, b.key))();
+  await Promise.resolve();
+  assert.equal(requests[1].applicationId, "app-b");
+  render("member-b", b, null, props("account-b-app", 32000, b.key));
+  assert.equal(requests[1].signal.aborted, true);
+  requests[1].respond({ json: async () => ({ success: true, nice: { amount: 24000 } }) });
+  await next;
+  assert.equal(opened.length, 0);
+  const newest = render("member-b", b, null, props("account-b-app", 32000, b.key))();
+  await Promise.resolve();
+  requests[2].respond({ json: async () => ({ success: true, nice: { amount: 32000 } }) });
+  await newest;
+  assert.deepEqual(opened, [32000]);
+});
+
+test("최초 신청 버튼은 제출 도중 applicationId가 채워져도 준비 요청을 이어간다", async () => {
+  const { render, requests, opened } = checkoutLifecycle();
+  let submit;
+  const props = { payableAmount: 12000, submitApplication: () => new Promise((resolve) => { submit = resolve; }) };
+  const pending = render("member-a", null, null, props)();
+  render("member-a", null, null, { ...props, applicationId: "new-app" });
+  submit("new-app");
+  await Promise.resolve();
+  assert.equal(requests[0].applicationId, "new-app");
+  assert.equal(requests[0].signal.aborted, false);
+  requests[0].respond({ json: async () => ({ success: true, nice: { amount: 12000 } }) });
+  await pending;
+  assert.deepEqual(opened, [12000]);
+});
+
+test("종료된 신청의 상태는 같은 계정에서 새 키가 관측되면 초기화된다", async () => {
+  for (const state of ["paid", "canceled"]) {
+    const { render, requests, opened } = checkoutLifecycle();
+    const closed = { resolveCheckout: async () => ({ id: "closed-app", niceCheckout: { state, amount: 12000 } }) };
+    await render("member-a", { key: "closed" }, null, closed)();
+    assert.equal(render("member-a", { key: "closed" }, null, closed), undefined);
+    assert.equal(requests.length, 0);
+    const next = { resolveCheckout: async () => ({ id: "next-app", niceCheckout: { state: "available", amount: 24000 } }) };
+    const pending = render("member-a", { key: "next" }, null, next)();
+    await Promise.resolve();
+    assert.equal(requests[0].applicationId, "next-app");
+    requests[0].respond({ json: async () => ({ success: true, nice: { amount: 24000 } }) });
+    await pending;
+    assert.deepEqual(opened, [24000]);
+  }
 });

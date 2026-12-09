@@ -314,7 +314,11 @@ export default function StringServiceApplyPage() {
   const [applicationId, setApplicationId] = useState<string | null>(null);
   const [niceOwner, setNiceOwner] = useState<string | null>(null);
   const [pendingNice, setPendingNice] = useState<ReturnType<typeof readNiceSubmission>>(null);
-  const [legacyNiceAvailable, setLegacyNiceAvailable] = useState(false);
+  const [legacyNice, setLegacyNice] = useState<ReturnType<typeof readNiceSubmission>>(null);
+  const resumeNice = pendingNice ?? legacyNice;
+  const resumeNiceIdentity = niceOwner && resumeNice ? JSON.stringify([niceOwner, resumeNice.key]) : null;
+  const isResumeNiceCurrent = () => Boolean(niceOwner && resumeNice &&
+    (readNiceSubmission(niceOwner) ?? readNiceSubmission())?.key === resumeNice.key);
   const [isContinuingNice, setIsContinuingNice] = useState(false);
   const [closedNiceKey, setClosedNiceKey] = useState<string | null>(null);
   const [submittedNice, setSubmittedNice] = useState<{ key: string; id: string } | null>(null);
@@ -329,7 +333,7 @@ export default function StringServiceApplyPage() {
         if (!active || current !== request) return;
         setNiceOwner(owner);
         setPendingNice(owner ? readNiceSubmission(owner) : null);
-        setLegacyNiceAvailable(Boolean(owner && readNiceSubmission()));
+        setLegacyNice(owner ? readNiceSubmission() : null);
       });
     };
     refresh();
@@ -357,7 +361,7 @@ export default function StringServiceApplyPage() {
     if (!owner || owner !== niceOwner || signal.aborted) throw new Error("APPLICATION_ACCESS_REQUIRED");
     const pending = readNiceSubmission(owner);
     const saved = pending ?? readNiceSubmission();
-    if (!saved) throw new Error("APPLICATION_ACCESS_REQUIRED");
+    if (!saved || saved.key !== resumeNice?.key) throw new Error("APPLICATION_ACCESS_REQUIRED");
     const { id, status } = await recoverNiceSubmission(owner, saved.key, signal);
     if (!id) throw new Error([401, 403, 404].includes(status) ? "APPLICATION_ACCESS_REQUIRED" : "PAYMENT_CHECK_REQUIRED");
     if (signal.aborted || !await rememberNiceSubmission(owner, saved.key, id, !pending)) {
@@ -373,7 +377,8 @@ export default function StringServiceApplyPage() {
     if (result.id !== id || !result.niceCheckout || result.niceCheckout.state === "available" && result.niceCheckout.amount === null) {
       throw new Error("PAYMENT_CHECK_REQUIRED");
     }
-    if (!signal.aborted && (result.niceCheckout.state === "paid" || result.status === "취소")) {
+    if (signal.aborted || !isResumeNiceCurrent()) throw new Error("APPLICATION_ACCESS_REQUIRED");
+    if (result.niceCheckout.state === "paid" || result.status === "취소") {
       await clearCompletedNiceSubmission(owner, id);
       if (!signal.aborted && readNiceSubmission(owner)?.key !== saved.key) setClosedNiceKey(saved.key);
     }
@@ -1839,14 +1844,15 @@ export default function StringServiceApplyPage() {
           <div className="grid items-start gap-5 bp-lg:grid-cols-[minmax(0,1fr)_320px] bp-xl:grid-cols-[minmax(0,820px)_340px] bp-xl:justify-center">
             {/* 메인 폼 */}
             <div className="min-w-0">
-              {isSingleApplyMode && !paymentError && !submittedNiceId && (pendingNice || legacyNiceAvailable) && (
+              {isSingleApplyMode && !paymentError && !submittedNiceId && resumeNiceIdentity && (
                 <PublicSurface className="mb-4" padding="sm">
                   <p className="text-ui-body-sm">이 브라우저에서 시작한 카드 신청을 확인할 수 있습니다.</p>
                   <ApplicationNiceCheckoutButton
-                    key={niceOwner ?? "checking"}
+                    key={resumeNiceIdentity}
                     disabled={!niceOwner || isSubmitting}
+                    isCheckoutCurrent={isResumeNiceCurrent}
                     resolveCheckout={continueNiceSubmission}
-                    savedApplicationLinkId={pendingNice?.applicationId}
+                    savedApplicationLinkId={resumeNice?.applicationId}
                     onPaymentFlowStart={() => { setIsContinuingNice(true); setIsIntentionalSubmitFlow(true); }}
                     onPaymentFlowEnd={() => { setIsContinuingNice(false); setIsIntentionalSubmitFlow(false); }}
                   />
