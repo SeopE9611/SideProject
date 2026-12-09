@@ -23,7 +23,9 @@ import {
   isGallerySubjectPresence,
 } from "@/features/gallery/gallery.types";
 import { formatAdminDate } from "@/lib/format-admin-date";
+import Form from "next/form";
 import Link from "next/link";
+import { AdminFilterResetLink } from "@/components/admin/admin-filter-reset-link";
 
 const publicationTone = {
   draft: "neutral",
@@ -87,12 +89,12 @@ export default async function AdminGalleryPage({ searchParams }: { searchParams:
           publicationStatus && `게시 상태: ${getGalleryPublicationStatusLabel(publicationStatus)}`,
         ]}
       >
-        <form className="mt-4 grid gap-3 lg:grid-cols-3" action="/admin/gallery">
+        <Form scroll={false} className="mt-4 grid gap-3 lg:grid-cols-3" action="/admin/gallery">
           <label>인물 상태<select name="subjectPresence" key={filterFormKey} defaultValue={subjectPresence ?? ""}><option value="">전체</option><option value="none">인물 없음</option><option value="non_identifiable">개인 식별 불가</option><option value="identifiable">개인 식별 가능</option></select></label>
           <label>동의 상태<select name="consentStatus" key={filterFormKey} defaultValue={consentStatus ?? ""}><option value="">전체</option><option value="not_required">별도 동의 불필요</option><option value="pending">동의 확인 중</option><option value="confirmed">공개 동의 확인</option><option value="withdrawn">공개 동의 철회</option></select></label>
           <label>게시 상태<select name="publicationStatus" key={filterFormKey} defaultValue={publicationStatus ?? ""}><option value="">전체</option><option value="draft">작성 중</option><option value="review">검토 중</option><option value="published">게시</option><option value="archived">보관</option></select></label>
-          <div className="flex flex-wrap gap-3 lg:col-span-3"><button>필터 적용</button><Link href="/admin/gallery">필터 초기화</Link></div>
-        </form>
+          <div className="flex flex-wrap gap-3 lg:col-span-3"><button>필터 적용</button><AdminFilterResetLink href="/admin/gallery">필터 초기화</AdminFilterResetLink></div>
+        </Form>
       </AdminFilterPanel>
       <section className={styles.list} aria-labelledby="gallery-list"><h2 id="gallery-list" className="sr-only">활동사진 목록</h2>
         {result.items.length ? <><div className={`${styles.header} ${styles.gallery}`}><span>활동사진</span><span>활동일</span><span>인물 상태</span><span>동의 상태</span><span>게시 상태</span><span>승인 상태</span><span>최근 수정</span></div>

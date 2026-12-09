@@ -8,7 +8,9 @@ import { AdminListPagination } from "@/components/admin/admin-list-pagination";
 import { AdminPageHeader } from "@/components/admin/admin-page-header";
 import { hasAdminPermission } from "@/features/admin-auth/admin-authorization";
 import { getCurrentAdmin } from "@/features/admin-auth/admin-auth.service";
+import Form from "next/form";
 import Link from "next/link";
+import { AdminFilterResetLink } from "@/components/admin/admin-filter-reset-link";
 
 import { listAdminNewsPosts, type AdminNewsListFilters } from "@/features/news/news.admin-repository";
 import { normalizeAdminNewsPage } from "@/features/news/news.pagination";
@@ -113,7 +115,7 @@ export default async function AdminNewsPage({ searchParams }: { searchParams: Pr
           approvalStatus && `승인 상태: ${approvalStatus === "rejected" ? "공개 거부" : getNewsApprovalStatusLabel(approvalStatus)}`,
         ]}
       >
-        <form method="get" action="/admin/news" className="mt-4 grid gap-3 lg:grid-cols-3">
+        <Form scroll={false} action="/admin/news" className="mt-4 grid gap-3 lg:grid-cols-3">
           <label className="lg:col-span-3">
             제목 검색
             <input
@@ -171,13 +173,13 @@ export default async function AdminNewsPage({ searchParams }: { searchParams: Pr
             >
               검색·필터 적용
             </button>
-            <Link
+            <AdminFilterResetLink
               href="/admin/news"
             >
               필터 초기화
-            </Link>
+            </AdminFilterResetLink>
           </div>
-        </form>
+        </Form>
       </AdminFilterPanel>
 
       <section className={styles.list} aria-labelledby="admin-news-list-heading">

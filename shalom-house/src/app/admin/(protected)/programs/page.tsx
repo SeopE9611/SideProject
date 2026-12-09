@@ -8,7 +8,9 @@ import { AdminListPagination } from "@/components/admin/admin-list-pagination";
 import { AdminPageHeader } from "@/components/admin/admin-page-header";
 import { hasAdminPermission } from "@/features/admin-auth/admin-authorization";
 import { getCurrentAdmin } from "@/features/admin-auth/admin-auth.service";
+import Form from "next/form";
 import Link from "next/link";
+import { AdminFilterResetLink } from "@/components/admin/admin-filter-reset-link";
 import {
   listAdminPrograms,
   normalizeAdminProgramPage,
@@ -101,7 +103,7 @@ export default async function AdminProgramsPage({ searchParams }: { searchParams
           approvalStatus && `승인 상태: ${getProgramApprovalStatusLabel(approvalStatus)}`,
         ]}
       >
-        <form className="mt-4 grid gap-3 sm:grid-cols-2" method="get" action="/admin/programs">
+        <Form scroll={false} className="mt-4 grid gap-3 sm:grid-cols-2" action="/admin/programs">
           <label className="sm:col-span-2">
             제목 검색
             <input
@@ -114,8 +116,8 @@ export default async function AdminProgramsPage({ searchParams }: { searchParams
           </label>
           <label>게시 상태<select name="publicationStatus" key={filterFormKey} defaultValue={publicationStatus ?? ""}><option value="">전체</option><option value="draft">작성 중</option><option value="review">검토 중</option><option value="published">게시</option><option value="archived">보관</option></select></label>
           <label>승인 상태<select name="approvalStatus" key={filterFormKey} defaultValue={approvalStatus ?? ""}><option value="">전체</option><option value="pending">승인 대기</option><option value="approved">승인 완료</option><option value="rejected">반려</option></select></label>
-          <div className="flex flex-wrap gap-3 sm:col-span-2"><button type="submit">검색·필터 적용</button><Link href="/admin/programs">필터 초기화</Link></div>
-        </form>
+          <div className="flex flex-wrap gap-3 sm:col-span-2"><button type="submit">검색·필터 적용</button><AdminFilterResetLink href="/admin/programs">필터 초기화</AdminFilterResetLink></div>
+        </Form>
       </AdminFilterPanel>
       <section className={styles.list} aria-labelledby="program-list">
         <h2 id="program-list" className="sr-only">
