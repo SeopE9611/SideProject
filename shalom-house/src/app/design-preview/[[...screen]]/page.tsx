@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
+import Form from "next/form";
 import Link from "next/link";
+import { AdminFilterResetLink } from "@/components/admin/admin-filter-reset-link";
 import Image from "next/image";
 import { notFound } from "next/navigation";
 import { AdminWorkbench } from "@/components/admin/admin-workbench";
@@ -216,7 +218,7 @@ export default async function DesignPreview({
                 page={1}
                 totalPages={1}
               >
-                <form method="get" action={base} className="mt-4 grid gap-4">
+                <Form scroll={false} action={base} className="mt-4 grid gap-4">
                   <label>
                     상태
                     <select
@@ -234,11 +236,11 @@ export default async function DesignPreview({
                     <button type="submit">
                       적용
                     </button>
-                    <Link href={base}>
+                    <AdminFilterResetLink href={base}>
                       초기화
-                    </Link>
+                    </AdminFilterResetLink>
                   </div>
-                </form>
+                </Form>
               </AdminFilterPanel>
               <section>
                 <h2 className="text-lg font-bold mb-4">{modules[contentArea]} 목록</h2>

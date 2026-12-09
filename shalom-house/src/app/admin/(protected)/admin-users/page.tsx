@@ -1,6 +1,8 @@
 import { SemanticStatusBadge, type SemanticStatusTone } from "@/components/ui/semantic-status-badge";
 import { EmptyState } from "@/components/ui/empty-state";
+import Form from "next/form";
 import Link from "next/link";
+import { AdminFilterResetLink } from "@/components/admin/admin-filter-reset-link";
 import { redirect } from "next/navigation";
 import { AdminFilterPanel } from "@/components/admin/admin-filter-panel";
 import { AdminListPagination } from "@/components/admin/admin-list-pagination";
@@ -98,7 +100,7 @@ export default async function Page({
           filters.status && `상태: ${adminUserStatusLabels[filters.status]}`,
         ]}
       >
-        <form method="get" action="/admin/admin-users" className="mt-4 grid gap-3 sm:grid-cols-2">
+        <Form scroll={false} action="/admin/admin-users" className="mt-4 grid gap-3 sm:grid-cols-2">
           <label htmlFor="admin-user-role-filter">
             역할
             <select
@@ -137,13 +139,13 @@ export default async function Page({
             >
               필터 적용
             </button>
-            <Link
+            <AdminFilterResetLink
               href="/admin/admin-users"
             >
               필터 초기화
-            </Link>
+            </AdminFilterResetLink>
           </div>
-        </form>
+        </Form>
       </AdminFilterPanel>
 
       <section aria-labelledby="admin-user-list-heading">

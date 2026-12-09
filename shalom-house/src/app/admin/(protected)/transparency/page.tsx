@@ -11,7 +11,9 @@ import { AdminListPagination } from "@/components/admin/admin-list-pagination";
 import { AdminPageHeader } from "@/components/admin/admin-page-header";
 import { hasAdminPermission } from "@/features/admin-auth/admin-authorization";
 import { getCurrentAdmin } from "@/features/admin-auth/admin-auth.service";
+import Form from "next/form";
 import Link from "next/link";
+import { AdminFilterResetLink } from "@/components/admin/admin-filter-reset-link";
 import { formatAdminDate } from "@/lib/format-admin-date";
 import {
   listAdminTransparencyDocuments,
@@ -136,7 +138,7 @@ export default async function AdminTransparencyPage({
           filters.publicationStatus && `게시 상태: ${transparencyPublicationStatusLabels[filters.publicationStatus]}`,
         ]}
       >
-      <form className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <Form scroll={false} action="/admin/transparency" className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <input type="hidden" name="page" value="1" />
         <label>
           분류
@@ -187,8 +189,8 @@ export default async function AdminTransparencyPage({
             <option value="archived">{transparencyPublicationStatusLabels.archived}</option>
           </select>
         </label>
-        <div className="flex flex-wrap gap-3 lg:col-span-4"><button>필터 적용</button><Link href="/admin/transparency">필터 초기화</Link></div>
-      </form>
+        <div className="flex flex-wrap gap-3 lg:col-span-4"><button>필터 적용</button><AdminFilterResetLink href="/admin/transparency">필터 초기화</AdminFilterResetLink></div>
+      </Form>
       </AdminFilterPanel>
       <section className={styles.list} aria-labelledby="transparency-list">
         <h2 id="transparency-list" className="sr-only">자료공개 목록</h2>
