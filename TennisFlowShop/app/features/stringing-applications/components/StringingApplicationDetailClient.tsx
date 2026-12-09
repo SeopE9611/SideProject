@@ -1675,14 +1675,14 @@ export default function StringingApplicationDetailClient({
           identifier={`신청번호: #${toShortApplicationId(data.id)}`}
           actions={
             <>
-              {!readOnly && data.niceCheckout?.state === "available" && data.niceCheckout.amount !== null && (
+              {!readOnly && (data.niceCheckout?.state === "available" || data.niceCheckout?.state === "visit_required") && data.niceCheckout.amount !== null && (
                 <ApplicationNiceCheckoutButton key={data.id} applicationId={data.id}
                   payableAmount={data.niceCheckout.amount} readyAttemptId={data.niceCheckout.readyAttemptId}
-                  visit={data.niceCheckout.visit} onVisitChanged={() => void mutate()} />
+                  visit={data.niceCheckout.visit} visitChangeRequired={data.niceCheckout.state === "visit_required"} onVisitChanged={() => void mutate()} />
               )}
-              {data.niceCheckout?.state === "check_required" && (
+              {(data.niceCheckout?.state === "check_required" || data.niceCheckout?.state === "checking") && (
                 <p className="text-ui-label text-muted-foreground">
-                  카드 승인 여부가 확인되기 전까지 중복 결제하지 말고 매장에 문의해 주세요.
+                  {data.niceCheckout.state === "checking" ? "결제 확인 중입니다. 결과가 확인되기 전까지 다시 결제하지 마세요." : data.niceCheckout.reason === "missing_session" ? "이전 결제 기록을 확인할 수 없습니다. 다시 결제하지 말고 고객센터에 문의해 주세요." : "카드 승인 여부가 확인되기 전까지 중복 결제하지 말고 매장에 문의해 주세요."}
                 </p>
               )}
               <Button

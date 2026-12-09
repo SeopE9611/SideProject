@@ -391,8 +391,8 @@ export default async function StringServiceSuccessPage(props: Props) {
     !needsStandaloneCardPaymentCheck;
   const isCanceledStandaloneCard = needsStandaloneCardPaymentCheck && application.status === "취소";
   const nicePaymentLabel = getNiceStringingPaymentLabel(application);
-  const niceCheckout = getStringingNiceCheckoutView(application);
-  const canContinueNicePayment = niceCheckout?.state === "available";
+  const niceCheckout = await getStringingNiceCheckoutView(db, application);
+  const canContinueNicePayment = niceCheckout?.state === "available" || niceCheckout?.state === "visit_required";
 
   const applicationFlowHref = `/mypage?tab=orders&flowType=application&flowId=${encodeURIComponent(String(application._id))}&from=orders`;
   const orderFlowHref = order?._id
@@ -953,7 +953,7 @@ export default async function StringServiceSuccessPage(props: Props) {
                         ) : canContinueNicePayment ? (
                           <div className="mt-3">
                             <ApplicationNiceCheckoutButton key={ownerApplicationId} applicationId={ownerApplicationId} payableAmount={application.totalPrice}
-                              readyAttemptId={niceCheckout.readyAttemptId} visit={niceCheckout.visit} />
+                              readyAttemptId={niceCheckout.readyAttemptId} visit={niceCheckout.visit} visitChangeRequired={niceCheckout.state === "visit_required"} />
                           </div>
                         ) : null}
                       </div>

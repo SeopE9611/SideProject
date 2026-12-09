@@ -1753,7 +1753,7 @@ export async function handleGetStringingApplication(req: Request, id: string) {
       desiredDateTime: app.desiredDateTime,
       status: app.status,
       paymentStatus: app.paymentStatus,
-      niceCheckout: getStringingNiceCheckoutView(app),
+      niceCheckout: await getStringingNiceCheckoutView(db, app),
       nicePaymentCheckAvailable: !!app.nicePaymentAttempt?.orderId && app.paymentInfo?.provider === "nicepay",
       workPaymentCheckRequired: needsStringingNicePaymentCheck(app),
       niceStringingPaymentLabel: getNiceStringingPaymentLabel(app),
