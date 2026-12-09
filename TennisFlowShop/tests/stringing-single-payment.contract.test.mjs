@@ -225,7 +225,7 @@ function checkoutLifecycle() {
     react, "react/jsx-runtime": { jsx: node, jsxs: node },
     "@/components/ui/button": { Button: "button" },
     "@/lib/payments/nice/client-scroll-lock": { requestNicePayWithRootScrollGuard: (payment) => opened.push(payment.amount) },
-    lucide-react: { Loader2: "loader" }, "next/link": "link", "next/navigation": { useRouter: () => ({ refresh() {} }) },
+    "lucide-react": { Loader2: "loader" }, "next/link": "link", "next/navigation": { useRouter: () => ({ refresh() {} }) },
     "./stringing-payment-copy": { PAYMENT_MESSAGES: {}, stringingPaymentMessage: (code) => code },
     "./nice-submission.client": {},
   };
