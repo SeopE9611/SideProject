@@ -1,6 +1,7 @@
 "use client";
-import { useRef, useState, type FormEvent } from "react";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Button, buttonClassName } from "@/components/ui/button";
 import { LineIcon } from "@/components/ui/line-icon";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
@@ -19,13 +20,14 @@ import {
   type InquiryKind,
 } from "@/features/inquiries/inquiry.types";
 
+import { createTelephoneHref } from "@/features/site-content/site-content.types";
+
 const fieldClassName =
   "mt-2 block min-h-12 w-full min-w-0 rounded-control border border-border-strong bg-surface px-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring aria-invalid:border-danger";
 const placeholderClassName = "placeholder:text-muted-foreground placeholder:opacity-100";
 const fieldErrorClassName = "mt-2 flex items-start gap-2 text-small text-danger";
 
 const resultStyles = {
-  success: { icon: "circle-check", className: "border-success bg-success-soft text-success" },
   warning: { icon: "info", className: "border-warning bg-warning-soft text-warning" },
   error: { icon: "circle-alert", className: "border-danger bg-danger-soft text-danger" },
 } as const;
@@ -40,10 +42,32 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
   const [kind, setKind] = useState(initialKind);
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const submitting = useRef(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const focusHeading = useRef(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [result, setResult] = useState<InquiryResult | null>(null);
   const lastPhoneValue = useRef("");
   const [phoneInputError, setPhoneInputError] = useState("");
+  useLayoutEffect(() => {
+    if (!focusHeading.current || !headingRef.current) return;
+    focusHeading.current = false;
+    headingRef.current.focus({ preventScroll: true });
+    headingRef.current.scrollIntoView({ block: "start", behavior: "instant" });
+  }, [completed]);
+
+  function startNewInquiry() {
+    setKind(initialKind);
+    setConsent(false);
+    setErrors({});
+    setResult(null);
+    lastPhoneValue.current = "";
+    setPhoneInputError("");
+    focusHeading.current = true;
+    setCompleted(false);
+  }
+
   function rejectPhoneInput(value: string): boolean {
     if (/[^0-9]/.test(value)) {
       setPhoneInputError("숫자가 아닌 문자는 입력할 수 없습니다.");
@@ -89,7 +113,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (submitting.current || completed) return;
     const form = event.currentTarget;
     const data = { ...Object.fromEntries(new FormData(form)), kind, privacyConsent: consent };
     const validation = validatePublicInquiryInput(data);
@@ -97,6 +121,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
       reportErrors(form, validation.fieldErrors);
       return;
     }
+    submitting.current = true;
     setBusy(true);
     setErrors({});
     setResult(null);
@@ -108,14 +133,8 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
       });
       const body = await response.json().catch(() => null);
       if (response.ok && body?.ok && isInquiryReference(body.reference)) {
-        setResult({
-          status: "success",
-          message: `문의가 접수되었습니다.\n접수번호: ${body.reference}\n담당자가 입력한 연락처로 확인 후 안내드리겠습니다.`,
-        });
-        form.reset();
-        lastPhoneValue.current = "";
-        setPhoneInputError("");
-        setConsent(false);
+        focusHeading.current = true;
+        setCompleted(true);
       } else if (body?.error === "validation") {
         reportErrors(form, body.fieldErrors ?? {});
       } else if (body?.error === "rate_limited") {
@@ -129,6 +148,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
     } catch {
       setResult({ status: "error", message: "네트워크 연결을 확인한 뒤 다시 시도해 주세요." });
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -140,7 +160,44 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
       </p>
     ) : null;
   const described = (key: string) => (errors[key] ? `${key}-error` : undefined);
-  return (
+  const heading = (
+    <h2
+      id="inquiry-heading"
+      ref={headingRef}
+      tabIndex={-1}
+      className="text-safe-wrap rounded-control text-[1.75rem] font-bold tracking-[-0.025em] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus-ring"
+    >
+      {completed ? "문의가 접수되었습니다" : "문의 내용을 남겨 주세요"}
+    </h2>
+  );
+
+  if (completed) {
+    return (
+      <div className="min-w-0 space-y-5 rounded-panel border border-success bg-success-soft p-5 sm:p-8">
+        <LineIcon name="circle-check" size={32} className="text-success" />
+        {heading}
+        <p className="text-safe-wrap">
+          샬롬의집에 문의해 주셔서 감사합니다. 담당자가 문의 내용을 확인한 후 입력하신 연락처로 안내드리겠습니다.
+        </p>
+        <ol className="text-safe-wrap list-decimal space-y-1 ps-5">
+          <li className="font-semibold">문의 접수 완료</li>
+          <li>담당자 확인 예정</li>
+          <li>입력한 연락처로 안내 예정</li>
+        </ol>
+        <p className="text-safe-wrap">
+          추가 문의가 필요하시면 대표 전화{" "}
+          <a className="institution-link" href={createTelephoneHref(phoneFallback)}>{phoneFallback}</a>
+          로 문의해 주세요.
+        </p>
+        <div className="flex flex-wrap gap-3 sm:justify-end">
+          <Button variant="secondary" onClick={startNewInquiry}>새 문의 작성</Button>
+          <Link href="/" className={buttonClassName()}>홈으로 이동</Link>
+        </div>
+      </div>
+    );
+  }
+
+  const form = (
     <form
       noValidate
       onSubmit={submit}
@@ -406,4 +463,6 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
       </div>
     </form>
   );
+
+  return <>{heading}{form}</>;
 }
