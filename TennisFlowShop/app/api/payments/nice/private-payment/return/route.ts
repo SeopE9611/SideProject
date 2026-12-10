@@ -117,6 +117,15 @@ async function handle(req: Request) {
         },
       },
     );
+  if (session.status !== "ready")
+    return redirect303(
+      req,
+      failUrl(
+        session.status === "processing" ? "PAYMENT_PROCESSING_FAILED" : "INVALID_PAYMENT_SESSION_STATUS",
+        "이미 처리 중이거나 처리 완료된 결제 세션입니다.",
+        paymentId,
+      ),
+    );
   if (session.expiresAt && session.expiresAt.getTime() < Date.now()) {
     await markFailure(
       "session_expired_before_confirm",
@@ -128,15 +137,6 @@ async function handle(req: Request) {
       failUrl("SESSION_EXPIRED", "결제 세션 유효시간이 만료되었습니다.", paymentId),
     );
   }
-  if (session.status !== "ready")
-    return redirect303(
-      req,
-      failUrl(
-        session.status === "processing" ? "PAYMENT_PROCESSING_FAILED" : "INVALID_PAYMENT_SESSION_STATUS",
-        "이미 처리 중이거나 처리 완료된 결제 세션입니다.",
-        paymentId,
-      ),
-    );
   const claimed = await col.findOneAndUpdate(
     { _id: session._id, status: "ready" },
     { $set: { status: "processing", processingStartedAt: new Date(), updatedAt: new Date() } },

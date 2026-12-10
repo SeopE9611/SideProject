@@ -45,6 +45,7 @@ async function verifyDemo(db, collection) {
   const info = await db.listCollections({ name: collection.collectionName }, { nameOnly: false }).next();
   assert.ok(info?.type === "collection" && !info.options?.capped && !info.options?.timeseries && !info.options?.clusteredIndex);
   const indexes = await collection.listIndexes().toArray();
+  assert.ok(!indexes.some((index) => index.key.expiresAt === 1 && index.expireAfterSeconds != null));
   for (const field of ["niceOrderId", "tossOrderId"]) {
     assert.ok(indexes.some((index) => Object.keys(index.key).length === 1 && index.key[field] === 1 &&
       index.unique && index.sparse && !index.partialFilterExpression && !index.hidden));
@@ -150,6 +151,9 @@ async function exercise(collection, path, flowType, scenario) {
   assert.equal(first.status, 303);
   assert.equal(new URL(first.headers.get("location")).searchParams.get("code"),
     scenario === "expired" ? "SESSION_EXPIRED" : path ? "PAYMENT_PROCESSING_FAILED" : "NICE_PAYMENT_STATE_CONFLICT");
+  if (scenario !== "expired") {
+    await collection.updateOne(owned({ status: "processing" }), { $set: { expiresAt: mode.expired } });
+  }
   const duplicate = await callback();
   assert.equal(duplicate.status, 303);
   if (scenario !== "expired") {
