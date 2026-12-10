@@ -1,6 +1,6 @@
 "use client";
 import { formatAdminFileSize } from "@/lib/admin-file-size";
-import Link from "next/link";
+import { Button } from "@/components/ui/button";
 import { AdminStickyFormActions } from "./admin-sticky-form-actions";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
@@ -256,20 +256,10 @@ export function AdminTransparencyDraftForm({ mode, id, initial }: Props) {
           </p>
         ) : null}
       </div>
-      <AdminStickyFormActions>
-        <button
-          type="submit"
-          disabled={busy}
-          className="inline-flex min-h-12 items-center justify-center rounded-control bg-primary px-6 py-2 font-bold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {busy ? "저장 중…" : mode === "create" ? "비공개 초안 저장" : "문서 정보 저장"}
-        </button>
-        <Link
-          href={mode === "create" ? "/admin/transparency" : `/admin/transparency/${id}`}
-          className="inline-flex min-h-12 items-center rounded-control border border-border-strong px-6 py-2 font-bold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-        >
-          취소
-        </Link>
+      <AdminStickyFormActions cancelHref={mode === "create" ? "/admin/transparency" : `/admin/transparency/${id}`}>
+        <Button type="submit" disabled={busy}>
+          {busy ? "저장 중…" : mode === "create" ? "초안 저장" : "변경 사항 저장"}
+        </Button>
       </AdminStickyFormActions>
     </form>
   );

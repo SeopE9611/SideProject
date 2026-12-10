@@ -12,6 +12,8 @@ import { AdminPageHeader } from "@/components/admin/admin-page-header";
 import { AdminInquiryDetail } from "@/components/admin/admin-inquiry-detail";
 import { inquiryPrivacyConsentVersion } from "@/features/inquiries/inquiry.types";
 import { AdminDetailHeader } from "@/components/admin/admin-detail-header";
+import { AdminStickyFormActions } from "@/components/admin/admin-sticky-form-actions";
+import { Button } from "@/components/ui/button";
 import { AdminFormPageHeader } from "@/components/admin/admin-form-page-header";
 import { AdminFilterPanel } from "@/components/admin/admin-filter-panel";
 import { AdminStatusSummary } from "@/components/admin/admin-status-summary";
@@ -73,7 +75,7 @@ export default async function DesignPreview({
   searchParams,
 }: {
   params: Promise<{ screen?: string[] }>;
-  searchParams: Promise<{ status?: string; content?: string | string[]; photo?: string | string[]; data?: string | string[] }>;
+  searchParams: Promise<{ status?: string; pdf?: string | string[]; content?: string | string[]; photo?: string | string[]; data?: string | string[] }>;
 }) {
   // Separate presentation-only route. No auth service, repository, storage or mutation API is used.
   if (process.env.VERCEL_ENV !== "preview" && process.env.NODE_ENV !== "development") notFound();
@@ -100,6 +102,9 @@ export default async function DesignPreview({
     if (screen[2] && screen[2] !== "new" && !record && !isEmailSettings) notFound();
     const base = `/design-preview/admin/${contentArea}`;
     const isEditor = screen[2] === "new" || screen[3] === "edit";
+    const isContentEditor = contentTasks.some(({ href }) => href === `/admin/${contentArea}`);
+    const showsPublish = contentArea === "news" && !record;
+    const hasSamplePdf = showsPublish && query.pdf === "attached";
     return (
       <>
         {reviewBar}
@@ -151,19 +156,40 @@ export default async function DesignPreview({
                       defaultValue={"테스트1입니다.\n테스트2입니다."}
                     />
                   </label>
-                  <div className="flex gap-4 items-center">
-                    <button
-                      type="button"
-                      disabled
-                      className="rounded-control bg-primary px-6 py-3 text-white opacity-50"
-                    >
-                      저장 불가 · 테스트 화면
-                    </button>
-                    <Link href={base} className="institution-link">
-                      목록으로
-                    </Link>
-                  </div>
+                  {showsPublish ? (
+                    <div className="space-y-2 text-small">
+                      <p>임시저장은 공개되지 않으며, 게시하면 홈페이지에 공개됩니다.</p>
+                      {hasSamplePdf ? (
+                        <p className="text-muted-foreground">PDF를 첨부하려면 임시저장 후 상세 화면에서 게시해 주세요.</p>
+                      ) : null}
+                      <Link href={hasSamplePdf ? `${base}/new` : `${base}/new?pdf=attached`} className="institution-link">
+                        {hasSamplePdf ? "PDF 미첨부 예시 보기" : "PDF 첨부 예시 보기"}
+                      </Link>
+                    </div>
+                  ) : null}
+                  {!isContentEditor ? (
+                    <div className="flex gap-4 items-center">
+                      <button
+                        type="button"
+                        disabled
+                        className="rounded-control bg-primary px-6 py-3 text-white opacity-50"
+                      >
+                        저장 불가 · 테스트 화면
+                      </button>
+                      <Link href={base} className="institution-link">
+                        목록으로
+                      </Link>
+                    </div>
+                  ) : null}
                 </fieldset>
+                {isContentEditor ? (
+                  <AdminStickyFormActions cancelHref={record ? `${base}/${record.id}` : base}>
+                    <Button variant={showsPublish ? "secondary" : "primary"}>
+                      {record ? "변경 사항 저장" : showsPublish ? "임시저장" : "초안 저장"}
+                    </Button>
+                    {showsPublish ? <Button disabled={hasSamplePdf}>게시하기</Button> : null}
+                  </AdminStickyFormActions>
+                ) : null}
               </section>
             </div>
           ) : contentArea === "inquiries" && (record?.id === "test1" || record?.id === "test2") ? (
