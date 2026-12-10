@@ -2,7 +2,6 @@
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { inquiryStatusLabels, type InquiryStatus } from "@/features/inquiries/inquiry.types";
-import { useAdminUnsavedChangesGuard } from "@/lib/use-admin-unsaved-changes-guard";
 type ResponseBody = { error?: string; fieldErrors?: Record<string, string>; redirectTo?: string };
 export function AdminInquiryUpdateForm({
   id,
@@ -10,12 +9,24 @@ export function AdminInquiryUpdateForm({
   expectedUpdatedAt,
   initialStatus,
   initialInternalNote,
+  savingContact,
+  busy,
+  onDirtyChange,
+  beginSave,
+  endSave,
+  navigateAfterSave,
 }: {
   id?: string;
   returnTo?: string;
   expectedUpdatedAt: string;
   initialStatus: InquiryStatus;
   initialInternalNote: string;
+  savingContact: boolean;
+  busy: boolean;
+  onDirtyChange: (dirty: boolean) => void;
+  beginSave: () => boolean;
+  endSave: () => void;
+  navigateAfterSave: (navigate: () => void) => void;
 }) {
   const transitions: Record<InquiryStatus, InquiryStatus[]> = {
     received: ["received", "in_review", "completed"],
@@ -28,12 +39,8 @@ export function AdminInquiryUpdateForm({
   const [status, setStatus] = useState(initialStatus);
   const [note, setNote] = useState(initialInternalNote);
   const [confirmed, setConfirmed] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const { navigateAfterSave } = useAdminUnsavedChangesGuard(
-    Boolean(id) && (status !== initialStatus || note !== initialInternalNote),
-  );
   const clearError = (key: string) =>
     setErrors((current) => {
       if (!current[key]) return current;
@@ -43,8 +50,7 @@ export function AdminInquiryUpdateForm({
     });
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!id || !confirmed || busy) return;
-    setBusy(true);
+    if (!id || !confirmed || !beginSave()) return;
     setErrors({});
     setMessage("");
     try {
@@ -58,6 +64,7 @@ export function AdminInquiryUpdateForm({
       if (response.ok && redirectTo === `/admin/inquiries/${id}?updated=1`) {
         const destination = returnTo ? `${redirectTo}&${new URLSearchParams({ returnTo })}` : redirectTo;
         navigateAfterSave(() => location.assign(destination));
+        return;
       } else if (body?.error === "validation") {
         setErrors(body.fieldErrors ?? {});
         setMessage("입력 내용을 확인해 주세요.");
@@ -71,9 +78,8 @@ export function AdminInquiryUpdateForm({
         );
     } catch {
       setMessage("문의 처리 정보를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
-    } finally {
-      setBusy(false);
     }
+    endSave();
   }
   return (
     <form onSubmit={submit} aria-busy={busy} className="space-y-5">
@@ -89,9 +95,11 @@ export function AdminInquiryUpdateForm({
         </label>
         <select
           id="inquiry-status"
+          disabled={busy || savingContact}
           value={status}
           onChange={(e) => {
             setStatus(e.target.value as InquiryStatus);
+            onDirtyChange(e.target.value !== initialStatus || note !== initialInternalNote);
             setConfirmed(false);
             clearError("status");
           }}
@@ -117,11 +125,13 @@ export function AdminInquiryUpdateForm({
         </label>
         <textarea
           id="inquiry-internal-note"
+          disabled={busy || savingContact}
           rows={8}
           maxLength={2000}
           value={note}
           onChange={(e) => {
             setNote(e.target.value);
+            onDirtyChange(status !== initialStatus || e.target.value !== initialInternalNote);
             setConfirmed(false);
             clearError("internalNote");
           }}
@@ -144,10 +154,12 @@ export function AdminInquiryUpdateForm({
         <label className="flex items-start gap-3" htmlFor="inquiry-update-confirmed">
           <input
             id="inquiry-update-confirmed"
+            disabled={busy || savingContact}
             type="checkbox"
             checked={confirmed}
             onChange={(e) => {
               setConfirmed(e.target.checked);
+              onDirtyChange(e.target.checked || status !== initialStatus || note !== initialInternalNote);
               clearError("updateConfirmed");
             }}
             aria-invalid={errors.updateConfirmed ? true : undefined}
@@ -164,11 +176,11 @@ export function AdminInquiryUpdateForm({
       </div>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
         <p id="inquiry-save-help" className="text-safe-wrap text-small text-muted-foreground" aria-live="polite">
-          {!id ? "디자인 미리보기에서는 저장할 수 없습니다." : busy ? "변경사항을 저장하고 있습니다." : !confirmed ? "확인란을 선택하면 변경사항을 저장할 수 있습니다." : ""}
+          {!id ? "디자인 미리보기에서는 저장할 수 없습니다." : busy ? "변경사항을 저장하고 있습니다." : savingContact ? "연락 기록을 저장하고 있습니다." : !confirmed ? "확인란을 선택하면 변경사항을 저장할 수 있습니다." : ""}
         </p>
         <Button
           type="submit"
-          disabled={!id || !confirmed || busy}
+          disabled={!id || !confirmed || busy || savingContact}
           aria-describedby="inquiry-save-help"
           className="shrink-0"
         >

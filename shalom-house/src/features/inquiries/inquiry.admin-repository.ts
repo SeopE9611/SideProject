@@ -2,8 +2,13 @@ import { ObjectId } from "mongodb";
 import { getMongoClient, getMongoDatabase } from "@/lib/mongodb";
 import type { AdminPrincipal } from "@/features/admin-auth/admin-auth.types";
 import { insertInquiryAuditEvent, listInquiryAuditEvents } from "./inquiry.audit-repository";
-import type { InquiryDocument, InquiryKind, InquiryStatus } from "./inquiry.types";
+import type { AdminInquiryContactRecord, InquiryContactRecord, InquiryDocument, InquiryKind, InquiryStatus } from "./inquiry.types";
+import { isInquiryContactRequestId, isPublicInquiryEmail, isPublicInquiryPhone, isValidInquiryContactNote } from "./inquiry.validation";
 import {
+  inquiryContactRecordLimit,
+  isInquiryContactMethod,
+  isInquiryContactResult,
+  requiresInquiryContactNote,
   inquiryPrivacyConsentVersion,
   inquiryKinds,
   inquiryRetentionDays,
@@ -81,7 +86,7 @@ export async function listAdminInquiries(input: {
   };
   const documents = await db
     .collection<InquiryDocument>("inquiries")
-    .find(filter)
+    .find(filter, { projection: { contactHistory: 0 } })
     .sort({ createdAt: -1, _id: -1 })
     .toArray();
   const validDocuments = documents.filter(isValidStoredInquiryDocument);
@@ -160,7 +165,10 @@ export async function countReceivedAdminInquiries(): Promise<number> {
 
 export async function getAdminInquiryCounts() {
   const db = await getMongoDatabase();
-  const documents = await db.collection<InquiryDocument>("inquiries").find(visible(new Date())).toArray();
+  const documents = await db
+    .collection<InquiryDocument>("inquiries")
+    .find(visible(new Date()), { projection: { contactHistory: 0 } })
+    .toArray();
   const validDocuments = documents.filter(isValidStoredInquiryDocument);
   const result = Object.fromEntries(inquiryStatuses.map((status) => [status, 0])) as Record<InquiryStatus, number>;
   for (const document of validDocuments) result[document.status] += 1;
@@ -173,8 +181,15 @@ export async function getAdminInquiry(id: string) {
   const document = await db.collection<InquiryDocument>("inquiries").findOne({ _id: objectId, ...visible(new Date()) });
   if (!isValidStoredInquiryDocument(document)) return null;
   const audit = await listInquiryAuditEvents(db, document._id);
+  const { contactHistory, ...inquiry } = document;
+  const history = readContactHistory(contactHistory);
   return {
-    ...document,
+    ...inquiry,
+    contactHistory: [...new Map(history.records.map((record) => [record.id, record])).values()]
+      .reverse()
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map(toAdminContactRecord),
+    contactHistoryInvalid: !history.valid,
     id: objectId.toHexString(),
     _id: undefined,
     createdAt: document.createdAt.toISOString(),
@@ -206,7 +221,7 @@ export async function updateAdminInquiry(input: {
       async () => {
         const existing = await db
           .collection<InquiryDocument>("inquiries")
-          .findOne({ _id: objectId, ...visible(input.now ?? new Date()) }, { session });
+          .findOne({ _id: objectId, ...visible(input.now ?? new Date()) }, { session, projection: { contactHistory: 0 } });
         if (!existing) return { ok: false, reason: "not_found" };
         if (!isValidStoredInquiryDocument(existing)) return { ok: false, reason: "invalid_document" };
         if (existing.updatedAt.getTime() !== input.expectedUpdatedAt.getTime())
@@ -281,4 +296,106 @@ export async function updateAdminInquiry(input: {
   } finally {
     await session.endSession();
   }
+}
+
+function isStoredInquiryContactRecord(value: unknown): value is InquiryContactRecord {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Partial<InquiryContactRecord>;
+  return typeof record.id === "string" && /^[0-9a-f]{24}$/.test(record.id) &&
+    isInquiryContactRequestId(record.requestId) &&
+    isInquiryContactMethod(record.method) && isInquiryContactResult(record.method, record.result) &&
+    isValidInquiryContactNote(record.note) && (!requiresInquiryContactNote(record.result) || !!record.note.trim()) &&
+    typeof record.adminId === "string" && /^[0-9a-f]{24}$/.test(record.adminId) &&
+    typeof record.adminName === "string" && !!record.adminName.trim() &&
+    isValidInquiryDate(record.createdAt);
+}
+
+function readContactHistory(value: unknown) {
+  if (value === undefined) return { records: [], valid: true };
+  if (!Array.isArray(value)) return { records: [], valid: false };
+  const records = value.filter(isStoredInquiryContactRecord);
+  return {
+    records,
+    valid: records.length === value.length &&
+      new Set(records.map(({ id }) => id)).size === records.length &&
+      new Set(records.map(({ requestId }) => requestId)).size === records.length,
+  };
+}
+
+function toAdminContactRecord(record: InquiryContactRecord): AdminInquiryContactRecord {
+  const { id, method, result, note, adminName, createdAt } = record;
+  return { id, method, result, note, adminName, createdAt: createdAt.toISOString() };
+}
+
+type ContactResult = { ok: true } | {
+  ok: false;
+  reason: "not_found" | "invalid_document" | "invalid_history" | "edit_conflict" |
+    "request_conflict" | "closed" | "limit_reached" | "invalid_contact";
+};
+
+export async function appendAdminInquiryContact(input: Pick<InquiryContactRecord, "requestId" | "method" | "result" | "note"> & {
+  id: string;
+  expectedUpdatedAt: Date;
+  actor: AdminPrincipal;
+}): Promise<ContactResult> {
+  const objectId = toCanonicalObjectId(input.id);
+  if (!objectId) return { ok: false, reason: "not_found" };
+  const db = await getMongoDatabase();
+  const collection = db.collection<InquiryDocument>("inquiries");
+  const existing = await collection.findOne({ _id: objectId, ...visible(new Date()) });
+  if (!existing) return { ok: false, reason: "not_found" };
+  if (!isValidStoredInquiryDocument(existing)) return { ok: false, reason: "invalid_document" };
+  const history = readContactHistory(existing.contactHistory);
+  if (!history.valid) return { ok: false, reason: "invalid_history" };
+
+  function replay(previous: InquiryContactRecord): ContactResult {
+    return previous.adminId === input.actor.id && previous.method === input.method &&
+      previous.result === input.result && previous.note === input.note
+      ? { ok: true }
+      : { ok: false, reason: "request_conflict" };
+  }
+
+  const previous = history.records.find((record) => record.requestId === input.requestId);
+  if (previous) return replay(previous);
+  if (existing.status === "completed" || existing.status === "archived") return { ok: false, reason: "closed" };
+  if (history.records.length >= inquiryContactRecordLimit) return { ok: false, reason: "limit_reached" };
+  if (existing.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()) return { ok: false, reason: "edit_conflict" };
+  const validContact = input.method === "phone"
+    ? isPublicInquiryPhone(existing.phone)
+    : isPublicInquiryEmail(existing.email.trim());
+  if (!validContact) return { ok: false, reason: "invalid_contact" };
+
+  const now = new Date();
+  const updatedAt = new Date(Math.max(now.getTime(), existing.updatedAt.getTime() + 1));
+  const record: InquiryContactRecord = {
+    id: new ObjectId().toHexString(),
+    requestId: input.requestId,
+    method: input.method,
+    result: input.result,
+    note: input.note,
+    adminId: input.actor.id,
+    adminName: input.actor.displayName,
+    createdAt: now,
+  };
+  const updated = await collection.updateOne(
+    {
+      _id: objectId,
+      updatedAt: input.expectedUpdatedAt,
+      status: existing.status,
+      [input.method]: existing[input.method],
+      ...visible(now),
+      contactHistory: existing.contactHistory === undefined ? { $exists: false } : { $type: "array" },
+      [`contactHistory.${inquiryContactRecordLimit - 1}`]: { $exists: false },
+      "contactHistory.requestId": { $ne: input.requestId },
+    },
+    { $push: { contactHistory: record }, $set: { updatedAt } },
+  );
+  if (updated.matchedCount) return { ok: true };
+
+  const latest = await collection.findOne({ _id: objectId, ...visible(new Date()) });
+  if (!latest) return { ok: false, reason: "not_found" };
+  const latestHistory = readContactHistory(latest.contactHistory);
+  if (!latestHistory.valid) return { ok: false, reason: "invalid_history" };
+  const concurrentRecord = latestHistory.records.find((record) => record.requestId === input.requestId);
+  return concurrentRecord ? replay(concurrentRecord) : { ok: false, reason: "edit_conflict" };
 }

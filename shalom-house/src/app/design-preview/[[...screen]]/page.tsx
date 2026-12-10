@@ -166,15 +166,15 @@ export default async function DesignPreview({
                 </fieldset>
               </section>
             </div>
-          ) : contentArea === "inquiries" && record?.id === "test1" ? (
+          ) : contentArea === "inquiries" && (record?.id === "test1" || record?.id === "test2") ? (
             <AdminInquiryDetail
               backHref={base}
               inquiry={{
-                reference: "미리보기-001",
+                reference: record.id === "test1" ? "미리보기-001" : "미리보기-002",
                 kind: "visit",
                 status: "in_review",
                 name: "문의자 예시",
-                phone: "01012345678901234",
+                phone: record.id === "test1" ? "01000000000" : "01012345678901234",
                 email: "visitor-preview@example.com",
                 message: "시설 방문 상담을 신청하려면 어떤 절차가 필요한지 궁금합니다.\n방문 전에 준비할 자료가 있다면 안내 부탁드립니다.",
                 internalNote: "방문 상담 가능 일정을 확인 중입니다.",
@@ -185,6 +185,25 @@ export default async function DesignPreview({
                 completedAt: null,
                 archivedAt: null,
                 deleteAfter: null,
+                contactHistoryInvalid: false,
+                contactHistory: record.id === "test1" ? [
+                  {
+                    id: "preview-email",
+                    method: "email",
+                    result: "email_sent",
+                    note: "방문 시 준비할 자료와 접수 방법을 안내했습니다.",
+                    adminName: "테스트 담당자",
+                    createdAt: "2026-09-28T02:00:00.000Z",
+                  },
+                  {
+                    id: "preview-phone",
+                    method: "phone",
+                    result: "no_answer",
+                    note: "전화 연결이 되지 않아 이메일로 안내하기로 했습니다.",
+                    adminName: "테스트 담당자",
+                    createdAt: "2026-09-28T01:00:00.000Z",
+                  },
+                ] : [],
                 audit: [{
                   action: "updated",
                   displayName: "테스트 담당자",

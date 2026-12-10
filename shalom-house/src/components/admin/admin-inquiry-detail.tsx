@@ -1,9 +1,8 @@
 import { SemanticStatusBadge, type SemanticStatusTone } from "@/components/ui/semantic-status-badge";
 import type { InquiryStatus } from "@/features/inquiries/inquiry.types";
 import { AdminDetailHeader } from "@/components/admin/admin-detail-header";
-import { AdminInquiryUpdateForm } from "@/components/admin/admin-inquiry-update-form";
+import { AdminInquiryContactManagement, AdminInquiryCopyContact } from "@/components/admin/admin-inquiry-contact-management";
 import { AdminStatusSummary } from "@/components/admin/admin-status-summary";
-import { AdminWorkflowPanel } from "@/components/admin/admin-workflow-panel";
 import type { getAdminInquiry } from "@/features/inquiries/inquiry.admin-repository";
 import { inquiryAuditActionLabels, inquiryAuditFieldLabels } from "@/features/inquiries/inquiry.audit";
 import { inquiryKindLabels, inquiryStatusLabels } from "@/features/inquiries/inquiry.types";
@@ -50,6 +49,8 @@ export function AdminInquiryDetail({ inquiry, inquiryId, backHref }: {
   backHref: string;
 }) {
   const email = inquiry.email.trim();
+  const hasPhone = isPublicInquiryPhone(inquiry.phone);
+  const hasEmail = isPublicInquiryEmail(email);
   return (
     <div className="admin-detail-layout">
       <AdminDetailHeader
@@ -83,37 +84,43 @@ export function AdminInquiryDetail({ inquiry, inquiryId, backHref }: {
           <div className="min-w-0">
             <dt className="text-small font-semibold text-muted-foreground">전화번호</dt>
             <dd className="mt-1 [overflow-wrap:anywhere]">
-              {isPublicInquiryPhone(inquiry.phone) ? (
-                <a className="institution-link" href={createTelephoneHref(inquiry.phone)}>
-                  {formatInquiryPhone(inquiry.phone)}
-                </a>
+              {hasPhone ? (
+                <>
+                  <a className="institution-link" href={createTelephoneHref(inquiry.phone)}>
+                    {formatInquiryPhone(inquiry.phone)}
+                  </a>
+                  <AdminInquiryCopyContact value={inquiry.phone} label="전화번호" />
+                </>
               ) : <UnavailableContact value={inquiry.phone} />}
             </dd>
           </div>
           <div className="min-w-0">
             <dt className="text-small font-semibold text-muted-foreground">이메일</dt>
             <dd className="mt-1 [overflow-wrap:anywhere]">
-              {isPublicInquiryEmail(email) ? (
-                <a className="institution-link min-w-0 max-w-full" href={`mailto:${encodeURIComponent(email).replace("%40", "@")}`}>
-                  <span className="min-w-0">{inquiry.email}</span>
-                </a>
+              {hasEmail ? (
+                <>
+                  <a className="institution-link min-w-0 max-w-full" href={`mailto:${encodeURIComponent(email).replace("%40", "@")}`}>
+                    <span className="min-w-0">{inquiry.email}</span>
+                  </a>
+                  <AdminInquiryCopyContact value={email} label="이메일 주소" />
+                </>
               ) : <UnavailableContact value={inquiry.email} />}
             </dd>
           </div>
         </dl>
       </section>
 
-      <AdminWorkflowPanel id="inquiry-workflow-heading" title="처리 정보 수정" description="처리 상태와 내부 운영 메모를 관리합니다.">
-        <div className="mt-5">
-          <AdminInquiryUpdateForm
-            id={inquiryId}
-            returnTo={inquiryId && backHref !== "/admin/inquiries" ? backHref : undefined}
-            expectedUpdatedAt={inquiry.updatedAt}
-            initialStatus={inquiry.status}
-            initialInternalNote={inquiry.internalNote}
-          />
-        </div>
-      </AdminWorkflowPanel>
+      <AdminInquiryContactManagement
+        id={inquiryId}
+        returnTo={inquiryId && backHref !== "/admin/inquiries" ? backHref : undefined}
+        updatedAt={inquiry.updatedAt}
+        status={inquiry.status}
+        internalNote={inquiry.internalNote}
+        hasPhone={hasPhone}
+        hasEmail={hasEmail}
+        history={inquiry.contactHistory}
+        historyInvalid={inquiry.contactHistoryInvalid}
+      />
 
       <details className="min-w-0 border-y border-border bg-surface px-6 py-3">
         <summary className="min-h-11 cursor-pointer py-2 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring">

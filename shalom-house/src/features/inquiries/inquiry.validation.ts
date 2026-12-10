@@ -1,4 +1,7 @@
-import { inquiryKinds, inquiryStatuses, type InquiryKind, type InquiryStatus } from "./inquiry.types";
+import {
+  inquiryContactNoteMaxLength, inquiryKinds, inquiryStatuses, isInquiryContactMethod, isInquiryContactResult,
+  requiresInquiryContactNote, type InquiryKind, type InquiryStatus,
+} from "./inquiry.types";
 type Errors = Record<string, string>;
 const object = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const forbidden = /<[^>]*>|[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
@@ -89,4 +92,36 @@ export function validateAdminInquiryUpdate(raw: unknown) {
           internalNote: note,
         },
       };
+}
+
+export function isInquiryContactRequestId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+
+export function isValidInquiryContactNote(value: unknown): value is string {
+  return typeof value === "string" && value.length <= inquiryContactNoteMaxLength &&
+    !forbidden.test(value) && !/[\r\t\u0080-\u009F]/.test(value);
+}
+
+export function validateAdminInquiryContact(raw: unknown) {
+  const keys = ["requestId", "expectedUpdatedAt", "method", "result", "note", "confirmed"];
+  if (!object(raw) || Object.keys(raw).some((key) => !keys.includes(key)))
+    return { ok: false as const, fieldErrors: { form: "허용되지 않은 입력입니다." } };
+  const { requestId, method, result, note, confirmed, expectedUpdatedAt } = raw;
+  const fieldErrors: Errors = {};
+  if (!isInquiryContactRequestId(requestId) || typeof expectedUpdatedAt !== "string")
+    return { ok: false as const, fieldErrors: { form: "요청 정보가 유효하지 않습니다." } };
+  const expected = new Date(expectedUpdatedAt);
+  if (!Number.isFinite(expected.getTime()) || expected.toISOString() !== expectedUpdatedAt)
+    return { ok: false as const, fieldErrors: { form: "수정 시각이 유효하지 않습니다." } };
+  if (!isInquiryContactMethod(method))
+    return { ok: false as const, fieldErrors: { method: "연락 방법을 선택해 주세요." } };
+  if (!isInquiryContactResult(method, result))
+    return { ok: false as const, fieldErrors: { result: "연락 방법에 맞는 결과를 선택해 주세요." } };
+  const validNote = isValidInquiryContactNote(note);
+  if (!validNote) fieldErrors.note = "처리 내용은 HTML 태그와 제어문자 없이 2,000자 이내로 입력해 주세요.";
+  else if (requiresInquiryContactNote(result) && !note.trim()) fieldErrors.note = "처리 내용을 입력해 주세요.";
+  if (confirmed !== true) fieldErrors.confirmed = "저장할 연락 기록을 확인해 주세요.";
+  if (!validNote || Object.keys(fieldErrors).length) return { ok: false as const, fieldErrors };
+  return { ok: true as const, value: { requestId, expectedUpdatedAt: expected, method, result, note: note.trim() } };
 }

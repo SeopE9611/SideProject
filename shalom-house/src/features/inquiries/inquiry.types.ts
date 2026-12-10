@@ -20,6 +20,50 @@ export const inquiryStatusLabels = {
 } satisfies Record<InquiryStatus, string>;
 export const inquiryRetentionDays = 365;
 export const inquiryPrivacyConsentVersion = "inquiry-2026-09-01-v1" as const;
+export const inquiryContactMethods = ["phone", "email"] as const;
+export type InquiryContactMethod = (typeof inquiryContactMethods)[number];
+export const inquiryContactMethodLabels = { phone: "전화", email: "이메일" };
+export const inquiryContactResults = {
+  phone: ["call_completed", "no_answer", "follow_up"],
+  email: ["email_sent", "send_failed", "follow_up"],
+} as const;
+export type InquiryContactResult = (typeof inquiryContactResults)[InquiryContactMethod][number];
+export const inquiryContactResultLabels = {
+  call_completed: "통화 완료",
+  no_answer: "부재중",
+  email_sent: "이메일 답변 발송",
+  send_failed: "발송 실패",
+  follow_up: "추가 연락 필요",
+} satisfies Record<InquiryContactResult, string>;
+export const inquiryContactRecordLimit = 100;
+export const inquiryContactNoteMaxLength = 2000;
+
+export type InquiryContactRecord = {
+  id: string;
+  requestId: string;
+  method: InquiryContactMethod;
+  result: InquiryContactResult;
+  note: string;
+  adminId: string;
+  adminName: string;
+  createdAt: Date;
+};
+export type AdminInquiryContactRecord = Pick<InquiryContactRecord, "id" | "method" | "result" | "note" | "adminName"> & {
+  createdAt: string;
+};
+
+export function isInquiryContactMethod(value: unknown): value is InquiryContactMethod {
+  return inquiryContactMethods.some((method) => method === value);
+}
+
+export function isInquiryContactResult(method: InquiryContactMethod, value: unknown): value is InquiryContactResult {
+  return inquiryContactResults[method].some((result) => result === value);
+}
+
+export function requiresInquiryContactNote(result: unknown): boolean {
+  return result === "call_completed" || result === "email_sent";
+}
+
 export type InquiryDocument = {
   _id: ObjectId;
   reference: string;
@@ -32,6 +76,7 @@ export type InquiryDocument = {
   privacyConsentVersion: typeof inquiryPrivacyConsentVersion;
   privacyConsentedAt: Date;
   internalNote: string;
+  contactHistory?: InquiryContactRecord[];
   createdAt: Date;
   updatedAt: Date;
   completedAt: Date | null;
