@@ -7,6 +7,8 @@ import { notFound } from "next/navigation";
 import { AdminWorkbench } from "@/components/admin/admin-workbench";
 import { AdminDashboard } from "@/components/admin/admin-dashboard";
 import { AdminPageHeader } from "@/components/admin/admin-page-header";
+import { AdminInquiryDetail } from "@/components/admin/admin-inquiry-detail";
+import { inquiryPrivacyConsentVersion } from "@/features/inquiries/inquiry.types";
 import { AdminDetailHeader } from "@/components/admin/admin-detail-header";
 import { AdminFormPageHeader } from "@/components/admin/admin-form-page-header";
 import { AdminFilterPanel } from "@/components/admin/admin-filter-panel";
@@ -153,6 +155,35 @@ export default async function DesignPreview({
                 </fieldset>
               </section>
             </div>
+          ) : contentArea === "inquiries" && record?.id === "test1" ? (
+            <AdminInquiryDetail
+              backHref={base}
+              inquiry={{
+                reference: "미리보기-001",
+                kind: "visit",
+                status: "in_review",
+                name: "문의자 예시",
+                phone: "01012345678901234",
+                email: "visitor-preview@example.com",
+                message: "시설 방문 상담을 신청하려면 어떤 절차가 필요한지 궁금합니다.\n방문 전에 준비할 자료가 있다면 안내 부탁드립니다.",
+                internalNote: "방문 상담 가능 일정을 확인 중입니다.",
+                createdAt: "2026-09-28T00:00:00.000Z",
+                updatedAt: "2026-09-28T02:00:00.000Z",
+                privacyConsentVersion: inquiryPrivacyConsentVersion,
+                privacyConsentedAt: "2026-09-28T00:00:00.000Z",
+                completedAt: null,
+                archivedAt: null,
+                deleteAfter: null,
+                audit: [{
+                  action: "updated",
+                  displayName: "테스트 담당자",
+                  occurredAt: "2026-09-28T02:00:00.000Z",
+                  fromStatus: "received",
+                  toStatus: "in_review",
+                  changedFields: ["status", "internalNote"],
+                }],
+              }}
+            />
           ) : record ? (
             <div className="admin-detail-layout">
               <AdminDetailHeader
