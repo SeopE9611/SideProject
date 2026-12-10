@@ -1,4 +1,4 @@
-// 데모 MongoDB의 세션 쓰기와 실제 Return을 검사한다. PG·주문 처리·알림은 격리한다.
+// 데모 MongoDB에서 실제 Return과 격리된 업무 문서 쓰기를 검사한다. PG와 알림은 대체한다.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -8,7 +8,13 @@ import ts from "typescript";
 
 const demo = "tennis_academy_demo";
 const marker = { niceSharedSessionTest: randomUUID() };
-const ids = [];
+const args = process.argv.slice(2);
+const finalize = args.length === 1 && args[0] === "--finalization";
+const collectionNames = finalize
+  ? ["toss_payment_sessions", "orders", "rental_orders", "packageOrders", "privatePayments"]
+  : ["toss_payment_sessions"];
+const ids = new Map(collectionNames.map((name) => [name, []]));
+const track = (name, id) => ids.get(name).push(id);
 const testClient = "fixture-client";
 let phase = "환경 검증";
 const flows = [
@@ -44,6 +50,7 @@ async function verifyDemo(db, collection) {
   for (const action of ["find", "insert", "update", "remove", "listIndexes"]) assert.ok(actions.has(action));
   const info = await db.listCollections({ name: collection.collectionName }, { nameOnly: false }).next();
   assert.ok(info?.type === "collection" && !info.options?.capped && !info.options?.timeseries && !info.options?.clusteredIndex);
+  if (collection.collectionName !== "toss_payment_sessions") return;
   const indexes = await collection.listIndexes().toArray();
   assert.ok(!indexes.some((index) => index.key.expiresAt === 1 && index.expireAfterSeconds != null));
   for (const field of ["niceOrderId", "tossOrderId"]) {
@@ -79,7 +86,7 @@ const denied = () => assert.fail("실제 내부 주문·취소·알림 경로에
 
 async function exercise(collection, path, flowType, scenario) {
   const _id = new ObjectId();
-  ids.push(_id);
+  track(collection.collectionName, _id);
   const orderId = `fixture-${_id}`;
   const tid = `fixture-tid-${_id}`;
   const owned = (filter) => ({ $and: [filter, marker, { _id }] });
@@ -171,7 +178,248 @@ async function exercise(collection, path, flowType, scenario) {
   assert.equal(prohibitedCalls, 0);
 }
 
+// SKU·고객·재고·패스 서비스 대신 실제 DB에 격리된 최소 업무 문서만 사용한다.
+// Return의 DB 갱신과 package 결제 반영 함수는 그대로 실행한다.
+const fixtureGuard = finalize ? load("lib/payments/nice/order-write-guard.ts", {
+  "@/lib/status/flow-status": {
+    isOrderCanceledStatus: () => false,
+    isOrderRefundedStatus: () => false,
+  },
+  "@/lib/orders/cancel-finalization": {
+    isCancelFinalizedOrderStatus: () => false,
+    isExternallyCanceledPayment: () => false,
+  },
+}) : null;
+
+const rawMarker = "synthetic-approval-private-field";
+
+async function exerciseFinalization(db, path, flowType, scenario) {
+  const sessionId = new ObjectId();
+  const recordId = new ObjectId();
+  const userId = new ObjectId();
+  const orderId = `fixture-${sessionId}`;
+  const tid = `fixture-tid-${sessionId}`;
+  const amount = 12000;
+  const approveAt = "2026-01-01T00:00:00.000Z";
+  const success = scenario === "success";
+  const cancelOk = scenario === "cancel-success";
+  const cancelUnknown = scenario === "cancel-unknown";
+  const cashCode = cancelOk ? "0000" : cancelUnknown ? "AUTO_CANCEL_REQUEST_ERROR" : "9999";
+  const noCancel = ["package-insert-failure", "private-recheck-failure", "order-write-conflict"].includes(scenario);
+  const names = {
+    checkout_order: "orders", racket_order: "orders", rental_order: "rental_orders",
+    package_order: "packageOrders", private_payment: "privatePayments",
+  };
+  const recordName = names[flowType];
+  const sessionName = "toss_payment_sessions";
+  const sessionCollection = db.collection(sessionName);
+  const recordCollection = db.collection(recordName);
+  track(sessionName, sessionId);
+  track(recordName, recordId);
+  const owned = (id, filter) => ({ $and: [filter, marker, { _id: id }] });
+  const scope = (collection, id) => ({
+    findOne: (filter, options) => collection.findOne(owned(id, filter), options),
+    findOneAndUpdate: (filter, update, options) =>
+      collection.findOneAndUpdate(owned(id, filter), update, options),
+    updateOne: (filter, update) => collection.updateOne(owned(id, filter), update),
+  });
+  const session = scope(sessionCollection, sessionId);
+  const record = scope(recordCollection, recordId);
+  const readSession = () => session.findOne({});
+  const readRecord = () => record.findOne({});
+  const insertRecord = (value) => recordCollection.insertOne({ ...value, _id: recordId, ...marker });
+  await sessionCollection.insertOne({
+    _id: sessionId, ...marker, provider: "nicepay", flowType, niceOrderId: orderId, amount,
+    status: "ready", expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+    nicePrepared: { orderId, clientId: testClient }, userId: String(userId),
+    checkoutPayload: {},
+    racketPayload: { racketId: String(recordId), items: [], shippingInfo: {}, totalPrice: amount },
+    rentalPayload: { racketId: String(recordId), days: 7 },
+    packagePayload: { packageId: "fixture", serviceInfo: { name: "Fixture", email: "fixture@example.invalid", phone: "00000000000" } },
+    privatePaymentId: String(recordId),
+    createdAt: new Date(), updatedAt: new Date(),
+  });
+  if (flowType === "private_payment") {
+    await insertRecord({ title: "Fixture", amount, status: "active", paymentStatus: "결제대기" });
+  }
+
+  let approvalCalls = 0;
+  let cancelCalls = 0;
+  let internalCalls = 0;
+  let deniedCalls = 0;
+  const deny = () => { deniedCalls++; return denied(); };
+  async function beforeInternal() {
+    internalCalls++;
+    assert.equal(internalCalls, 1);
+    const saved = await readSession();
+    assert.equal(saved.status, "processing");
+    assert.equal(saved.paymentKey, tid);
+    assert.equal(saved.niceApprovalEvidence?.resultCode, "0000");
+    assert.equal(saved.niceApprovalEvidence?.approvedAt.toISOString(), approveAt);
+    assert.equal(saved.niceAuthRaw, undefined);
+    assert.equal(saved.niceApprovedRaw, undefined);
+  }
+
+  const scopedDb = {
+    collection(name) {
+      if (name === "service_passes" && flowType === "package_order") {
+        return { findOne: async () => null };
+      }
+      if (name !== recordName) return deny();
+      return {
+        ...record,
+        async insertOne(value) {
+          assert.equal(flowType, "package_order");
+          await beforeInternal();
+          if (scenario === "package-insert-failure") {
+            // 실제 서버가 중복 _id를 거부하도록 충돌 문서를 테스트 범위 안에 만든다.
+            await insertRecord({ paymentStatus: "결제대기" });
+          }
+          return insertRecord(value);
+        },
+        async updateOne(filter, update) {
+          if (scenario === "order-write-conflict") {
+            return record.updateOne({ ...filter, _id: new ObjectId() }, update);
+          }
+          return record.updateOne(filter, update);
+        },
+      };
+    },
+  };
+  const { markPackageOrderPaid } = load("lib/package-orders/mark-paid.ts", {
+    mongodb: { ObjectId },
+    "@/lib/passes.service": { issuePassesForPaidPackageOrder: async () => {} },
+    "@/lib/pass-status": { shouldRestoreActive: deny },
+  });
+  const { GET } = load(`app/api/payments/nice/${path}return/route.ts`, {
+    mongodb: { ObjectId },
+    "next/server": { NextResponse: { redirect: (url, { status }) => Response.redirect(url, status) } },
+    "next/headers": { cookies: async () => ({ get: () => undefined }) },
+    "@/lib/mongodb": { default: Promise.resolve({ db: () => scopedDb }) },
+    "@/lib/payments/nice/session-evidence": evidence,
+    "@/lib/payments/nice/order-write-guard": fixtureGuard,
+    "@/lib/auth.utils": {},
+    "@/app/features/orders/api/handlers": {
+      async createOrder(req) {
+        await beforeInternal();
+        if (!success && !noCancel) return Response.json({ error: "합성 업무 반영 실패" }, { status: 500 });
+        await insertRecord({ idemKey: req.headers.get("Idempotency-Key"), totalPrice: amount, paymentStatus: "결제대기" });
+        return Response.json({ orderId: String(recordId) });
+      },
+    },
+    "@/lib/orders/racket-standalone-policy": { ENABLE_RACKET_STANDALONE_ORDER: true },
+    "@/app/features/rentals/api/create-rental-order-core": {
+      async createRentalOrderCore(input) {
+        await beforeInternal();
+        if (!success) throw new Error("합성 대여 반영 실패");
+        await insertRecord({ idemKey: input.idemKey, status: input.initialStatus, ...input.paidMetadata });
+        return { id: String(recordId) };
+      },
+    },
+    "@/lib/auth/guest-resource-access.server": { setGuestRentalAccessCookie: deny },
+    "@/lib/public-visibility-viewer": { getVisibilityViewerFromUserId: async () => ({ isAdmin: false }) },
+    "@/app/features/packages/api/db": { getPackagePricingInfo: async () => ({
+      configById: { fixture: { id: "fixture", name: "Fixture", isActive: true, price: amount, sessions: 1 } },
+    }) },
+    "@/lib/package-orders/mark-paid": {
+      async markPackageOrderPaid(database, input) {
+        if (!success) throw new Error("합성 패키지 반영 실패");
+        return markPackageOrderPaid(database, input);
+      },
+    },
+    "@/lib/private-payments": { privatePayments: () => ({
+      async findOneAndUpdate(filter, update, options) {
+        await beforeInternal();
+        if (scenario === "private-recheck-failure") throw new Error("합성 개인결제 반영 결과 유실");
+        return record.findOneAndUpdate(success ? filter : { ...filter, _id: new ObjectId() }, update, options);
+      },
+      async findOne(filter) {
+        if (scenario === "private-recheck-failure") throw new Error("합성 개인결제 재조회 실패");
+        return record.findOne(filter);
+      },
+    }) },
+    "@/lib/admin-alerts/sendAdminOperationalAlert": { sendAdminOperationalAlert: async () => {} },
+    "@/lib/payments/toss/session": {
+      ensureTossPaymentSessionIndexes: async () => {},
+      tossPaymentSessions: () => session,
+    },
+    "@/lib/payments/nice/server": {
+      async approveNicePaymentByTid(input) {
+        approvalCalls++;
+        assert.equal(input.tid, tid);
+        assert.equal(input.amount, amount);
+        const saved = await readSession();
+        assert.equal(saved.status, "processing");
+        assert.equal(saved.paymentKey, tid);
+        assert.equal(saved.niceApprovalEvidence, undefined);
+        return { resultCode: "0000", paidAt: approveAt, authToken: rawMarker };
+      },
+      async cancelNicePaymentByTid(input) {
+        cancelCalls++;
+        assert.equal(input.tid, tid);
+        assert.equal(input.orderId, orderId);
+        assert.equal((await readSession()).niceApprovalEvidence?.resultCode, "0000");
+        if (cancelUnknown) throw new Error("합성 자동 취소 응답 유실");
+        return { resultCode: cashCode };
+      },
+      extractNiceCardInfo: () => null,
+      extractNiceEasyPayProvider: () => null,
+      summarizeNiceCardRaw: () => ({}),
+    },
+  });
+  const callback = () => GET(new Request(`https://example.invalid/return?${new URLSearchParams({
+    orderId, tid, amount: String(amount), clientId: testClient, authToken: "fixture-token",
+    signature: "fixture-signature", authResultCode: "0000",
+  })}`));
+  const first = await callback();
+  assert.equal(first.status, 303);
+  const destination = new URL(first.headers.get("location"));
+  const saved = await readSession();
+  const business = await readRecord();
+  assert.equal(saved.paymentKey, tid);
+  assert.equal(saved.niceApprovalEvidence?.resultCode, "0000");
+  assert.equal(saved.niceApprovalEvidence.approvedAt.toISOString(), approveAt);
+  assert.equal(saved.niceAuthRaw, undefined);
+  assert.equal(saved.niceApprovedRaw, undefined);
+  assert.ok(!JSON.stringify(saved).includes(rawMarker));
+  if (success) {
+    assert.ok(destination.pathname.includes("success") || destination.pathname === `/racket-orders/${recordId}/select-string`);
+    assert.ok(destination.href.includes(String(recordId)));
+    assert.equal(saved.status, "approved");
+    assert.equal(saved.mongoOrderId, String(recordId));
+    assert.equal(business.paymentStatus, "결제완료");
+    assert.equal(business.paymentInfo.tid, tid);
+    assert.equal(saved.niceAutoCancel, undefined);
+  } else if (noCancel) {
+    assert.ok(destination.searchParams.has("code"));
+    assert.equal(saved.status, scenario === "order-write-conflict" ? "approved" : "processing");
+    assert.equal(saved.niceAutoCancel, undefined);
+    assert.equal(business.paymentStatus, "결제대기");
+  } else {
+    assert.equal(destination.searchParams.get("code"), "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE");
+    assert.equal(saved.status, `approve_succeeded_auto_cancel_${cancelOk ? "succeeded" : "failed"}`);
+    assert.equal(saved.niceAutoCancel?.status, cancelOk ? "succeeded" : "failed");
+    assert.equal(saved.niceAutoCancel?.resultCode, cashCode);
+    assert.ok(saved.niceAutoCancel.attemptedAt instanceof Date);
+    if (flowType === "package_order" || flowType === "private_payment") {
+      assert.equal(business.paymentStatus, "결제대기");
+    } else {
+      assert.equal(business, null);
+    }
+  }
+  assert.equal((await callback()).status, 303);
+  assert.deepEqual(await readRecord(), business);
+  assert.deepEqual(await readSession(), saved);
+  assert.equal(approvalCalls, 1);
+  assert.equal(internalCalls, 1);
+  assert.equal(cancelCalls, success || noCancel ? 0 : 1);
+  assert.equal(deniedCalls, 0);
+  // 개인결제 업무 문서도 검사한다. 기존 rawSummary 원본 저장이 있으면 실패한다.
+  assert.ok(!JSON.stringify(business).includes(rawMarker), "업무 문서에 PG 응답 원본이 남았습니다.");
+}
+
 async function main() {
+  assert.ok(!args.length || finalize, "지원하지 않는 실행 옵션");
   const client = new MongoClient(uriForDemo(), { tls: true, readPreference: "primary",
     mongodbLogComponentSeverities: { default: "off" }, mongodbLogPath: { write() {} } });
   const db = client.db();
@@ -179,32 +427,58 @@ async function main() {
   const collection = db.collection("toss_payment_sessions");
   try {
     await client.connect();
-    await verifyDemo(db, collection);
+    for (const name of collectionNames) {
+      phase = `권한·컬렉션 확인 / ${name}`;
+      await verifyDemo(db, db.collection(name));
+    }
     for (const [path, flowType] of flows) {
-      for (const scenario of ["evidence-failure", "lost-response", "expired"]) {
+      const special = {
+        checkout_order: ["order-write-conflict"],
+        package_order: ["package-insert-failure"],
+        private_payment: ["private-recheck-failure"],
+      };
+      const scenarios = finalize
+        ? ["success", "cancel-success", "cancel-failure", "cancel-unknown", ...(special[flowType] ?? [])]
+        : ["evidence-failure", "lost-response", "expired"];
+      for (const scenario of scenarios) {
         phase = `${flowType} / ${scenario}`;
-        await exercise(collection, path, flowType, scenario);
-        console.log(`통과: ${phase}`);
+        try {
+          if (finalize) await exerciseFinalization(db, path, flowType, scenario);
+          else await exercise(collection, path, flowType, scenario);
+          console.log(`통과: ${phase}`);
+        } catch (error) {
+          if (!finalize) throw error;
+          reportFailure(error);
+        }
       }
     }
   } finally {
     try {
-      if (ids.length) {
-        await collection.deleteMany({ ...marker, _id: { $in: ids } });
-        assert.equal(await collection.countDocuments(marker), 0);
-        console.log("정리 완료: 테스트 문서 잔여 0건");
+      let clean = true;
+      for (const [name, ownedIds] of [...ids].reverse()) {
+        if (!ownedIds.length) continue;
+        try {
+          const scoped = db.collection(name);
+          await scoped.deleteMany({ ...marker, _id: { $in: ownedIds } });
+          assert.equal(await scoped.countDocuments(marker), 0);
+        } catch {
+          clean = false;
+          process.exitCode = 1;
+          console.error(`정리 실패: ${name} / ${marker.niceSharedSessionTest}`);
+        }
       }
-    } catch {
-      process.exitCode = 1;
-      console.error(`정리 실패: ${marker.niceSharedSessionTest}`);
+      if (clean && [...ids.values()].some((list) => list.length)) console.log("정리 완료: 테스트 문서 잔여 0건");
     } finally {
       await client.close();
     }
   }
 }
 
-await main().catch((error) => {
+function reportFailure(error) {
   process.exitCode = 1;
   const location = String(error?.stack ?? "").match(/nice-shared-session\.mongo-integration\.mjs:(\d+:\d+)/)?.[1];
-  console.error(`실패: ${phase} / ${marker.niceSharedSessionTest}${location ? ` / ${location}` : ""}`);
-});
+  const rawStored = error?.message === "업무 문서에 PG 응답 원본이 남았습니다.";
+  console.error(`실패: ${phase} / ${marker.niceSharedSessionTest}${location ? ` / ${location}` : ""}${rawStored ? " / 업무 문서 PG 원본 저장" : ""}`);
+}
+
+await main().catch(reportFailure);
