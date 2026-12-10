@@ -56,7 +56,7 @@ function load(path, imports = {}) {
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
-  const module = { exports: {} };
+  const compiledModule = { exports: {} };
   const execute = vm.runInNewContext(`(function(require,module,exports){${outputText}\n})`, {
     Date, Error, Request, Response, URL, URLSearchParams,
     setTimeout: (callback) => callback(),
@@ -67,8 +67,8 @@ function load(path, imports = {}) {
   execute((id) => {
     assert.ok(Object.hasOwn(imports, id));
     return imports[id];
-  }, module, module.exports);
-  return module.exports;
+  }, compiledModule, compiledModule.exports);
+  return compiledModule.exports;
 }
 
 const evidence = load("lib/payments/nice/session-evidence.ts", {
