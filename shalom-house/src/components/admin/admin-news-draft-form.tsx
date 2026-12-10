@@ -198,10 +198,10 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
       if ((response.status === 400 || response.status === 409) && serverFieldErrors) {
         setFieldErrors(serverFieldErrors);
       } else if (props.mode === "edit" && response.status === 404 && error === "not_found") {
-        setFormError("수정할 게시물을 찾을 수 없습니다.");
+        setFormError("수정할 소식을 찾을 수 없습니다.");
       } else if (props.mode === "edit" && response.status === 409 && error === "edit_conflict") {
         setFormError(
-          "다른 관리자가 이 게시물을 먼저 수정했습니다. 입력 내용을 복사한 뒤 상세 화면을 새로 확인해 주세요.",
+          "다른 관리자가 먼저 수정했습니다. 입력 내용을 보관한 뒤 페이지를 새로고침해 주세요.",
         );
       } else if (response.status === 409 && error === "rich_text_required") {
         setFormError("본문 서식을 보존하려면 최신 편집 화면에서 수정해 주세요. 입력 내용을 복사한 뒤 다시 확인해 주세요.");
@@ -210,7 +210,9 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
       } else if (props.mode === "edit" && response.status === 409 && error === "not_editable") {
         setFormError("현재 게시 상태에서는 내용을 수정할 수 없습니다.");
       } else {
-        setFormError("현재 게시물을 저장할 수 없습니다. 잠시 후 다시 시도해 주세요.");
+        setFormError(input.publishImmediately
+          ? "소식을 게시하지 못했습니다. 잠시 후 다시 시도해 주세요."
+          : "소식을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
       }
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");

@@ -67,17 +67,19 @@ export function AdminInquiryUpdateForm({
         return;
       } else if (body?.error === "validation") {
         setErrors(body.fieldErrors ?? {});
-        setMessage("입력 내용을 확인해 주세요.");
+        setMessage("확인이 필요한 입력 항목을 수정해 주세요.");
       } else
         setMessage(
           body?.error === "edit_conflict"
-            ? "다른 관리자가 문의를 먼저 변경했습니다. 새로고침 후 다시 확인해 주세요."
+            ? "다른 관리자가 먼저 수정했습니다. 입력 내용을 보관한 뒤 페이지를 새로고침해 주세요."
             : body?.error === "invalid_transition"
               ? "현재 상태에서 선택한 상태로 변경할 수 없습니다. 페이지를 새로고침해 주세요."
-              : "문의 처리 정보를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+              : body?.error === "not_found"
+                ? "문의를 찾을 수 없습니다."
+                : "문의 처리 정보를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.",
         );
     } catch {
-      setMessage("문의 처리 정보를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+      setMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     }
     endSave();
   }
@@ -176,7 +178,7 @@ export function AdminInquiryUpdateForm({
       </div>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
         <p id="inquiry-save-help" className="text-safe-wrap text-small text-muted-foreground" aria-live="polite">
-          {!id ? "디자인 미리보기에서는 저장할 수 없습니다." : busy ? "변경사항을 저장하고 있습니다." : savingContact ? "연락 기록을 저장하고 있습니다." : !confirmed ? "확인란을 선택하면 변경사항을 저장할 수 있습니다." : ""}
+          {!id ? "디자인 미리보기에서는 저장할 수 없습니다." : busy ? "문의 처리 정보를 저장하고 있습니다." : savingContact ? "연락 기록을 저장하고 있습니다." : !confirmed ? "확인란을 선택하면 변경 사항을 저장할 수 있습니다." : ""}
         </p>
         <Button
           type="submit"
@@ -184,7 +186,7 @@ export function AdminInquiryUpdateForm({
           aria-describedby="inquiry-save-help"
           className="shrink-0"
         >
-          {busy ? "저장 중…" : "변경사항 저장"}
+          {busy ? "저장 중…" : "변경 사항 저장"}
         </Button>
       </div>
       {message ? <p role="alert" className="border-l-4 border-danger bg-danger-soft p-4 font-semibold text-danger">{message}</p> : null}

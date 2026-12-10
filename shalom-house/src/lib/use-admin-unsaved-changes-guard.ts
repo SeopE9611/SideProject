@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 export const ADMIN_UNSAVED_CHANGES_MESSAGE =
-  "저장하지 않은 변경사항이 있습니다. 페이지를 벗어나면 입력한 내용이 사라집니다.";
+  "저장하지 않은 변경 사항이 있습니다. 페이지를 벗어나면 입력한 내용이 사라집니다.";
 
 type Guard = { message: string };
 

@@ -19,6 +19,7 @@ import { AdminFilterPanel } from "@/components/admin/admin-filter-panel";
 import { AdminStatusSummary } from "@/components/admin/admin-status-summary";
 import { AdminWorkflowPanel } from "@/components/admin/admin-workflow-panel";
 import { HomeJournal } from "@/components/home/home-journal";
+import { AdminFeedbackPreview } from "@/components/design-preview/admin-feedback-preview";
 import { AdminPreviewForm } from "@/components/design-preview/admin-preview-form";
 import { HomeV2Preview } from "@/components/design-preview/home-v2-preview";
 import { ContentDetailHeader } from "@/components/layout/content-detail-header";
@@ -95,6 +96,9 @@ export default async function DesignPreview({
       </div>
     </aside>
   );
+  if (screen.join("/") === "admin/feedback") {
+    return <>{reviewBar}<AdminFeedbackPreview /></>;
+  }
   if (screen[0] === "admin") {
     const contentArea = screen[1];
     if ((contentArea && !modules[contentArea]) || screen.length > 4 || (screen[3] && screen[3] !== "edit")) notFound();

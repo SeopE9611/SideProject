@@ -152,8 +152,14 @@ export function AdminGalleryDraftForm(props: Props) {
       setFieldErrors(result?.fieldErrors ?? {});
       setFormError(
         result?.error === "edit_conflict"
-          ? "다른 관리자가 먼저 수정했습니다. 상세 화면을 새로 확인해 주세요."
-          : "저장할 수 없습니다. 입력 내용과 이미지 조건을 확인해 주세요.",
+          ? "다른 관리자가 먼저 수정했습니다. 입력 내용을 보관한 뒤 페이지를 새로고침해 주세요."
+          : result?.error === "not_found"
+            ? "수정할 활동사진을 찾을 수 없습니다."
+            : result?.error === "not_editable"
+              ? "현재 게시 상태에서는 내용을 수정할 수 없습니다."
+              : result?.fieldErrors
+                ? "입력 내용과 이미지 조건을 확인해 주세요."
+                : "활동사진을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.",
       );
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
