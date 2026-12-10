@@ -132,7 +132,7 @@ async function handle(req: Request) {
     return redirect303(
       req,
       failUrl(
-        "INVALID_PAYMENT_SESSION_STATUS",
+        session.status === "processing" ? "PAYMENT_PROCESSING_FAILED" : "INVALID_PAYMENT_SESSION_STATUS",
         "이미 처리 중이거나 처리 완료된 결제 세션입니다.",
         paymentId,
       ),
@@ -145,7 +145,7 @@ async function handle(req: Request) {
   if (!claimed)
     return redirect303(
       req,
-      failUrl("PAYMENT_SESSION_ALREADY_PROCESSING", "결제 처리가 이미 진행 중입니다.", paymentId),
+      failUrl("PAYMENT_PROCESSING_FAILED", "결제 처리가 이미 진행 중입니다.", paymentId),
     );
   session = claimed;
   if (authResultCode !== "0000") {
@@ -183,7 +183,7 @@ async function handle(req: Request) {
     { _id: session._id, status: "processing" },
     { $set: { paymentKey: tid, updatedAt: new Date() } },
   );
-  if (!approvalClaim.matchedCount) return redirect303(req, failUrl("PAYMENT_SESSION_ALREADY_PROCESSING", "결제 처리 결과를 확인해주세요.", paymentId));
+  if (!approvalClaim.matchedCount) return redirect303(req, failUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요.", paymentId));
   let approved: Record<string, string>;
   try {
     approved = await approveNicePaymentByTid({
@@ -193,10 +193,12 @@ async function handle(req: Request) {
       secretKey,
       apiBaseUrl: apiBase(),
     });
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "승인 처리에 실패했습니다.";
-    await markFailure("approve_payment", "APPROVE_FAILED", message);
-    return redirect303(req, failUrl("APPROVE_FAILED", message, paymentId));
+  } catch {
+    // 승인 응답 유실 가능성이 있으므로 결제 실패로 확정하지 않는다.
+    return redirect303(
+      req,
+      failUrl("PAYMENT_PROCESSING_FAILED", "결제 결과를 확인하지 못했습니다. 다시 결제하지 말고 고객센터에 문의해 주세요.", paymentId),
+    );
   }
   if (pick(approved, "resultCode", "ResultCode") !== "0000") {
     const msg = pick(approved, "resultMsg", "ResultMsg") || "승인 처리에 실패했습니다.";
@@ -207,7 +209,7 @@ async function handle(req: Request) {
     { _id: session._id, status: "processing", paymentKey: tid },
     { $set: { niceApprovalEvidence: niceSessionApprovalEvidence(approved), updatedAt: new Date() } },
   ).catch(() => null);
-  if (!savedApproval?.matchedCount) return redirect303(req, failUrl("PAYMENT_SESSION_ALREADY_PROCESSING", "결제 처리 결과를 확인해주세요.", paymentId));
+  if (!savedApproval?.matchedCount) return redirect303(req, failUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요.", paymentId));
 
   if (!session.privatePaymentId || !ObjectId.isValid(String(session.privatePaymentId))) {
     await markFailure(

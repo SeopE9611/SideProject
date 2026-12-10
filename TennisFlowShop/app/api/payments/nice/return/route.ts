@@ -412,35 +412,9 @@ async function handleNiceReturn(req: Request) {
           secretKey,
           apiBaseUrl: approveApiBase,
         });
-      } catch (error: any) {
-        console.error("[nicepay][approve][failed]", {
-          failureStage: "approve_payment",
-          httpStatus: error?.httpStatus ?? null,
-          resultCode: error?.resultCode ?? null,
-          resultMsg: error?.resultMsg ?? error?.message ?? null,
-        });
-        console.error("[nicepay][approve][failed:raw]", {
-          name: error?.name ?? null,
-          message: error?.message ?? null,
-          code: error?.code ?? null,
-          cause: error?.cause ?? null,
-        });
-        await col.updateOne(
-          { _id: session._id },
-          {
-            $set: {
-              status: "failed",
-              failureStage: "approve_payment",
-              failureCode: "APPROVE_FAILED",
-              failureMessage: error?.message || "승인 처리에 실패했습니다.",
-              updatedAt: new Date(),
-            },
-          },
-        );
-        return redirect303(
-          req,
-          toFailUrl("APPROVE_FAILED", error?.message || "승인 처리에 실패했습니다."),
-        );
+      } catch {
+        // 요청이 PG에 도달했을 수 있다. TID가 저장된 processing을 유지해 대사한다.
+        return redirectPaymentConflict(req);
       }
     }
 

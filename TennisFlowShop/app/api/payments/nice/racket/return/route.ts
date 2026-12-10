@@ -214,7 +214,7 @@ async function handleNiceRacketReturn(req: Request) {
       return redirect303(
         req,
         toFailUrl(
-          "PAYMENT_PROCESSING",
+          "PAYMENT_PROCESSING_FAILED",
           "결제 처리가 진행 중입니다. 중복 결제하지 말고 잠시 후 주문 내역을 확인해주세요.",
           fallbackPath,
         ),
@@ -295,7 +295,7 @@ async function handleNiceRacketReturn(req: Request) {
       return redirect303(
         req,
         toFailUrl(
-          "PAYMENT_SESSION_ALREADY_PROCESSING",
+          "PAYMENT_PROCESSING_FAILED",
           "결제 처리가 이미 진행 중입니다. 중복 결제하지 말고 주문 내역을 확인해주세요.",
           fallbackPath,
         ),
@@ -392,7 +392,7 @@ async function handleNiceRacketReturn(req: Request) {
       { _id: session._id, status: "processing" },
       { $set: { paymentKey: tid, updatedAt: new Date() } },
     );
-    if (!approvalClaim.matchedCount) return redirect303(req, toFailUrl("PAYMENT_SESSION_ALREADY_PROCESSING", "결제 처리 결과를 확인해주세요."));
+    if (!approvalClaim.matchedCount) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
     let approvedRaw: Record<string, string>;
     try {
       approvedRaw = await approveNicePaymentByTid({
@@ -402,15 +402,11 @@ async function handleNiceRacketReturn(req: Request) {
         secretKey,
         apiBaseUrl: approveApiBase,
       });
-    } catch (error: any) {
-      await markFailure({
-        stage: "approve_payment",
-        code: "APPROVE_FAILED",
-        message: error?.message || "승인 처리에 실패했습니다.",
-      });
+    } catch {
+      // 승인 응답 유실 가능성이 있으므로 결제 실패로 확정하지 않는다.
       return redirect303(
         req,
-        toFailUrl("APPROVE_FAILED", error?.message || "승인 처리에 실패했습니다.", fallbackPath),
+        toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 결과를 확인하지 못했습니다. 다시 결제하지 말고 고객센터에 문의해 주세요.", fallbackPath),
       );
     }
 
@@ -430,7 +426,7 @@ async function handleNiceRacketReturn(req: Request) {
       { _id: session._id, status: "processing", paymentKey: tid },
       { $set: { niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw), updatedAt: new Date() } },
     ).catch(() => null);
-    if (!savedApproval?.matchedCount) return redirect303(req, toFailUrl("PAYMENT_SESSION_ALREADY_PROCESSING", "결제 처리 결과를 확인해주세요."));
+    if (!savedApproval?.matchedCount) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
 
     const tryAutoCancelAfterApprove = async (
       failureMessage: string,
