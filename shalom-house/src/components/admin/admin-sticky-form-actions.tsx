@@ -18,7 +18,7 @@ export function AdminStickyFormActions({
       >
         취소
       </Link>
-      <div className="ms-auto flex flex-wrap items-center justify-end gap-3">{children}</div>
+      <div className="admin-sticky-form-actions-group ms-auto flex flex-wrap items-center justify-end gap-3">{children}</div>
     </div>
   );
 }

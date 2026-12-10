@@ -1132,22 +1132,49 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-form:has(> .admin-sticky-form-actions) :is(input, select, textarea) {
-  scroll-margin-block: 5rem 9rem;
+/* The action group wraps against the form width, including in the two-column editor. */
+.admin-sticky-form-actions-group > button {
+  min-width: 0;
+  max-width: 100%;
 }
-/* Keep the validation notice above these forms' bottom save controls. */
-body:has(.admin-sticky-form-actions) .admin-form-feedback {
-  top: 1rem;
+form:has(> .admin-sticky-form-actions) {
+  /* Leave room for the cancel link and two rows of buttons at the narrowest desktop form widths. */
+  --admin-sticky-scroll-end: calc(14rem + env(safe-area-inset-bottom));
+}
+form:has(> .admin-sticky-form-actions)
+  :is(input, select, textarea, button, a[href], [contenteditable], [tabindex]):not(.admin-sticky-form-actions *) {
+  scroll-margin-block: var(--admin-feedback-scroll-start, 1rem) var(--admin-sticky-scroll-end);
+}
+body:has(.admin-form-feedback) form:has(> .admin-sticky-form-actions) {
+  --admin-feedback-scroll-start: calc(min(12rem, 30dvh) + max(0.5rem, env(safe-area-inset-top)) + 0.5rem);
+}
+body:has(form > .admin-sticky-form-actions) .admin-form-feedback {
+  top: max(0.5rem, env(safe-area-inset-top));
   bottom: auto;
-  max-height: max(3rem, calc(100dvh - 12rem));
+  max-height: min(12rem, 30dvh);
+  align-items: flex-start;
   overflow-y: auto;
+  padding: 0.75rem;
+  overflow-wrap: anywhere;
 }
-body:has(.admin-sticky-form-actions) .admin-form-feedback button {
+body:has(form > .admin-sticky-form-actions) .admin-form-feedback > div {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+body:has(form > .admin-sticky-form-actions) .admin-form-feedback button {
   min-height: 2.75rem;
 }
-@media (max-height: 480px) {
+@media (max-width: 767px), (max-height: 600px) {
   .admin-sticky-form-actions {
     position: static;
+  }
+  form:has(> .admin-sticky-form-actions) {
+    --admin-sticky-scroll-end: 1rem;
+  }
+}
+@media (max-width: 767px) {
+  .admin-sticky-form-actions-group {
+    flex-basis: 100%;
   }
 }
 .admin-editor-layout {

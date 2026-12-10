@@ -19,6 +19,7 @@ import { AdminFilterPanel } from "@/components/admin/admin-filter-panel";
 import { AdminStatusSummary } from "@/components/admin/admin-status-summary";
 import { AdminWorkflowPanel } from "@/components/admin/admin-workflow-panel";
 import { HomeJournal } from "@/components/home/home-journal";
+import { AdminPreviewForm } from "@/components/design-preview/admin-preview-form";
 import { HomeV2Preview } from "@/components/design-preview/home-v2-preview";
 import { ContentDetailHeader } from "@/components/layout/content-detail-header";
 import {
@@ -105,6 +106,73 @@ export default async function DesignPreview({
     const isContentEditor = contentTasks.some(({ href }) => href === `/admin/${contentArea}`);
     const showsPublish = contentArea === "news" && !record;
     const hasSamplePdf = showsPublish && query.pdf === "attached";
+    const editorFields = isEditor ? (
+      <fieldset className="min-w-0 space-y-6">
+        <legend className="text-xl font-bold">내용 작성</legend>
+        <label htmlFor="preview-content-title" className="grid gap-2">
+          제목
+          <input
+            className="rounded-control border border-border-strong p-3"
+            id="preview-content-title"
+            required={isContentEditor}
+            defaultValue={record?.title ?? "테스트1입니다"}
+          />
+        </label>
+        <label className="grid gap-2">
+          분류
+          <select className="rounded-control border border-border-strong p-3">
+            <option>테스트 분류</option>
+          </select>
+        </label>
+        <label className="grid gap-2">
+          요약
+          <input className="rounded-control border border-border-strong p-3" defaultValue="테스트입니다." />
+        </label>
+        <label className="grid gap-2">
+          본문
+          <textarea
+            rows={8}
+            className="rounded-control border border-border-strong p-3"
+            defaultValue={"테스트1입니다.\n테스트2입니다."}
+          />
+        </label>
+        {showsPublish ? (
+          <div className="space-y-2 text-small">
+            <p>임시저장은 공개되지 않으며, 게시하면 홈페이지에 공개됩니다.</p>
+            {hasSamplePdf ? (
+              <p className="text-muted-foreground">PDF를 첨부하려면 임시저장 후 상세 화면에서 게시해 주세요.</p>
+            ) : null}
+            <Link href={hasSamplePdf ? `${base}/new` : `${base}/new?pdf=attached`} className="institution-link">
+              {hasSamplePdf ? "PDF 미첨부 예시 보기" : "PDF 첨부 예시 보기"}
+            </Link>
+          </div>
+        ) : null}
+        {isContentEditor ? (
+          <div className="space-y-3 border-t border-border pt-4">
+            <p className="text-small">
+              오류 안내를 확인하려면 안전 확인을 선택하지 않은 상태에서 저장 버튼을 눌러 보세요.
+            </p>
+            <label htmlFor="preview-content-safety" className="flex items-start gap-2">
+              <input id="preview-content-safety" type="checkbox" required className="mt-1" />
+              공개하면 안 되는 정보가 없는지 확인했습니다.
+            </label>
+          </div>
+        ) : (
+          <div className="flex gap-4 items-center">
+            <button
+              type="button"
+              disabled
+              className="rounded-control bg-primary px-6 py-3 text-white opacity-50"
+            >
+              저장 불가 · 테스트 화면
+            </button>
+            <Link href={base} className="institution-link">
+              목록으로
+            </Link>
+          </div>
+        )}
+      </fieldset>
+    ) : null;
     return (
       <>
         {reviewBar}
@@ -129,67 +197,17 @@ export default async function DesignPreview({
                 description="화면 구성 확인용입니다. 입력 내용은 저장되지 않습니다."
               />
               <section>
-                <fieldset className="space-y-6">
-                  <legend className="text-xl font-bold">내용 작성</legend>
-                  <label className="grid gap-2">
-                    제목
-                    <input
-                      className="rounded-control border border-border-strong p-3"
-                      defaultValue={record?.title ?? "테스트1입니다"}
-                    />
-                  </label>
-                  <label className="grid gap-2">
-                    분류
-                    <select className="rounded-control border border-border-strong p-3">
-                      <option>테스트 분류</option>
-                    </select>
-                  </label>
-                  <label className="grid gap-2">
-                    요약
-                    <input className="rounded-control border border-border-strong p-3" defaultValue="테스트입니다." />
-                  </label>
-                  <label className="grid gap-2">
-                    본문
-                    <textarea
-                      rows={8}
-                      className="rounded-control border border-border-strong p-3"
-                      defaultValue={"테스트1입니다.\n테스트2입니다."}
-                    />
-                  </label>
-                  {showsPublish ? (
-                    <div className="space-y-2 text-small">
-                      <p>임시저장은 공개되지 않으며, 게시하면 홈페이지에 공개됩니다.</p>
-                      {hasSamplePdf ? (
-                        <p className="text-muted-foreground">PDF를 첨부하려면 임시저장 후 상세 화면에서 게시해 주세요.</p>
-                      ) : null}
-                      <Link href={hasSamplePdf ? `${base}/new` : `${base}/new?pdf=attached`} className="institution-link">
-                        {hasSamplePdf ? "PDF 미첨부 예시 보기" : "PDF 첨부 예시 보기"}
-                      </Link>
-                    </div>
-                  ) : null}
-                  {!isContentEditor ? (
-                    <div className="flex gap-4 items-center">
-                      <button
-                        type="button"
-                        disabled
-                        className="rounded-control bg-primary px-6 py-3 text-white opacity-50"
-                      >
-                        저장 불가 · 테스트 화면
-                      </button>
-                      <Link href={base} className="institution-link">
-                        목록으로
-                      </Link>
-                    </div>
-                  ) : null}
-                </fieldset>
                 {isContentEditor ? (
-                  <AdminStickyFormActions cancelHref={record ? `${base}/${record.id}` : base}>
-                    <Button variant={showsPublish ? "secondary" : "primary"}>
-                      {record ? "변경 사항 저장" : showsPublish ? "임시저장" : "초안 저장"}
-                    </Button>
-                    {showsPublish ? <Button disabled={hasSamplePdf}>게시하기</Button> : null}
-                  </AdminStickyFormActions>
-                ) : null}
+                  <AdminPreviewForm>
+                    {editorFields}
+                    <AdminStickyFormActions cancelHref={record ? `${base}/${record.id}` : base}>
+                      <Button type="submit" variant={showsPublish ? "secondary" : "primary"}>
+                        {record ? "변경 사항 저장" : showsPublish ? "임시저장" : "초안 저장"}
+                      </Button>
+                      {showsPublish ? <Button type="submit" value="publish" disabled={hasSamplePdf}>게시하기</Button> : null}
+                    </AdminStickyFormActions>
+                  </AdminPreviewForm>
+                ) : editorFields}
               </section>
             </div>
           ) : contentArea === "inquiries" && (record?.id === "test1" || record?.id === "test2") ? (
