@@ -79,3 +79,91 @@ for (const flow of ["", "package/", "racket/", "rental/", "stringing/", "private
     assert.equal(expiresAt.getTime() - now.getTime(), 30 * 60 * 1000);
   });
 }
+
+test("NICE 세션에는 복구에 필요한 승인 결과와 시각만 저장한다", () => {
+  const { niceSessionApprovalEvidence, hasNiceSessionApprovalEvidence } = compileTsModule(
+    "lib/payments/nice/session-evidence.ts",
+    { "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts") },
+  );
+  const evidence = niceSessionApprovalEvidence({
+    ResultCode: "0000", paidAt: "2026-01-01T09:00:00+0900",
+    authToken: "synthetic-token", signature: "synthetic-signature",
+    cardNumber: "synthetic-card", buyerEmail: "fixture@example.invalid",
+  });
+  assert.deepEqual(Object.keys(evidence), ["resultCode", "approvedAt"]);
+  assert.equal(evidence.approvedAt.toISOString(), "2026-01-01T00:00:00.000Z");
+  assert.equal(hasNiceSessionApprovalEvidence({ niceApprovalEvidence: evidence, paymentKey: "fixture-tid" }), true);
+  assert.equal(hasNiceSessionApprovalEvidence({ niceApprovalEvidence: evidence }), false);
+  assert.equal(hasNiceSessionApprovalEvidence({ niceApprovedRaw: { ResultCode: "0000" } }), true);
+  assert.equal(hasNiceSessionApprovalEvidence({
+    niceApprovalEvidence: { resultCode: null }, niceApprovedRaw: { resultCode: "0000" },
+  }), false);
+  assert.equal(niceSessionApprovalEvidence({ resultCode: "unknown result", paidAt: "2026-01-01" }).approvedAt, undefined);
+});
+
+test("NICE Return은 원본을 쓰지 않으며 상품 복구는 기존 주문을 조회한다", () => {
+  for (const flow of ["", "package/", "racket/", "rental/", "stringing/", "private-payment/"]) {
+    const source = sourceFile(`app/api/payments/nice/${flow}return/route.ts`).text;
+    assert.doesNotMatch(source, /nice(?:Auth|Approved)Raw\s*:/);
+    if (flow !== "stringing/") {
+      assert.match(source, /status: "processing"[^\n]*\n[^\n]*paymentKey: tid/);
+      assert.match(source, /niceApprovalEvidence: niceSessionApprovalEvidence/);
+    }
+    if (!flow) {
+      assert.match(source, /hasNiceSessionApprovalEvidence\(latest\)/);
+      assert.match(source, /findOne\(\{ idemKey: `nice:\$\{orderId\}` \}\)/);
+      assert.match(source, /let approvedRaw = session\.niceApprovedRaw/);
+    }
+  }
+});
+
+test("상품 Return은 정규화·레거시 승인 근거로 기존 주문을 복구하고 만료 세션은 승인하지 않는다", async () => {
+  const orderId = "66b111111111111111111111";
+  const order = { _id: orderId, paymentStatus: "결제완료" };
+  const evidenceModule = compileTsModule("lib/payments/nice/session-evidence.ts", {
+    "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
+  });
+  for (const evidence of [
+    { status: "processing", paymentKey: "fixture-tid", niceApprovalEvidence: { resultCode: "0000" } },
+    { status: "processing", niceApprovedRaw: { resultCode: "0000" } },
+    { status: "ready", expiresAt: new Date(0) },
+  ]) {
+    const updates = [];
+    const col = {
+      findOne: async () => ({ _id: orderId, provider: "nicepay", userId: "fixture", ...evidence }),
+      updateOne: async (...args) => { updates.push(args); return { matchedCount: 1 }; },
+      findOneAndUpdate: () => assert.fail("만료나 기존 승인에서 새 승인을 선점할 수 없습니다."),
+    };
+    const db = { collection: () => ({
+      findOne: async (filter) => {
+        assert.equal(filter.idemKey ?? String(filter._id), filter.idemKey ? "nice:fixture" : orderId);
+        return order;
+      },
+    }) };
+    const { GET } = compileTsModule("app/api/payments/nice/return/route.ts", {
+      "@/lib/payments/nice/session-evidence": evidenceModule,
+      "@/app/features/orders/api/handlers": { createOrder: () => assert.fail("새 주문 생성") },
+      "@/lib/mongodb": { __esModule: true, default: Promise.resolve({ db: () => db }) },
+      "@/lib/payments/nice/order-write-guard": { niceOrderWriteFilter: () => ({}) },
+      "@/lib/payments/nice/server": { approveNicePaymentByTid: () => assert.fail("새 PG 승인") },
+      "@/lib/payments/toss/session": {
+        ensureTossPaymentSessionIndexes: async () => {},
+        tossPaymentSessions: () => col,
+      },
+      "next/headers": {},
+      "next/server": { NextResponse: { redirect: (url, options) => Response.redirect(url, options.status) } },
+      "@/lib/auth.utils": {},
+    });
+    const result = await GET(new Request("https://example.invalid/api/payments/nice/return?orderId=fixture"));
+    const destination = new URL(result.headers.get("location"));
+    if (evidence.status === "ready") {
+      assert.equal(destination.searchParams.get("code"), "SESSION_EXPIRED");
+      assert.equal(updates.length, 1);
+      assert.equal(updates[0][0].status, "ready");
+    } else {
+      assert.equal(destination.pathname, "/checkout/success");
+      assert.equal(destination.searchParams.get("orderId"), orderId);
+      assert.equal(updates.length, 0);
+    }
+  }
+});

@@ -133,7 +133,7 @@ function runCheckoutClick({ checkout, activeAttempt, preparation, resolveLater }
   const noop = () => {};
   vm.runInNewContext(outputText, {
     exports, AbortController, requestRef, busy,
-    isCheckoutCurrent: undefined, disabled: false, scriptReady: true, retryBlocked: false, amountChanged: false, terminal: false, payableAmount: 30000,
+    isCheckoutCurrent: undefined, disabled: false, scriptReady: true, retryBlocked: false, amountChanged: false, terminal: false, slotUnavailable: false, payableAmount: 30000,
     onPaymentFlowStart: noop, setLoading: noop, setMessage: noop, setStored: noop, setSlotUnavailable: noop, setAmountChanged: noop,
     setAttemptId: (id) => { calls.observed = id; },
     setReleaseAttemptId: noop, setRetryBlocked: (flag) => { calls.blocked = flag; },
@@ -313,4 +313,56 @@ test("종료된 신청의 상태는 같은 계정에서 새 키가 관측되면 
     await pending;
     assert.deepEqual(opened, [24000]);
   }
+});
+
+test("결제 조회는 세션 누락과 방문 시간 경과를 구분하며 진행 중 승인을 다시 준비하지 않는다", async () => {
+  const { compileTsModule } = await import("./helpers/compile-ts-module.mjs");
+  const { ObjectId } = await import("mongodb");
+  const id = new ObjectId();
+  const dates = compileTsModule("lib/date/payment-event-date.ts");
+  const collection = { normalizeCollection: (method) => method };
+  const sessions = { tossPaymentSessions: (db) => db };
+  const attemptModule = compileTsModule("lib/payments/nice/stringing-attempt.ts", {
+    "@/app/features/stringing-applications/lib/collection": collection,
+    "@/app/features/stringing-applications/lib/visitReservationGuard": {},
+    "@/lib/date/payment-event-date": dates,
+    "@/lib/payments/toss/session": sessions,
+  });
+  const { getStringingNiceCheckoutView: view, getStringingNiceCheckoutViews: views } = compileTsModule(
+    "lib/payments/nice/stringing-checkout-view.ts", {
+      "@/lib/payments/toss/session": sessions,
+      "@/lib/date/payment-event-date": dates,
+      "@/app/features/stringing-applications/lib/collection": collection,
+      "@/lib/status/flow-status": { isStringingCanceledStatus: (status) => status === "취소" },
+      "./stringing-attempt": attemptModule,
+      "./stringing-payment-policy": { isStandaloneNiceStringing: () => true, needsStringingNicePaymentCheck: () => true },
+    },
+  );
+  const application = {
+    _id: id, totalPrice: 12000, status: "검토 중", paymentMethod: "nicepay", servicePaid: false,
+    paymentStatus: "결제대기", paymentInfo: { provider: "nicepay", status: "ready" },
+    collectionMethod: "visit", stringDetails: { preferredDate: "2020-01-01", preferredTime: "10:00" },
+    nicePaymentAttempt: { id: String(id), orderId: "stored-order", status: "ready", amount: 12000, expiresAt: new Date(0) },
+  };
+  const prior = {
+    _id: id, applicationId: String(id), stringingAttemptId: String(id), niceOrderId: "stored-order",
+    status: "ready", amount: 12000, expiresAt: new Date(0),
+  };
+  let calls = 0;
+  const readSession = (docs) => ({
+    find: () => { calls++; return { toArray: async () => docs }; },
+    distinct: async () => { calls++; return []; },
+  });
+  assert.equal((await view(readSession([]), application)).reason, "missing_session");
+  assert.equal((await view(readSession([prior]), application)).state, "visit_required");
+  const nonVisit = { ...application, collectionMethod: "self_ship" };
+  assert.equal((await view(readSession([prior]), nonVisit)).state, "available");
+  assert.equal((await view(readSession([{ ...prior, paymentKey: "approval-started" }]), nonVisit)).reason, "session_mismatch");
+  assert.equal((await view({ find: () => { throw new Error("read failed"); } }, nonVisit)).reason, "session_unavailable");
+  calls = 0;
+  assert.equal((await views(readSession([prior]), [application, nonVisit])).length, 2);
+  assert.equal(calls, 2);
+  assert.equal((await view({}, {
+    ...application, nicePaymentAttempt: { status: "approving" },
+  })).state, "checking");
 });

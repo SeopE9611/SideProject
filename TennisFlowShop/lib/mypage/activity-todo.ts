@@ -8,6 +8,8 @@ import {
 } from "@/lib/status/flow-status";
 
 export type MypageTodoReasonCode =
+  | "application_card_payment"
+  | "application_visit_change"
   | "application_inbound_tracking"
   | "order_confirm"
   | "application_confirm"
@@ -27,6 +29,8 @@ export type MypageTodoReasonMeta = {
 };
 
 export const MYPAGE_TODO_REASON_META: Record<MypageTodoReasonCode, MypageTodoReasonMeta> = {
+  application_card_payment: { kind: "required", label: "다음 조치", message: "신청 상세에서 카드 결제를 완료해 주세요." },
+  application_visit_change: { kind: "required", label: "다음 조치", message: "신청 상세에서 새 방문 시간을 선택해 주세요." },
   application_inbound_tracking: {
     kind: "required",
     label: "다음 조치",
@@ -79,6 +83,7 @@ export function getMypageTodoReasonMeta(code: MypageTodoReasonCode): MypageTodoR
 }
 
 export type ActivityTodoApplicationLike = {
+  cardCheckoutState?: string;
   status?: string | null;
   hasTracking?: boolean | null;
   needsInboundTracking?: boolean | null;
@@ -177,6 +182,10 @@ export function resolveApplicationTodoReason(
 
   const status = normalizeMypageTodoStatus(app.status);
   if (isTerminalCanceledTodoStatus(status)) return null;
+
+  if (app.cardCheckoutState === "available") return "application_card_payment";
+  if (app.cardCheckoutState === "visit_required") return "application_visit_change";
+  if (app.cardCheckoutState && app.cardCheckoutState !== "paid") return null;
 
   if (app.needsInboundTracking && !app.hasTracking) return "application_inbound_tracking";
   if (isStringingCompletedStatus(app.status) && !app.userConfirmedAt) return "application_confirm";

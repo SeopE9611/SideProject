@@ -217,13 +217,6 @@ export async function POST(req: Request) {
         orderId: niceOrderId,
         returnUrl,
         goodsName,
-        buyerName: String(
-          (parsed.data.shipping as any)?.name ?? parsed.data.guestInfo?.name ?? "",
-        ).trim(),
-        buyerTel: String(
-          (parsed.data.shipping as any)?.phone ?? parsed.data.guestInfo?.phone ?? "",
-        ).replace(/\D/g, ""),
-        buyerEmail: String(parsed.data.guestInfo?.email ?? "").trim(),
       },
       createdAt: now,
       updatedAt: now,

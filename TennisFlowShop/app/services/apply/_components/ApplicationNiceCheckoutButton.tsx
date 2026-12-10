@@ -53,13 +53,14 @@ type ApplicationNiceCheckoutButtonProps = {
   savedApplicationLinkId?: string;
   readyAttemptId?: string;
   visit?: boolean;
+  visitChangeRequired?: boolean;
   submitApplication?: () => Promise<string | null>;
   onPaymentFlowStart?: () => void;
   onPaymentFlowEnd?: () => void;
 };
 
 export default function ApplicationNiceCheckoutButton({
-  disabled, payableAmount = 0, resolveCheckout, applicationId, savedApplicationLinkId, readyAttemptId, visit, submitApplication,
+  disabled, payableAmount = 0, resolveCheckout, applicationId, savedApplicationLinkId, readyAttemptId, visit, visitChangeRequired, submitApplication,
   onPaymentFlowStart, onPaymentFlowEnd, onVisitChanged, isCheckoutCurrent,
 }: ApplicationNiceCheckoutButtonProps) {
   const router = useRouter();
@@ -79,7 +80,7 @@ export default function ApplicationNiceCheckoutButton({
   const [scriptReady, setScriptReady] = useState(false);
   const [message, setMessage] = useState<string>();
   const [amountChanged, setAmountChanged] = useState(false);
-  const [slotUnavailable, setSlotUnavailable] = useState(false);
+  const [slotUnavailable, setSlotUnavailable] = useState(Boolean(visitChangeRequired));
   const [visitTime, setVisitTime] = useState("");
   const [releaseAttemptId, setReleaseAttemptId] = useState(readyAttemptId);
 
@@ -140,7 +141,7 @@ export default function ApplicationNiceCheckoutButton({
     onPaymentFlowEnd?.();
   };
   const handleClick = async () => {
-    if (busy.current || disabled || !scriptReady || retryBlocked || amountChanged || terminal ||
+    if (busy.current || disabled || !scriptReady || retryBlocked || amountChanged || terminal || slotUnavailable ||
         (!resolveCheckout && payableAmount <= 0)) return;
     if (isCheckoutCurrent && !isCheckoutCurrent()) return;
     const request = new AbortController();
@@ -155,9 +156,18 @@ export default function ApplicationNiceCheckoutButton({
       if (resolved) {
         setStored(resolved);
         const checkout = resolved.niceCheckout;
+        if (checkout.state === "visit_required") {
+          setReleaseAttemptId(checkout.readyAttemptId);
+          setSlotUnavailable(true);
+          setMessage("방문 시간 변경 필요. 새 방문 시간을 선택해 주세요.");
+          finish();
+          return;
+        }
         if (checkout.state !== "available") {
           setMessage(stringingPaymentMessage(checkout.state === "paid" ? "PAYMENT_ALREADY_APPROVED"
-            : checkout.state === "canceled" ? "APPLICATION_CANCELED" : "PAYMENT_CHECK_REQUIRED"));
+            : checkout.state === "canceled" ? "APPLICATION_CANCELED"
+            : checkout.state === "checking" ? "PAYMENT_CHECKING"
+              : checkout.reason === "missing_session" ? "PAYMENT_SESSION_MISSING" : "PAYMENT_CHECK_REQUIRED"));
           finish();
           return;
         }
@@ -210,7 +220,7 @@ export default function ApplicationNiceCheckoutButton({
           if (isCheckoutCurrent && !isCheckoutCurrent()) { finish(); return; }
           // 브라우저 관측으로 PG 결과를 기록하지 않는다. 서버가 이전 시도를 다시 확인한다.
           setAttemptId(preparedId);
-          setMessage("신청서가 저장되었습니다. 결제창이 닫혔으며 결제 완료는 확인되지 않았습니다.");
+          setMessage("결제 완료를 확인하지 못했습니다. 신청서는 저장되어 있습니다.");
           finish();
         },
       });
@@ -256,7 +266,7 @@ export default function ApplicationNiceCheckoutButton({
       setMessage("방문 시간을 저장했습니다. 결제를 이어갈 수 있습니다.");
       if (stored) {
         const [preferredDate, preferredTime] = visitTime.split("T");
-        setStored({ ...stored, niceCheckout: { ...stored.niceCheckout, preferredDate, preferredTime } });
+        setStored({ ...stored, niceCheckout: { ...stored.niceCheckout, state: "available", preferredDate, preferredTime } });
       }
       if (onVisitChanged) onVisitChanged();
       else router.refresh();
@@ -274,18 +284,18 @@ export default function ApplicationNiceCheckoutButton({
             ? ` · 방문 희망 ${stored.niceCheckout.preferredDate} ${stored.niceCheckout.preferredTime}` : ""}
         </p>
       )}
-      {!terminal && (
+      {!terminal && !slotUnavailable && (
         <Button type="button" onClick={handleClick}
           disabled={disabled || loading || amountChanged || retryBlocked || !scriptReady || (!resolveCheckout && payableAmount <= 0)}
           variant="highlight" className="min-h-11 w-full bp-sm:w-auto">
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {loading ? "결제 준비 중…" : attemptId ? "이전 시도 종료 후 결제" : resolveCheckout && !stored
+          {loading ? "결제 준비 중…" : attemptId ? "카드 결제 이어가기" : resolveCheckout && !stored
             ? "기존 카드 신청 결제 이어가기" : savedId ? "카드/간편결제 이어가기" : "신청서 저장 후 카드/간편결제"}
         </Button>
       )}
       {!terminal && !scriptReady && <p className="text-ui-label text-muted-foreground">카드/간편결제창을 준비 중입니다.</p>}
       {!message && attemptId && <p className="text-ui-label text-muted-foreground">
-        이전 결제창을 닫았다면 이전 시도를 종료한 뒤 결제를 이어가세요.
+        이전 결제창을 닫았는지 확인해 주세요. 이어가기를 누르면 새 결제창을 준비합니다.
       </p>}
       {message && <p role="status" className="text-ui-label text-foreground break-words">{message}</p>}
       {viewId && (submitApplication || resolveCheckout) && (
@@ -294,14 +304,14 @@ export default function ApplicationNiceCheckoutButton({
         </Link>
       )}
       {slotUnavailable && isVisit && (
-        <div className="space-y-2">
+        <div className="space-y-2"><p className="text-ui-body-sm font-medium">방문 시간 변경 필요</p>
           <label className="block text-ui-label">
             새 방문 희망 시간 (한국 시간)
             <input className="ml-2 rounded border bg-background p-2" type="datetime-local" value={visitTime}
               onChange={(event) => setVisitTime(event.target.value)} />
           </label>
           <Button type="button" variant="outline" disabled={loading || retryBlocked || !visitTime} onClick={changeVisitTime}>
-            {releaseAttemptId ? "이전 결제 시도 종료 후 방문 시간 저장" : "방문 시간 저장"}
+            {releaseAttemptId ? "이전 결제창을 닫고 방문 시간 저장" : "방문 시간 저장"}
           </Button>
         </div>
       )}

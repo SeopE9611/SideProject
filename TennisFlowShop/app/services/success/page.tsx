@@ -1,3 +1,4 @@
+import { PAYMENT_MESSAGES, stringingCheckoutLabel } from "@/app/services/apply/_components/stringing-payment-copy";
 import ApplicationNiceCheckoutButton, { CompletedNiceSubmission } from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
 import { getStringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import { getNiceStringingPaymentLabel, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
@@ -390,9 +391,9 @@ export default async function StringServiceSuccessPage(props: Props) {
     (!application.paymentInfo?.niceSync?.pgStatus || application.paymentInfo.niceSync.pgStatus === "paid") &&
     !needsStandaloneCardPaymentCheck;
   const isCanceledStandaloneCard = needsStandaloneCardPaymentCheck && application.status === "취소";
-  const nicePaymentLabel = getNiceStringingPaymentLabel(application);
-  const niceCheckout = getStringingNiceCheckoutView(application);
-  const canContinueNicePayment = niceCheckout?.state === "available";
+  const niceCheckout = await getStringingNiceCheckoutView(db, application);
+  const nicePaymentLabel = stringingCheckoutLabel(niceCheckout?.state) ?? getNiceStringingPaymentLabel(application);
+  const canContinueNicePayment = niceCheckout?.state === "available" || niceCheckout?.state === "visit_required";
 
   const applicationFlowHref = `/mypage?tab=orders&flowType=application&flowId=${encodeURIComponent(String(application._id))}&from=orders`;
   const orderFlowHref = order?._id
@@ -945,7 +946,7 @@ export default async function StringServiceSuccessPage(props: Props) {
                         <p className="mt-2 text-ui-body-sm text-foreground">
                           {isNicePaymentConfirmed
                             ? "결제가 정상 승인되었습니다. 추가 입금은 필요하지 않습니다."
-                            : "결제 결과를 확인할 때까지 중복 결제하지 마세요."}
+                            : niceCheckout?.reason === "missing_session" ? PAYMENT_MESSAGES.PAYMENT_SESSION_MISSING : "결제 결과를 확인할 때까지 중복 결제하지 마세요."}
                         </p>
                         {nicePaymentLabel && <p className="mt-2 text-ui-body-sm">{nicePaymentLabel}</p>}
                         {isNicePaymentConfirmed || application.status === "취소" ? (
@@ -953,7 +954,7 @@ export default async function StringServiceSuccessPage(props: Props) {
                         ) : canContinueNicePayment ? (
                           <div className="mt-3">
                             <ApplicationNiceCheckoutButton key={ownerApplicationId} applicationId={ownerApplicationId} payableAmount={application.totalPrice}
-                              readyAttemptId={niceCheckout.readyAttemptId} visit={niceCheckout.visit} />
+                              readyAttemptId={niceCheckout.readyAttemptId} visit={niceCheckout.visit} visitChangeRequired={niceCheckout.state === "visit_required"} />
                           </div>
                         ) : null}
                       </div>

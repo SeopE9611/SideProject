@@ -1,3 +1,4 @@
+import { getStringingNiceCheckoutViews } from "@/lib/payments/nice/stringing-checkout-view";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import clientPromise from "@/lib/mongodb";
@@ -179,6 +180,7 @@ type DetailTarget = {
 };
 
 type ActivityApplicationSummary = {
+  cardCheckoutState?: string;
   id: string;
   createdAt: string; // appliedAt/createdAt 기준
   updatedAt: string;
@@ -593,7 +595,7 @@ export async function GET(req: Request) {
           cancelRequest: 1,
           packageApplied: 1,
           packageInfo: 1,
-          paymentStatus: 1,
+          paymentStatus: 1, servicePaid: 1, totalPrice: 1, nicePaymentAttempt: 1, paymentSource: 1, collectionMethod: 1,
           paymentInfo: 1,
           paymentProvider: 1,
           paymentMethod: 1,
@@ -1022,7 +1024,8 @@ export async function GET(req: Request) {
   }
 
   // 단독 신청서는 “그 자체가 하나의 그룹”
-  for (const doc of standaloneApps as any[]) {
+  const checkoutViews = await getStringingNiceCheckoutViews(db, standaloneApps);
+  for (const [index, doc] of standaloneApps.entries()) {
     const details = doc.stringDetails ?? {};
     const shipping = doc.shippingInfo ?? {};
     const hasTracking = Boolean(getTrackingNoFromShippingInfo(shipping));
@@ -1060,6 +1063,7 @@ export async function GET(req: Request) {
       },
       todoReasonCode: null,
       application: {
+        cardCheckoutState: checkoutViews[index]?.state,
         id: String(doc._id),
         createdAt,
         updatedAt,

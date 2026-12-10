@@ -74,6 +74,7 @@ type FlowType =
   | "application_only";
 
 type ActivityApplicationSummary = {
+  cardCheckoutState?: string;
   id: string;
   createdAt?: string;
   updatedAt?: string;
@@ -320,6 +321,7 @@ const isApplicationBeforeWork = (status?: string | null) => {
 };
 
 const isApplicationTrackingNeeded = (app?: ActivityApplicationSummary) => {
+  if (app?.cardCheckoutState && app.cardCheckoutState !== "paid") return false;
   if (!app) return false;
   if (isTerminalCanceledStatus(app.status)) return false;
 
@@ -528,6 +530,13 @@ const getFlowNextActionText = (
 };
 
 const FALLBACK_FLOW_IMAGE = "/placeholder.svg?height=96&width=96&query=tennis+gear";
+
+const stringingCardStatus: Record<string, { label: string; action: string }> = {
+  available: { label: "카드 결제 대기", action: "신청 상세에서 카드 결제를 완료해 주세요." },
+  visit_required: { label: "방문 시간 변경 필요", action: "신청 상세에서 새 방문 시간을 선택해 주세요." },
+  checking: { label: "결제 확인 중", action: "결제 결과가 확인될 때까지 기다려 주세요." },
+  check_required: { label: "결제 확인 필요", action: "중복 결제하지 말고 신청 상세를 확인하거나 고객센터에 문의해 주세요." },
+};
 
 const getCompactStatusLabel = (label: string) => {
   if (label === "구매확정") return "완료";
@@ -1036,7 +1045,9 @@ export default function TransactionFlowList() {
               (scope === "todo" || scope === "all") && g.todoReasonCode
                 ? getMypageTodoReasonMeta(g.todoReasonCode)
                 : null;
-            const nextActionText = getFlowNextActionText(g, {
+            const cardStatus = g.kind === "application" && isStandaloneApplication(g.application)
+              ? stringingCardStatus[g.application?.cardCheckoutState ?? ""] : undefined;
+            const nextActionText = cardStatus?.action ?? getFlowNextActionText(g, {
               prefersApplicationView,
               todoReasonMessage: reasonMeta?.message ?? null,
             });
@@ -1129,7 +1140,7 @@ export default function TransactionFlowList() {
                 ? g.order?.paymentStatusLabel
                 : displayKind === "rental"
                   ? g.rental?.paymentStatusLabel
-                  : null;
+                  : cardStatus?.label;
             const paymentStatusBadgeSpec = paymentStatusLabel
               ? getPaymentStatusBadgeSpec(paymentStatusLabel)
               : null;
@@ -1695,6 +1706,8 @@ export default function TransactionFlowList() {
                       });
                     }
                     if (
+                      !cardStatus &&
+                      applicationActionTarget.cardCheckoutState !== "canceled" &&
                       isStringingCompletedStatus(applicationActionTarget.status) &&
                       !applicationActionTarget.userConfirmedAt &&
                       !isLinkedApplicationConfirmSuppressed
@@ -1718,6 +1731,8 @@ export default function TransactionFlowList() {
                         ),
                       });
                     } else if (
+                      !cardStatus &&
+                      applicationActionTarget.cardCheckoutState !== "canceled" &&
                       !applicationActionTarget.orderId &&
                       !applicationActionTarget.rentalId &&
                       applicationActionTarget.userConfirmedAt

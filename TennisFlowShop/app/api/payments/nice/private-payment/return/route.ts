@@ -1,3 +1,4 @@
+import { niceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
 import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
 import clientPromise from "@/lib/mongodb";
@@ -104,18 +105,26 @@ async function handle(req: Request) {
     approved?: Record<string, string>,
   ) =>
     col.updateOne(
-      { _id: session!._id },
+      { _id: session!._id, status: stage === "session_expired_before_confirm" ? "ready" : "processing" },
       {
         $set: {
           status: "failed",
           failureStage: stage,
           failureCode: code,
           failureMessage: message,
-          niceAuthRaw: raw,
-          ...(approved ? { niceApprovedRaw: approved } : {}),
+          ...(approved ? { niceApprovalEvidence: niceSessionApprovalEvidence(approved) } : {}),
           updatedAt: new Date(),
         },
       },
+    );
+  if (session.status !== "ready")
+    return redirect303(
+      req,
+      failUrl(
+        session.status === "processing" ? "PAYMENT_PROCESSING_FAILED" : "INVALID_PAYMENT_SESSION_STATUS",
+        "이미 처리 중이거나 처리 완료된 결제 세션입니다.",
+        paymentId,
+      ),
     );
   if (session.expiresAt && session.expiresAt.getTime() < Date.now()) {
     await markFailure(
@@ -128,15 +137,6 @@ async function handle(req: Request) {
       failUrl("SESSION_EXPIRED", "결제 세션 유효시간이 만료되었습니다.", paymentId),
     );
   }
-  if (session.status !== "ready")
-    return redirect303(
-      req,
-      failUrl(
-        "INVALID_PAYMENT_SESSION_STATUS",
-        "이미 처리 중이거나 처리 완료된 결제 세션입니다.",
-        paymentId,
-      ),
-    );
   const claimed = await col.findOneAndUpdate(
     { _id: session._id, status: "ready" },
     { $set: { status: "processing", processingStartedAt: new Date(), updatedAt: new Date() } },
@@ -145,7 +145,7 @@ async function handle(req: Request) {
   if (!claimed)
     return redirect303(
       req,
-      failUrl("PAYMENT_SESSION_ALREADY_PROCESSING", "결제 처리가 이미 진행 중입니다.", paymentId),
+      failUrl("PAYMENT_PROCESSING_FAILED", "결제 처리가 이미 진행 중입니다.", paymentId),
     );
   session = claimed;
   if (authResultCode !== "0000") {
@@ -179,6 +179,11 @@ async function handle(req: Request) {
       failUrl("APPROVE_FAILED", "결제 승인 설정이 올바르지 않습니다.", paymentId),
     );
   }
+  const approvalClaim = await col.updateOne(
+    { _id: session._id, status: "processing" },
+    { $set: { paymentKey: tid, updatedAt: new Date() } },
+  );
+  if (!approvalClaim.matchedCount) return redirect303(req, failUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요.", paymentId));
   let approved: Record<string, string>;
   try {
     approved = await approveNicePaymentByTid({
@@ -188,16 +193,24 @@ async function handle(req: Request) {
       secretKey,
       apiBaseUrl: apiBase(),
     });
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "승인 처리에 실패했습니다.";
-    await markFailure("approve_payment", "APPROVE_FAILED", message);
-    return redirect303(req, failUrl("APPROVE_FAILED", message, paymentId));
+  } catch {
+    // 승인 응답 유실 가능성이 있으므로 결제 실패로 확정하지 않는다.
+    return redirect303(
+      req,
+      failUrl("PAYMENT_PROCESSING_FAILED", "결제 결과를 확인하지 못했습니다. 다시 결제하지 말고 고객센터에 문의해 주세요.", paymentId),
+    );
   }
   if (pick(approved, "resultCode", "ResultCode") !== "0000") {
     const msg = pick(approved, "resultMsg", "ResultMsg") || "승인 처리에 실패했습니다.";
     await markFailure("approve_payment", "APPROVE_FAILED", msg, approved);
     return redirect303(req, failUrl("APPROVE_FAILED", msg, paymentId));
   }
+  const savedApproval = await col.updateOne(
+    { _id: session._id, status: "processing", paymentKey: tid },
+    { $set: { niceApprovalEvidence: niceSessionApprovalEvidence(approved), updatedAt: new Date() } },
+  ).catch(() => null);
+  if (!savedApproval?.matchedCount) return redirect303(req, failUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요.", paymentId));
+
   if (!session.privatePaymentId || !ObjectId.isValid(String(session.privatePaymentId))) {
     await markFailure(
       "create_order_after_approve",
@@ -238,12 +251,15 @@ async function handle(req: Request) {
             status: "paid",
             tid,
             niceOrderId: orderId,
-            approvedAt: pick(approved, "approvedAt", "ApprovedAt") || now.toISOString(),
+            approvedAt:
+              pick(approved, "approvedAt", "ApprovedAt") ||
+              niceSessionApprovalEvidence(approved).approvedAt?.toISOString() ||
+              now.toISOString(),
             cardDisplayName: card?.displayName || null,
             cardCompany: card?.issuerName || null,
             cardLabel: card?.cardName || null,
             niceCard: card,
-            rawSummary: approved,
+            rawSummary: { orderId, totalAmount: amount, resultCode: "0000" },
             total: amount,
           },
         },
@@ -320,8 +336,7 @@ async function handle(req: Request) {
             failureStage: "create_order_after_approve",
             failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
             failureMessage: "승인 후 개인결제 상태 변경에 실패했습니다.",
-            niceAuthRaw: raw,
-            niceApprovedRaw: approved,
+            niceApprovalEvidence: niceSessionApprovalEvidence(approved),
             updatedAt: new Date(),
             niceAutoCancel: {
               attemptedAt,
@@ -365,8 +380,7 @@ async function handle(req: Request) {
         status: "approved",
         privatePaymentId: String(updated._id),
         mongoOrderId: String(updated._id),
-        niceAuthRaw: raw,
-        niceApprovedRaw: approved,
+        niceApprovalEvidence: niceSessionApprovalEvidence(approved),
         confirmedPaymentSummary: {
           orderId,
           method: payMethod,

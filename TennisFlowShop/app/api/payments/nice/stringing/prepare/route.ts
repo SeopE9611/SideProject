@@ -2,7 +2,7 @@ import { canAccessStringingApplicationById } from "@/app/api/applications/string
 import clientPromise from "@/lib/mongodb";
 import { buildNiceOrderName, createNiceOrderId } from "@/lib/payments/nice/server";
 import {
-  canStartStringingNiceAttempt, checkStringingNiceVisit, matchesStringingNiceSession,
+  canStartStringingNiceAttempt, checkStringingNiceVisit, hasStringingNiceRetryEvidence, matchesStringingNiceSession,
   saveStringingNiceAttempt, saveStringingNiceSession, stringingNiceSessionFilter,
   StringingNiceAttemptError, type StringingNiceAttempt,
 } from "@/lib/payments/nice/stringing-attempt";
@@ -101,12 +101,10 @@ export async function POST(req: Request) {
           if (!matchesStringingNiceSession(current, prior) || current.status !== prior.status) {
             throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
           }
+          if (!hasStringingNiceRetryEvidence(current, prior, application.totalPrice)) {
+            throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
+          }
           if (current.status === "ready") {
-            if (current.amount !== application.totalPrice || current.tid || current.approvalStartedAt || current.approvedAt || current.cancelStartedAt ||
-                current.canceledAt || current.resultCode || current.releasedAt || prior.paymentKey ||
-                prior.processingStartedAt || prior.confirmedPaymentSummary || prior.niceAutoCancel) {
-              throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
-            }
             if (current.expiresAt > now && !expectedAttemptId) {
               return { activeAttemptId: current.id } as const;
             }
@@ -117,14 +115,6 @@ export async function POST(req: Request) {
               await saveStringingNiceAttempt(db, tx, application, { ...current, status: "expired", releasedAt: now });
               return { released: true } as const;
             }
-          } else if (
-            (current.status === "expired" && (current.tid || current.approvalStartedAt || prior.paymentKey || prior.processingStartedAt)) ||
-            (current.status === "declined" && (!current.tid || !current.resultCode || current.resultCode === "0000" ||
-              !current.approvalStartedAt || prior.paymentKey !== current.tid || prior.failureCode !== "APPROVAL_DECLINED")) ||
-            (current.status === "canceled" && (!current.tid || !current.canceledAt || !current.approvedAt ||
-              !current.cancelStartedAt || prior.paymentKey !== current.tid || prior.niceAutoCancel?.status !== "succeeded"))
-          ) {
-            throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
           }
         }
 
