@@ -66,15 +66,12 @@ export default async function ContactPage({ searchParams }: { searchParams: Prom
               </div>
             </div>
             <a className={buttonClassName({ className: "min-h-11 max-w-full justify-self-start" })} href="#inquiry-form">
-              <span className="text-safe-wrap min-w-0">온라인 문의 양식으로 이동</span>
+              <span className="text-safe-wrap min-w-0">온라인 문의 영역으로 이동</span>
               <LineIcon name="arrow-right" size={16} className="shrink-0" />
             </a>
           </div>
         </section>
         <section id="inquiry-form" tabIndex={-1} aria-labelledby="inquiry-heading" className="min-w-0 max-w-[60rem] scroll-mt-6 border-t border-border pt-4">
-          <h2 id="inquiry-heading" className="text-[1.75rem] font-bold tracking-[-0.025em]">
-            문의 내용을 남겨 주세요
-          </h2>
           <PublicInquiryForm key={initialKind} initialKind={initialKind} phoneFallback={contact.phone} />
         </section>
       </div>

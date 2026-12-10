@@ -12,6 +12,14 @@ const namePattern = /^(?:\p{L}\p{M}*)+(?:[ \p{Zs}'’·・‐-]+(?:\p{L}\p{M}*)+
 const incompleteHangul = /[\u1100-\u11FF\u3130-\u318F\uA960-\uA97F\uD7B0-\uD7FF\uFFA0-\uFFDC]/u;
 const phonePattern = /^(?:(?:010|070)[0-9]{8}|02[0-9]{7,8}|0(?:3[1-3]|4[1-4]|5[1-5]|6[1-4])[0-9]{7,8}|050[0-9]{8,9}|1[4568][0-9]{6})$/;
 const emailPattern = /^[a-z0-9!#$%&'*+/=?^_{}|~\x60-]+(?:\.[a-z0-9!#$%&'*+/=?^_{}|~\x60-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$/i;
+export function isPublicInquiryPhone(phone: string): boolean {
+  return phone.length <= inquiryPhoneMaxLength && !/[^0-9]/.test(phone) && phonePattern.test(phone);
+}
+
+export function isPublicInquiryEmail(email: string): boolean {
+  return email.length <= inquiryEmailMaxLength && emailPattern.test(email) && email.indexOf("@") <= 64;
+}
+
 export function validatePublicInquiryInput(raw: unknown) {
   const keys = ["kind", "name", "phone", "email", "message", "privacyConsent", "website"];
   const e: Errors = {};
@@ -30,12 +38,12 @@ export function validatePublicInquiryInput(raw: unknown) {
     e.name = "이름은 완성된 글자로 입력해 주세요. 공백, 하이픈, 아포스트로피, 가운뎃점은 사용할 수 있습니다.";
   if (
     (raw.phone !== undefined && typeof raw.phone !== "string") ||
-    (phone && (phone.length > inquiryPhoneMaxLength || /[^0-9]/.test(phone) || !phonePattern.test(phone)))
+    (phone && !isPublicInquiryPhone(phone))
   )
     e.phone = "국내 전화번호의 식별번호와 자릿수를 확인해 주세요. 하이픈 없이 숫자만 입력해 주세요.";
   if (
     (raw.email !== undefined && typeof raw.email !== "string") ||
-    (email && (email.length > inquiryEmailMaxLength || !emailPattern.test(email) || email.indexOf("@") > 64))
+    (email && !isPublicInquiryEmail(email))
   )
     e.email = "이메일을 이름@example.com 형식으로 입력해 주세요.";
   if (!phone && !email && !e.phone && !e.email) e.contact = "전화번호 또는 이메일 중 하나 이상 입력해 주세요.";
