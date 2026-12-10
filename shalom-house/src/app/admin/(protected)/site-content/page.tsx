@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { buttonClassName } from "@/components/ui/button";
+import { inquiryEmailSettingsPath } from "@/features/inquiries/inquiry-email-settings";
 import { AdminPageHeader } from "@/components/admin/admin-page-header";
 import { getCurrentAdmin } from "@/features/admin-auth/admin-auth.service";
 import { hasAdminPermission } from "@/features/admin-auth/admin-authorization";
@@ -75,6 +77,13 @@ export default async function SiteContentPage() {
             </div>
           </section>
         ))}
+        <section className="admin-section">
+          <h2 className="text-heading font-bold">문의 답변 이메일 설정</h2>
+          <p className="mt-2 text-muted-foreground">공식 이메일과 회신 주소를 관리합니다. 발송 서비스는 미연동 상태입니다.</p>
+          <div className="mt-4">
+            <Link className={buttonClassName()} href={inquiryEmailSettingsPath}>이메일 설정 편집</Link>
+          </div>
+        </section>
         <section className="admin-section">
           <h2 className="text-heading font-bold">함께하는 사람들</h2>
           <p className="mt-2 text-muted-foreground">
