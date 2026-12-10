@@ -1,5 +1,6 @@
 "use client";
 import { useState, type FormEvent } from "react";
+import { Button } from "@/components/ui/button";
 import { inquiryStatusLabels, type InquiryStatus } from "@/features/inquiries/inquiry.types";
 import { useAdminUnsavedChangesGuard } from "@/lib/use-admin-unsaved-changes-guard";
 type ResponseBody = { error?: string; fieldErrors?: Record<string, string>; redirectTo?: string };
@@ -10,7 +11,7 @@ export function AdminInquiryUpdateForm({
   initialStatus,
   initialInternalNote,
 }: {
-  id: string;
+  id?: string;
   returnTo?: string;
   expectedUpdatedAt: string;
   initialStatus: InquiryStatus;
@@ -31,7 +32,7 @@ export function AdminInquiryUpdateForm({
   const [message, setMessage] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const { navigateAfterSave } = useAdminUnsavedChangesGuard(
-    status !== initialStatus || note !== initialInternalNote,
+    Boolean(id) && (status !== initialStatus || note !== initialInternalNote),
   );
   const clearError = (key: string) =>
     setErrors((current) => {
@@ -42,7 +43,7 @@ export function AdminInquiryUpdateForm({
     });
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!confirmed || busy) return;
+    if (!id || !confirmed || busy) return;
     setBusy(true);
     setErrors({});
     setMessage("");
@@ -129,6 +130,8 @@ export function AdminInquiryUpdateForm({
           className="mt-2 block w-full min-w-0 rounded-control border border-border-strong bg-background px-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
         />
         <p id="inquiry-internal-note-help" className="mt-2 text-small font-bold">
+          내부 메모는 관리자만 확인할 수 있으며 문의자에게 전달되지 않습니다.
+          <br />
           내부 메모에도 주민등록번호, 계좌·카드번호, 건강·장애 정보와 입소자 개인정보를 기록하지 마세요.
         </p>
         {errors.internalNote && (
@@ -159,13 +162,19 @@ export function AdminInquiryUpdateForm({
           </p>
         )}
       </div>
-      <button
-        type="submit"
-        disabled={busy}
-        className="min-h-12 rounded-control bg-primary px-5 py-2 font-bold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
-      >
-        저장
-      </button>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
+        <p id="inquiry-save-help" className="text-safe-wrap text-small text-muted-foreground" aria-live="polite">
+          {!id ? "디자인 미리보기에서는 저장할 수 없습니다." : busy ? "변경사항을 저장하고 있습니다." : !confirmed ? "확인란을 선택하면 변경사항을 저장할 수 있습니다." : ""}
+        </p>
+        <Button
+          type="submit"
+          disabled={!id || !confirmed || busy}
+          aria-describedby="inquiry-save-help"
+          className="shrink-0"
+        >
+          {busy ? "저장 중…" : "변경사항 저장"}
+        </Button>
+      </div>
       {message ? <p role="alert" className="border-l-4 border-danger bg-danger-soft p-4 font-semibold text-danger">{message}</p> : null}
     </form>
   );
