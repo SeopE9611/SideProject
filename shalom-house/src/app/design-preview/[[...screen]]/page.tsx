@@ -4,6 +4,8 @@ import Link from "next/link";
 import { AdminFilterResetLink } from "@/components/admin/admin-filter-reset-link";
 import Image from "next/image";
 import { notFound } from "next/navigation";
+import { AdminInquiryEmailSettingsEditor } from "@/components/admin/admin-inquiry-email-settings-editor";
+import { defaultInquiryEmailSettings } from "@/features/inquiries/inquiry-email-settings";
 import { AdminWorkbench } from "@/components/admin/admin-workbench";
 import { AdminDashboard } from "@/components/admin/admin-dashboard";
 import { AdminPageHeader } from "@/components/admin/admin-page-header";
@@ -94,7 +96,8 @@ export default async function DesignPreview({
     const contentArea = screen[1];
     if ((contentArea && !modules[contentArea]) || screen.length > 4 || (screen[3] && screen[3] !== "edit")) notFound();
     const record = records.find((row) => row.id === screen[2]);
-    if (screen[2] && screen[2] !== "new" && !record) notFound();
+    const isEmailSettings = contentArea === "site-content" && screen[2] === "inquiry-email-settings" && screen.length === 3;
+    if (screen[2] && screen[2] !== "new" && !record && !isEmailSettings) notFound();
     const base = `/design-preview/admin/${contentArea}`;
     const isEditor = screen[2] === "new" || screen[3] === "edit";
     return (
@@ -103,6 +106,14 @@ export default async function DesignPreview({
         <AdminWorkbench operator="홍길동 · 테스트 담당자" permissions={permissions} preview>
           {!contentArea ? (
             <AdminDashboard contentTasks={contentTasks} operationTasks={operationTasks} canCreate preview />
+          ) : isEmailSettings ? (
+            <AdminInquiryEmailSettingsEditor
+              content={defaultInquiryEmailSettings}
+              updatedAt={null}
+              audit={[]}
+              backHref={base}
+              preview
+            />
           ) : isEditor ? (
             <div className="admin-editor-layout">
               <AdminFormPageHeader
