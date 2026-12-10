@@ -1,7 +1,7 @@
 "use client";
 
 import { AdminDraftPdf, draftPdfRecoveryMessage, saveDraftPdf, type DraftPdf, type DraftPdfChange } from "./admin-draft-pdf";
-import Link from "next/link";
+import { Button } from "@/components/ui/button";
 import { AdminNewsRichEditor } from "./admin-news-rich-editor";
 import { newsBodyToDocument, type NewsBodyDocument } from "@/features/news/news.rich-text";
 import { AdminStickyFormActions } from "./admin-sticky-form-actions";
@@ -107,7 +107,9 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
   const [fieldErrors, setFieldErrors] = useState<AdminNewsDraftFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pendingAction, setPendingAction] = useState<"save" | "publish" | null>(null);
+  const isSubmitting = pendingAction !== null;
+  const canPublishOnCreate = props.mode === "create" && props.simpleManagement === true;
   const [bodyDocument, setBodyDocument] = useState<unknown>(undefined);
 
   const [imageUploading, setImageUploading] = useState(false);
@@ -124,7 +126,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
     const form = event.currentTarget;
     const formData = new FormData(form);
     const input = {
-      publishImmediately: !pdfChange && props.mode === "create" && props.simpleManagement === true && (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "publish",
+      publishImmediately: !pdfChange && canPublishOnCreate && (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "publish",
       category: formData.get("category"),
       title: formData.get("title"),
       ...(!props.simpleManagement ? {
@@ -145,7 +147,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
     }
 
     setFieldErrors({});
-    setIsSubmitting(true);
+    setPendingAction(input.publishImmediately ? "publish" : "save");
     try {
       const response = await fetch(
         props.mode === "create" ? "/api/admin/news" : `/api/admin/news/${encodeURIComponent(props.postId)}`,
@@ -213,7 +215,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
-      setIsSubmitting(false);
+      setPendingAction(null);
     }
   }
 
@@ -392,29 +394,26 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
       ) : attachment ? (
         <p className="break-words text-small">현재 첨부 PDF · {attachment.originalFileName}</p>
       ) : null}
-      {props.mode === "create" && props.simpleManagement && pdfChange ? (
+      {canPublishOnCreate && pdfChange ? (
         <p className="text-small text-muted-foreground">PDF를 첨부하려면 임시저장 후 상세 화면에서 게시해 주세요.</p>
       ) : null}
       </fieldset>
-      <AdminStickyFormActions>
-        <button
+      <AdminStickyFormActions cancelHref={props.mode === "create" ? "/admin/news" : `/admin/news/${props.postId}`}>
+        {/* 암묵적 Enter 제출은 첫 번째 제출 버튼인 임시저장을 사용합니다. */}
+        <Button
           type="submit"
+          variant={canPublishOnCreate ? "secondary" : "primary"}
           disabled={isSubmitting || imageUploading || Boolean(pdfError)}
-          className="inline-flex min-h-12 items-center justify-center rounded-control bg-primary px-6 py-2 font-bold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {isSubmitting ? "저장 중…" : props.mode === "create" ? "임시저장" : "변경 사항 저장"}
-        </button>
-        {props.mode === "create" && props.simpleManagement ? (
-          <button type="submit" value="publish" disabled={isSubmitting || Boolean(pdfChange) || imageUploading || Boolean(pdfError)} className="inline-flex min-h-12 items-center justify-center rounded-control bg-primary px-6 py-2 font-bold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60">
-            {isSubmitting ? "저장 중…" : "게시하기"}
-          </button>
+          {props.mode === "create"
+            ? pendingAction === "save" ? "임시저장 중…" : "임시저장"
+            : pendingAction === "save" ? "저장 중…" : "변경 사항 저장"}
+        </Button>
+        {canPublishOnCreate ? (
+          <Button type="submit" value="publish" disabled={isSubmitting || Boolean(pdfChange) || imageUploading || Boolean(pdfError)}>
+            {pendingAction === "publish" ? "게시 중…" : "게시하기"}
+          </Button>
         ) : null}
-        <Link
-          href={props.mode === "create" ? "/admin/news" : `/admin/news/${props.postId}`}
-          className="inline-flex min-h-12 items-center rounded-control border border-border-strong px-6 py-2 font-bold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-        >
-          취소
-        </Link>
       </AdminStickyFormActions>
     </form>
   );

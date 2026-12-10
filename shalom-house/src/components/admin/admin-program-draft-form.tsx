@@ -2,7 +2,7 @@
 import { AdminNewsRichEditor } from "./admin-news-rich-editor";
 import { newsBodyToDocument, type NewsBodyDocument } from "@/features/news/news.rich-text";
 import { AdminDraftPdf, draftPdfRecoveryMessage, saveDraftPdf, type DraftPdf, type DraftPdfChange } from "./admin-draft-pdf";
-import Link from "next/link";
+import { Button } from "@/components/ui/button";
 import { AdminStickyFormActions } from "./admin-sticky-form-actions";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
@@ -310,20 +310,10 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
         <p className="break-words text-small">현재 첨부 PDF · {attachment.originalFileName}</p>
       ) : null}
       </fieldset>
-      <AdminStickyFormActions>
-        <button
-          type="submit"
-          disabled={busy || imageUploading || Boolean(pdfError)}
-          className="inline-flex min-h-12 items-center justify-center rounded-control bg-primary px-6 py-2 font-bold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {busy ? "저장 중…" : props.mode === "create" ? "프로그램 초안 저장" : "변경 사항 저장"}
-        </button>
-        <Link
-          href={props.mode === "create" ? "/admin/programs" : `/admin/programs/${props.programId}`}
-          className="inline-flex min-h-12 items-center rounded-control border border-border-strong px-6 py-2 font-bold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-        >
-          취소
-        </Link>
+      <AdminStickyFormActions cancelHref={props.mode === "create" ? "/admin/programs" : `/admin/programs/${props.programId}`}>
+        <Button type="submit" disabled={busy || imageUploading || Boolean(pdfError)}>
+          {busy ? "저장 중…" : props.mode === "create" ? "초안 저장" : "변경 사항 저장"}
+        </Button>
       </AdminStickyFormActions>
     </form>
   );
