@@ -251,12 +251,15 @@ async function handle(req: Request) {
             status: "paid",
             tid,
             niceOrderId: orderId,
-            approvedAt: pick(approved, "approvedAt", "ApprovedAt") || now.toISOString(),
+            approvedAt:
+              pick(approved, "approvedAt", "ApprovedAt") ||
+              niceSessionApprovalEvidence(approved).approvedAt?.toISOString() ||
+              now.toISOString(),
             cardDisplayName: card?.displayName || null,
             cardCompany: card?.issuerName || null,
             cardLabel: card?.cardName || null,
             niceCard: card,
-            rawSummary: approved,
+            rawSummary: { orderId, totalAmount: amount, resultCode: "0000" },
             total: amount,
           },
         },

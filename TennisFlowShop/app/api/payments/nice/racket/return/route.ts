@@ -478,7 +478,7 @@ async function handleNiceRacketReturn(req: Request) {
               updatedAt: new Date(),
               niceAutoCancel: {
                 attemptedAt: new Date(),
-                resultCode: "ERROR",
+                resultCode: "AUTO_CANCEL_REQUEST_ERROR",
                 resultMsg: cancelError?.message || "자동 취소 중 오류가 발생했습니다.",
                 status: "failed",
               },
