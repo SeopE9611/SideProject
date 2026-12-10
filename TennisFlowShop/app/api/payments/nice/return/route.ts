@@ -1,3 +1,4 @@
+import { hasNiceSessionApprovalEvidence, niceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
 import { createOrder } from "@/app/features/orders/api/handlers";
 import clientPromise from "@/lib/mongodb";
 import { niceOrderWriteFilter, nicePaymentUpdatePipeline } from "@/lib/payments/nice/order-write-guard";
@@ -198,7 +199,7 @@ async function handleNiceReturn(req: Request) {
         return redirectApprovedSession(req, latest);
       }
 
-      if (latest?.status === "processing" && latest.niceApprovedRaw?.resultCode === "0000") {
+      if (latest?.status === "processing" && hasNiceSessionApprovalEvidence(latest)) {
         // Approval evidence may survive a failed final session write. Never
         // approve/create again: resolve the existing order by its idempotency key.
         const recovered = await db.collection("orders").findOne({ idemKey: `nice:${orderId}` }).catch(() => null);
@@ -232,7 +233,7 @@ async function handleNiceReturn(req: Request) {
     }
     if (session.expiresAt && session.expiresAt.getTime() < now.getTime()) {
       await col.updateOne(
-        { _id: session._id },
+        { _id: session._id, status: "ready" },
         {
           $set: {
             status: "failed",
@@ -313,7 +314,6 @@ async function handleNiceReturn(req: Request) {
             failureStage: "verify_auth",
             failureCode: "AUTH_FAILED",
             failureMessage: authResultMsg || "인증 결제에 실패했습니다.",
-            niceAuthRaw: raw,
             updatedAt: new Date(),
           },
         },
@@ -342,7 +342,6 @@ async function handleNiceReturn(req: Request) {
             failureStage: "verify_auth",
             failureCode: "AUTH_FAILED",
             failureMessage: "인증 응답 필수값 검증에 실패했습니다.",
-            niceAuthRaw: raw,
             updatedAt: new Date(),
           },
         },
@@ -364,7 +363,6 @@ async function handleNiceReturn(req: Request) {
             failureStage: "verify_auth",
             failureCode: "AMOUNT_MISMATCH",
             failureMessage: "결제 금액 검증에 실패했습니다.",
-            niceAuthRaw: raw,
             updatedAt: new Date(),
           },
         },
@@ -384,7 +382,6 @@ async function handleNiceReturn(req: Request) {
             failureStage: "approve_payment",
             failureCode: "APPROVE_FAILED",
             failureMessage: "결제 승인 설정이 올바르지 않습니다.",
-            niceAuthRaw: raw,
             updatedAt: new Date(),
           },
         },
@@ -393,6 +390,12 @@ async function handleNiceReturn(req: Request) {
       return redirect303(req, toFailUrl("APPROVE_FAILED", "결제 승인 설정이 올바르지 않습니다."));
     }
 
+    if (session.niceApprovalEvidence) return redirectPaymentConflict(req);
+    const approvalClaim = await col.updateOne(
+      { _id: session._id, status: "processing" },
+      { $set: { paymentKey: tid, updatedAt: new Date() } },
+    );
+    if (!approvalClaim.matchedCount) return redirectPaymentConflict(req);
     let approvedRaw = session.niceApprovedRaw;
     if (!approvedRaw || Object.keys(approvedRaw).length === 0) {
       try {
@@ -430,7 +433,6 @@ async function handleNiceReturn(req: Request) {
               failureStage: "approve_payment",
               failureCode: "APPROVE_FAILED",
               failureMessage: error?.message || "승인 처리에 실패했습니다.",
-              niceAuthRaw: raw,
               updatedAt: new Date(),
             },
           },
@@ -459,8 +461,7 @@ async function handleNiceReturn(req: Request) {
             failureStage: "approve_payment",
             failureCode: "APPROVE_FAILED",
             failureMessage: resultMsg,
-            niceAuthRaw: raw,
-            niceApprovedRaw: approvedRaw,
+            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
             updatedAt: new Date(),
           },
         },
@@ -483,8 +484,8 @@ async function handleNiceReturn(req: Request) {
     });
 
     // Preserve approval evidence even if downstream session recording fails.
-    const approvalEvidence = await col.updateOne({ _id: session._id }, { $set: {
-      niceAuthRaw: raw, niceApprovedRaw: approvedRaw, updatedAt: new Date(),
+    const approvalEvidence = await col.updateOne({ _id: session._id, status: "processing", paymentKey: tid }, { $set: {
+      niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw), updatedAt: new Date(),
     } }).catch(() => null);
     if (!approvalEvidence?.matchedCount) return redirectPaymentConflict(req);
     const idemKey = `nice:${orderId}`;
@@ -554,8 +555,7 @@ async function handleNiceReturn(req: Request) {
               failureStage,
               failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
               failureMessage,
-              niceAuthRaw: raw,
-              niceApprovedRaw: approvedRaw,
+              niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
               updatedAt: new Date(),
               niceAutoCancel: {
                 attemptedAt: new Date(),
@@ -590,8 +590,7 @@ async function handleNiceReturn(req: Request) {
               failureStage,
               failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
               failureMessage,
-              niceAuthRaw: raw,
-              niceApprovedRaw: approvedRaw,
+              niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
               updatedAt: new Date(),
               niceAutoCancel: {
                 attemptedAt: new Date(),
@@ -699,8 +698,7 @@ async function handleNiceReturn(req: Request) {
               $set: {
                 status: "approved",
                 mongoOrderId: recoveredMongoOrderId,
-                niceAuthRaw: raw,
-                niceApprovedRaw: approvedRaw,
+                niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
                 confirmedPaymentSummary: {
                   orderId,
                   method: pick(approvedRaw, "payMethod", "PayMethod") || "card",
@@ -735,8 +733,7 @@ async function handleNiceReturn(req: Request) {
               failureStage: "create_order_after_approve",
               failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
               failureMessage,
-              niceAuthRaw: raw,
-              niceApprovedRaw: approvedRaw,
+              niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
               confirmedPaymentSummary: {
                 orderId,
                 method: pick(approvedRaw, "payMethod", "PayMethod") || "card",
@@ -888,8 +885,7 @@ async function handleNiceReturn(req: Request) {
             } : {}),
             status: "approved",
             mongoOrderId,
-            niceAuthRaw: raw,
-            niceApprovedRaw: approvedRaw,
+            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
             confirmedPaymentSummary: {
               orderId,
               method: pick(approvedRaw, "payMethod", "PayMethod") || "card",
@@ -954,7 +950,7 @@ async function handleNiceReturn(req: Request) {
       if (persistedMongoOrderId) {
         await col.updateOne({ _id: session._id }, { $set: {
           status: "approved", mongoOrderId: persistedMongoOrderId,
-          niceAuthRaw: raw, niceApprovedRaw: approvedRaw,
+          niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
           failureCode: PAYMENT_STATE_CONFLICT, failureStage: "create_order_after_approve",
           failureMessage: "주문 영속화 이후 내부 기록 실패: 결제 상태 확인 필요",
           updatedAt: new Date(),

@@ -144,11 +144,9 @@ export type TossPaymentSession = {
     orderId: string;
     returnUrl: string;
     goodsName?: string;
-    buyerName?: string;
-    buyerTel?: string;
-    buyerEmail?: string;
   };
-  niceAuthRaw?: Record<string, string>;
+  niceApprovalEvidence?: { resultCode: string | null; approvedAt?: Date };
+  // 구버전 세션의 승인 복구 전용. 신규 세션에는 원본을 기록하지 않는다.
   niceApprovedRaw?: Record<string, string>;
   niceAutoCancel?: {
     attemptedAt: Date;
