@@ -255,7 +255,7 @@ export default function PaymentLifecyclePreview() {
   const actions = (
     <div className={actionRow}>
       {canPay(selectedRow) && <>
-        <Button variant="outline" className="text-destructive dark:text-red-300 dark:hover:text-red-200 dark:focus-visible:text-red-200" onClick={(event) => openModal("cancel", event.currentTarget)}>신청 취소</Button>
+        <Button variant="outline" className="text-destructive dark:border-destructive/70 dark:text-foreground dark:hover:bg-destructive/10" onClick={(event) => openModal("cancel", event.currentTarget)}>신청 취소</Button>
         {screen === "resume" && <Button variant="outline" onClick={(event) => openModal("start", event.currentTarget)}>새로 신청하기</Button>}
         <Button variant="highlight" onClick={(event) => openModal("payment", event.currentTarget)}>카드 결제 이어가기 <ArrowRight /></Button>
       </>}
@@ -474,7 +474,7 @@ export default function PaymentLifecyclePreview() {
           </div> : <DialogFooter>
             <Button variant="outline" onClick={() => setModal(null)}>돌아가기</Button>
             <Button variant={modal === "cancel" ? "destructive" : "default"}
-              className={modal === "cancel" ? "dark:bg-red-300 dark:text-red-950 dark:hover:bg-red-200 dark:focus-visible:text-red-950" : undefined}
+              className={modal === "cancel" ? "dark:border dark:border-destructive/70 dark:bg-destructive/20 dark:text-foreground dark:hover:bg-destructive/30" : undefined}
               onClick={() => {
               if (modal === "start" && (canPay(selectedRow) || category(selectedRow) === "ended")) {
                 if (canPay(selectedRow)) update(selected, { status: "abandoned", minutes: 0 });
