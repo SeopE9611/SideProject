@@ -477,42 +477,61 @@ export default function PaymentLifecyclePreview() {
         {screen === "new" && <div className="mt-2">{renderScreen()}</div>}
       </div>
       {modal !== null && (
-        <Dialog open onOpenChange={(open) => { if (!open) closeModal(); }}>
-          <DialogContent onCloseAutoFocus={(event) => event.preventDefault()}>
-            <DialogHeader>
-              <DialogTitle>{modal === "payment" ? "가상 카드 결제" : modal === "start" ? "새로 신청할까요?" : "이 신청을 취소할까요?"}</DialogTitle>
-              <DialogDescription>
-                {modal === "payment" ? `${selectedRow.type} · ${selectedRow.name} · 결제 예정 금액 ${money(selectedRow.amount)} · 남은 결제 시간 ${selectedRow.minutes}분`
-                  : modal === "start" ? "새 신청에서는 상품과 예약 가능 시간을 다시 확인합니다. 기존 미결제 신청은 종료합니다."
-                    : "신청을 취소하면 이 신청의 결제를 이어갈 수 없어요."}
-              </DialogDescription>
-            </DialogHeader>
-            {modal === "payment" ? <div className="grid grid-cols-1 gap-2 bp-sm:grid-cols-2">
-              <Button variant="outline" onClick={() => result("interrupted")}>결제 중단</Button>
-              <Button variant="outline" onClick={() => result("failed")}>미승인 확인</Button>
-              <Button variant="outline" onClick={() => result("checking")}>승인 결과 미확정</Button>
-              <Button variant="highlight" onClick={() => result("paid")}>결제 성공</Button>
-            </div> : <DialogFooter>
-              <Button variant="outline" onClick={() => closeModal()}>돌아가기</Button>
-              <Button variant={modal === "cancel" ? "destructive" : "default"}
-                className={modal === "cancel" ? "hover:bg-destructive hover:shadow-md dark:border dark:border-destructive/70 dark:bg-destructive/20 dark:text-foreground dark:hover:bg-destructive/30 dark:hover:shadow-sm" : undefined}
-                onClick={() => {
-                if (modal === "start" && (canPay(selectedRow) || category(selectedRow) === "ended")) {
-                  closeModal("new", () => {
-                    if (canPay(selectedRow)) update(selected, { status: "abandoned", minutes: 0 });
-                    setDraftName("");
-                    setDraftReservation("");
-                    setDraftOffer(Math.max(0, offers.findIndex((offer) => offer.type === selectedRow.type)));
-                  });
-                } else if (modal === "cancel" && canPay(selectedRow)) {
-                  closeModal("result", () => update(selected, { status: "abandoned", minutes: 0 }));
-                } else {
-                  closeModal();
+        <div onClickCapture={(event) => {
+          if (event.button !== 0 || event.ctrlKey ||
+              !(event.target instanceof Element) || !event.target.matches('[data-slot="dialog-overlay"]')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          closeModal();
+        }}>
+          <Dialog open onOpenChange={(open) => { if (!open) closeModal(); }}>
+            <DialogContent
+              onCloseAutoFocus={(event) => event.preventDefault()}
+              onPointerDownOutside={(event) => {
+                // Keep the overlay mounted until click so the input cannot reach the page beneath it.
+                event.preventDefault();
+                const pointer = event.detail.originalEvent;
+                if (pointer.pointerType !== "touch" && pointer.button === 0 && !pointer.ctrlKey &&
+                    pointer.target instanceof Element && pointer.target.matches('[data-slot="dialog-overlay"]')) {
+                  pointer.preventDefault();
                 }
-              }}>{modal === "start" ? "새 입력 시작" : "신청 취소"}</Button>
-            </DialogFooter>}
-          </DialogContent>
-        </Dialog>
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>{modal === "payment" ? "가상 카드 결제" : modal === "start" ? "새로 신청할까요?" : "이 신청을 취소할까요?"}</DialogTitle>
+                <DialogDescription>
+                  {modal === "payment" ? `${selectedRow.type} · ${selectedRow.name} · 결제 예정 금액 ${money(selectedRow.amount)} · 남은 결제 시간 ${selectedRow.minutes}분`
+                    : modal === "start" ? "새 신청에서는 상품과 예약 가능 시간을 다시 확인합니다. 기존 미결제 신청은 종료합니다."
+                      : "신청을 취소하면 이 신청의 결제를 이어갈 수 없어요."}
+                </DialogDescription>
+              </DialogHeader>
+              {modal === "payment" ? <div className="grid grid-cols-1 gap-2 bp-sm:grid-cols-2">
+                <Button variant="outline" onClick={() => result("interrupted")}>결제 중단</Button>
+                <Button variant="outline" onClick={() => result("failed")}>미승인 확인</Button>
+                <Button variant="outline" onClick={() => result("checking")}>승인 결과 미확정</Button>
+                <Button variant="highlight" onClick={() => result("paid")}>결제 성공</Button>
+              </div> : <DialogFooter>
+                <Button variant="outline" onClick={() => closeModal()}>돌아가기</Button>
+                <Button variant={modal === "cancel" ? "destructive" : "default"}
+                  className={modal === "cancel" ? "hover:bg-destructive hover:shadow-md dark:border dark:border-destructive/70 dark:bg-destructive/20 dark:text-foreground dark:hover:bg-destructive/30 dark:hover:shadow-sm" : undefined}
+                  onClick={() => {
+                  if (modal === "start" && (canPay(selectedRow) || category(selectedRow) === "ended")) {
+                    closeModal("new", () => {
+                      if (canPay(selectedRow)) update(selected, { status: "abandoned", minutes: 0 });
+                      setDraftName("");
+                      setDraftReservation("");
+                      setDraftOffer(Math.max(0, offers.findIndex((offer) => offer.type === selectedRow.type)));
+                    });
+                  } else if (modal === "cancel" && canPay(selectedRow)) {
+                    closeModal("result", () => update(selected, { status: "abandoned", minutes: 0 }));
+                  } else {
+                    closeModal();
+                  }
+                }}>{modal === "start" ? "새 입력 시작" : "신청 취소"}</Button>
+              </DialogFooter>}
+            </DialogContent>
+          </Dialog>
+        </div>
       )}
     </section>
   );
