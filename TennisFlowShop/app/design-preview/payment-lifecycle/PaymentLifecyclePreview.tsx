@@ -12,7 +12,7 @@ import { PriceSummary } from "@/components/public/PriceSummary";
 type Status = "waiting" | "paid" | "interrupted" | "failed" | "checking" | "expired" | "abandoned" | "transfer";
 type Reservation = { time: string; hold: boolean };
 type Offer = { type: string; name: string; amount: number; facts: [string, string][]; reservation?: Reservation };
-type Transaction = Offer & { id: string; status: Status; minutes: number };
+type Transaction = Offer & { id: string; method: "card" | "bank"; status: Status; minutes: number };
 type Screen = "resume" | "result" | "list" | "detail" | "adminList" | "adminDetail" | "new";
 type Modal = "payment" | "cancel" | "start";
 type Filter = "work" | "temporary" | "review" | "transfer" | "ended";
@@ -50,18 +50,22 @@ const filters: [Filter, string][] = [
 
 const fixtureId = "PAY-1048";
 const initial: Transaction[] = [
-  { ...offers[0], id: fixtureId, status: "interrupted", minutes: 18 },
-  { ...offers[5], id: "PAY-1047", status: "paid", minutes: 0 },
-  { ...offers[4], id: "PAY-1046", status: "checking", minutes: 8 },
-  { ...offers[1], id: "PAY-1045", status: "transfer", minutes: 0 },
-  { ...offers[2], id: "PAY-1044", status: "expired", minutes: 0 },
+  { ...offers[0], id: fixtureId, method: "card", status: "interrupted", minutes: 18 },
+  { ...offers[5], id: "PAY-1047", method: "card", status: "paid", minutes: 0 },
+  { ...offers[4], id: "PAY-1046", method: "card", status: "checking", minutes: 8 },
+  { ...offers[1], id: "PAY-1045", method: "bank", status: "transfer", minutes: 0 },
+  { ...offers[2], id: "PAY-1044", method: "card", status: "expired", minutes: 0 },
 ];
 const money = (amount: number) => `${amount.toLocaleString("ko-KR")}원`;
 const surface = "rounded-2xl border border-border bg-card";
 const detailGrid = "grid gap-5 lg:grid-cols-[minmax(0,1fr)_19rem] lg:items-start";
 const actionRow = "flex flex-col gap-2 bp-sm:flex-row bp-sm:flex-wrap bp-sm:justify-end [&_button]:min-h-11";
 const selectStyle = "min-h-10 w-full rounded-lg border border-border bg-background px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-const canPay = (row: Transaction) => row.minutes > 0 && ["waiting", "interrupted", "failed"].includes(row.status);
+const methodLabel = (row: Transaction) => row.method === "bank" ? "무통장입금" : "카드 / 간편결제";
+const scenarioStatuses = (row: Transaction): Status[] => row.method === "bank"
+  ? ["transfer", "paid"]
+  : (Object.keys(states) as Status[]).filter((status) => status !== "transfer");
+const canPay = (row: Transaction) => row.method === "card" && row.minutes > 0 && ["waiting", "interrupted", "failed"].includes(row.status);
 const category = (row: Transaction): Filter => {
   if (row.status === "paid") return "work";
   if (row.status === "transfer") return "transfer";
@@ -99,7 +103,7 @@ function TransactionFacts({ row }: { row: Transaction }) {
   return <Facts items={[
     ...row.facts,
     ...(row.reservation ? [[reservationLabel, row.reservation.time], ["예약 상태", reservationState]] as [string, string][] : []),
-    ["결제수단", row.status === "transfer" ? "무통장입금" : "카드 / 간편결제"],
+    ["결제수단", methodLabel(row)],
   ]} />;
 }
 
@@ -126,6 +130,26 @@ function adminMessage(row: Transaction) {
   }
 }
 
+function focusWhenVisible(resolve: () => HTMLElement | null, onFocused: () => void) {
+  let frame = 0;
+  let attempts = 0;
+
+  function tryFocus() {
+    const target = resolve();
+    if (target?.isConnected && target.getClientRects().length && !target.closest("[hidden], [inert]")) {
+      target.focus();
+      if (document.activeElement === target) {
+        onFocused();
+        return;
+      }
+    }
+    if (++attempts < 4) frame = requestAnimationFrame(tryFocus);
+  }
+
+  frame = requestAnimationFrame(tryFocus);
+  return () => cancelAnimationFrame(frame);
+}
+
 export default function PaymentLifecyclePreview() {
   const [rows, setRows] = useState(initial);
   const [screen, setScreen] = useState<Screen>("resume");
@@ -146,21 +170,28 @@ export default function PaymentLifecyclePreview() {
   const nextId = useRef(1049);
   const selectedRow = rows.find((row) => row.id === selected) ?? rows[0];
   const scenarioRow = rows.find((row) => row.id === scenario) ?? rows[0];
-  const info = states[selectedRow.status];
+  const bankPaid = selectedRow.method === "bank" && selectedRow.status === "paid";
+  const info = bankPaid ? {
+    ...states.paid,
+    heading: "입금이 확인됐어요",
+    copy: "무통장입금이 확인됐어요. 주문 내역에서 접수 정보와 진행 상황을 확인할 수 있어요.",
+  } : states[selectedRow.status];
 
   useEffect(() => {
-    if (!focusTarget.current) return;
-    const target = document.getElementById(focusTarget.current) ?? heading.current;
-    focusTarget.current = "";
-    target?.focus();
+    if (!focusTarget.current || focusAfterDialog.current) return;
+    return focusWhenVisible(() => document.getElementById(focusTarget.current) ?? heading.current, () => {
+      focusTarget.current = "";
+    });
   }, [screen, selected]);
 
   function navigate(next: Screen, id = selected, target = "preview-screen-heading") {
-    if (next === screen && id === selected) {
-      (document.getElementById(target) ?? heading.current)?.focus();
+    focusTarget.current = target || "preview-screen-heading";
+    if (next === screen && id === selected && !focusAfterDialog.current) {
+      focusWhenVisible(() => document.getElementById(focusTarget.current) ?? heading.current, () => {
+        focusTarget.current = "";
+      });
       return;
     }
-    focusTarget.current = target;
     setSelected(id);
     setScreen(next);
   }
@@ -170,6 +201,7 @@ export default function PaymentLifecyclePreview() {
   }
 
   function chooseScenario(status: Status) {
+    if (!scenarioStatuses(scenarioRow).includes(status)) return;
     const active = ["waiting", "interrupted", "failed"].includes(status);
     update(scenarioRow.id, {
       status,
@@ -209,7 +241,7 @@ export default function PaymentLifecyclePreview() {
     if (!draftName.trim() || (offer.reservation && !draftReservation)) return;
     const id = `PAY-${nextId.current++}`;
     setRows((previous) => [...previous, {
-      ...offer, name: draftName.trim(), id, status: "waiting", minutes: 30,
+      ...offer, name: draftName.trim(), id, method: "card", status: "waiting", minutes: 30,
       reservation: offer.reservation ? { time: draftReservation.replace("T", " "), hold: false } : undefined,
     }]);
     setScenario(id);
@@ -223,7 +255,7 @@ export default function PaymentLifecyclePreview() {
   const actions = (
     <div className={actionRow}>
       {canPay(selectedRow) && <>
-        <Button variant="outline" className="text-destructive" onClick={(event) => openModal("cancel", event.currentTarget)}>신청 취소</Button>
+        <Button variant="outline" className="text-destructive dark:text-red-300 dark:hover:text-red-200 dark:focus-visible:text-red-200" onClick={(event) => openModal("cancel", event.currentTarget)}>신청 취소</Button>
         {screen === "resume" && <Button variant="outline" onClick={(event) => openModal("start", event.currentTarget)}>새로 신청하기</Button>}
         <Button variant="highlight" onClick={(event) => openModal("payment", event.currentTarget)}>카드 결제 이어가기 <ArrowRight /></Button>
       </>}
@@ -239,7 +271,7 @@ export default function PaymentLifecyclePreview() {
         const id = `preview-${admin ? "admin" : "customer"}-${row.id}`;
         return (
           <li key={row.id} className="grid gap-3 py-3 bp-md:grid-cols-[minmax(0,1fr)_minmax(9rem,auto)_auto] bp-md:items-center">
-            <div className="min-w-0"><p className="break-words font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.id} · {row.type} · {amountLabel(row)} {money(row.amount)}</p></div>
+            <div className="min-w-0"><p className="break-words font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.id} · {row.type} · {methodLabel(row)} · {amountLabel(row)} {money(row.amount)}</p></div>
             <div className="space-y-1">
               <StateBadge status={row.status} />
               {admin && <p className="max-w-xs text-xs text-muted-foreground">{adminMessage(row)}</p>}
@@ -279,7 +311,7 @@ export default function PaymentLifecyclePreview() {
               {admin && <div className="space-y-2 border-t border-border pt-4">
                 <h3 className="font-semibold">확인 근거와 다음 조치</h3>
                 <p className="text-sm leading-relaxed">{adminMessage(selectedRow)}</p>
-                <p className="text-sm text-muted-foreground">{selectedRow.status === "checking" ? "승인 응답 미확정 · 거래번호와 결제 예정 금액으로 대사" : selectedRow.status === "paid" ? "승인 및 내부 반영 확인 완료" : "확인된 카드 승인 없음"}</p>
+                <p className="text-sm text-muted-foreground">{selectedRow.method === "bank" ? bankPaid ? "입금 및 내부 반영 확인 완료" : "입금 확인 대기" : selectedRow.status === "checking" ? "승인 응답 미확정 · 거래번호와 결제 예정 금액으로 대사" : selectedRow.status === "paid" ? "승인 및 내부 반영 확인 완료" : "확인된 카드 승인 없음"}</p>
               </div>}
             </Card>
             <aside className={`${surface} grid gap-4 p-5`} aria-label="결제 정보">
@@ -397,7 +429,7 @@ export default function PaymentLifecyclePreview() {
             </label>
             <label className="grid gap-1 text-xs font-medium">선택 거래 상태 재현
               <select className={selectStyle} value={scenarioRow.status} onChange={(event) => { chooseScenario(event.target.value as Status); setSelected(scenarioRow.id); }}>
-                {(Object.keys(states) as Status[]).map((status) => <option key={status} value={status}>{states[status].label}{status === "expired" ? " · 미승인 확인" : ""}</option>)}
+                {scenarioStatuses(scenarioRow).map((status) => <option key={status} value={status}>{states[status].label}{status === "expired" ? " · 미승인 확인" : ""}</option>)}
               </select>
             </label>
             <label className="grid gap-1 text-xs font-medium">가상 시간 · {scenarioRow.minutes}분 / 30분
@@ -406,12 +438,12 @@ export default function PaymentLifecyclePreview() {
             <label className="flex items-center gap-2 self-end pb-2 text-xs font-medium"><input type="checkbox" className="accent-primary focus-visible:ring-2 focus-visible:ring-ring" checked={readError} onChange={(event) => setReadError(event.target.checked)} /> 목록 조회 오류 재현</label>
           </div>
         </details>
-        <Tabs value={screen} onValueChange={(value) => { returnTarget.current = ""; setScreen(value as Screen); }}>
+        <Tabs value={screen} onValueChange={(value) => { returnTarget.current = ""; focusTarget.current = ""; setScreen(value as Screen); }}>
           <TabsList aria-label="비교할 화면" className="grid h-auto w-full grid-cols-2 gap-1 bp-sm:grid-cols-3 lg:grid-cols-6">
             {screens.map(([value, label]) => <TabsTrigger className="min-h-10 whitespace-normal" key={value} value={value}>{label}</TabsTrigger>)}
           </TabsList>
           {screens.map(([value]) => (
-            <TabsContent key={value} value={value}>{screen === value && renderScreen()}</TabsContent>
+            <TabsContent key={value} value={value} forceMount className="data-[state=inactive]:hidden">{screen === value && renderScreen()}</TabsContent>
           ))}
         </Tabs>
         {screen === "new" && <div className="mt-2">{renderScreen()}</div>}
@@ -419,13 +451,17 @@ export default function PaymentLifecyclePreview() {
       <Dialog open={modal !== null} onOpenChange={(open) => { if (!open) setModal(null); }}>
         <DialogContent onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (focusAfterDialog.current || focusTarget.current || !trigger.current?.isConnected) heading.current?.focus();
-          else trigger.current.focus();
+          const nextScreen = focusAfterDialog.current;
+          focusAfterDialog.current = false;
+          focusWhenVisible(
+            () => nextScreen ? heading.current : trigger.current?.isConnected ? trigger.current : heading.current,
+            () => { focusTarget.current = ""; },
+          );
         }}>
           <DialogHeader>
             <DialogTitle>{modal === "payment" ? "가상 카드 결제" : modal === "start" ? "새로 신청할까요?" : "이 신청을 취소할까요?"}</DialogTitle>
             <DialogDescription>
-              {modal === "payment" ? `${selectedRow.name} · ${money(selectedRow.amount)} · 남은 시간 ${selectedRow.minutes}분`
+              {modal === "payment" ? `${selectedRow.type} · ${selectedRow.name} · 결제 예정 금액 ${money(selectedRow.amount)} · 남은 결제 시간 ${selectedRow.minutes}분`
                 : modal === "start" ? "새 신청에서는 상품과 예약 가능 시간을 다시 확인합니다. 기존 미결제 신청은 종료합니다."
                   : "신청을 취소하면 이 신청의 결제를 이어갈 수 없어요."}
             </DialogDescription>
@@ -437,7 +473,9 @@ export default function PaymentLifecyclePreview() {
             <Button variant="highlight" onClick={() => result("paid")}>결제 성공</Button>
           </div> : <DialogFooter>
             <Button variant="outline" onClick={() => setModal(null)}>돌아가기</Button>
-            <Button variant={modal === "cancel" ? "destructive" : "default"} onClick={() => {
+            <Button variant={modal === "cancel" ? "destructive" : "default"}
+              className={modal === "cancel" ? "dark:bg-red-300 dark:text-red-950 dark:hover:bg-red-200 dark:focus-visible:text-red-950" : undefined}
+              onClick={() => {
               if (modal === "start" && (canPay(selectedRow) || category(selectedRow) === "ended")) {
                 if (canPay(selectedRow)) update(selected, { status: "abandoned", minutes: 0 });
                 setDraftName("");
