@@ -63,8 +63,7 @@ export function AdminTransparencyDraftForm({ mode, id, initial }: Props) {
         });
       }
       const result = (await response.json().catch(() => null)) as TransparencyFormResponse | null;
-      if (!result) throw new Error("invalid_json_response");
-      const redirectTo = result.redirectTo;
+      const redirectTo = result?.redirectTo;
       if (response.ok && typeof redirectTo === "string" && redirectTo) {
         navigateAfterSave(() => {
           router.push(redirectTo);
@@ -72,16 +71,20 @@ export function AdminTransparencyDraftForm({ mode, id, initial }: Props) {
         });
         return;
       }
-      const nextFieldErrors = result.fieldErrors ?? {};
+      const nextFieldErrors = result?.fieldErrors ?? {};
 
       setErrors(nextFieldErrors);
 
-      if (result.error === "edit_conflict") {
-        setFormError("다른 관리자가 수정했습니다. 새로고침 후 다시 시도해 주세요.");
+      if (result?.error === "edit_conflict") {
+        setFormError("다른 관리자가 먼저 수정했습니다. 입력 내용을 보관한 뒤 페이지를 새로고침해 주세요.");
+      } else if (result?.error === "not_found") {
+        setFormError("수정할 자료공개 문서를 찾을 수 없습니다.");
+      } else if (result?.error === "not_editable") {
+        setFormError("현재 게시 상태에서는 내용을 수정할 수 없습니다.");
       } else if (Object.keys(nextFieldErrors).length > 0) {
-        setFormError("입력 내용을 확인해 주세요.");
+        setFormError("확인이 필요한 입력 항목을 수정해 주세요.");
       } else {
-        setFormError("저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        setFormError("자료공개 문서를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
       }
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");

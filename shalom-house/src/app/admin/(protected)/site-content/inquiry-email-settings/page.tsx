@@ -8,22 +8,18 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export default async function InquiryEmailSettingsPage({ searchParams }: {
-  searchParams: Promise<{ saved?: string | string[] }>;
-}) {
+export default async function InquiryEmailSettingsPage() {
   const authorization = await authorizeCurrentAdmin("site_content.manage");
   if (!authorization.ok) redirect("/admin?forbidden=1");
-  const [detail, audit, query] = await Promise.all([
+  const [detail, audit] = await Promise.all([
     getAdminInquiryEmailSettings(),
     listAdminInquiryEmailSettingsAudit(),
-    searchParams,
   ]);
   return (
     <AdminInquiryEmailSettingsEditor
       {...detail}
       audit={audit}
       backHref="/admin/site-content"
-      saved={query.saved === "1"}
     />
   );
 }

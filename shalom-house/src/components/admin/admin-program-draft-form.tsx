@@ -153,12 +153,18 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
       if (body?.fieldErrors) setErrors(body.fieldErrors);
       setFormError(
         body?.error === "edit_conflict"
-          ? "다른 관리자가 먼저 수정했습니다. 상세 화면을 새로 확인해 주세요."
+          ? "다른 관리자가 먼저 수정했습니다. 입력 내용을 보관한 뒤 페이지를 새로고침해 주세요."
           : body?.error === "rich_text_required"
             ? "본문 서식을 보존하려면 최신 편집 화면에서 다시 시도해 주세요."
             : body?.error === "invalid_body_document"
               ? "본문 서식 또는 이미지 참조를 확인할 수 없어 저장하지 않았습니다. 만료된 이미지는 다시 삽입해 주세요."
-              : "프로그램을 저장할 수 없습니다. 입력 내용을 확인해 주세요.",
+              : body?.error === "not_found"
+                ? "수정할 프로그램을 찾을 수 없습니다."
+                : body?.error === "not_editable"
+                  ? "현재 게시 상태에서는 내용을 수정할 수 없습니다."
+                  : body?.fieldErrors
+                    ? "확인이 필요한 입력 항목을 수정해 주세요."
+                    : "프로그램을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.",
       );
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");

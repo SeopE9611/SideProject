@@ -44,7 +44,7 @@ export function AdminInquiryEmailSettingsForm({ initialContent, expectedUpdatedA
     const validation = validateInquiryEmailSettingsSave(payload);
     if (!validation.ok) {
       setErrors(validation.fieldErrors);
-      setMessage("입력 내용을 확인해 주세요.");
+      setMessage("확인이 필요한 입력 항목을 수정해 주세요.");
       return;
     }
 
@@ -64,10 +64,12 @@ export function AdminInquiryEmailSettingsForm({ initialContent, expectedUpdatedA
       }
       setErrors(body?.fieldErrors ?? {});
       setMessage(body?.error === "edit_conflict"
-        ? "다른 관리자가 먼저 변경했습니다. 새로고침 후 설정을 다시 확인해 주세요."
+        ? "다른 관리자가 먼저 수정했습니다. 입력 내용을 보관한 뒤 페이지를 새로고침해 주세요."
         : body?.error === "validation"
-          ? "입력 내용을 확인해 주세요."
-          : "이메일 설정을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+          ? "확인이 필요한 입력 항목을 수정해 주세요."
+          : body?.error === "forbidden"
+            ? "문의 답변 이메일 설정을 저장할 권한이 없습니다."
+            : "문의 답변 이메일 설정을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
     } catch {
       setMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
@@ -136,11 +138,11 @@ export function AdminInquiryEmailSettingsForm({ initialContent, expectedUpdatedA
       </fieldset>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
         <p id="inquiry-email-save-help" className="text-small text-muted-foreground" aria-live="polite">
-          {preview ? "디자인 미리보기에서는 저장할 수 없습니다." : busy ? "변경사항을 저장하고 있습니다." :
-            !confirmed ? "확인란을 선택하면 변경사항을 저장할 수 있습니다." : ""}
+          {preview ? "디자인 미리보기에서는 저장할 수 없습니다." : busy ? "문의 답변 이메일 설정을 저장하고 있습니다." :
+            !confirmed ? "확인란을 선택하면 변경 사항을 저장할 수 있습니다." : ""}
         </p>
         <Button type="submit" disabled={preview || !confirmed || busy} aria-describedby="inquiry-email-save-help" className="shrink-0">
-          {busy ? "저장 중…" : "변경사항 저장"}
+          {busy ? "저장 중…" : "변경 사항 저장"}
         </Button>
       </div>
       {message ? (

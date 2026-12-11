@@ -39,7 +39,7 @@ export function AdminInquiryCopyContact({ value, label }: { value: string; label
   async function copy() {
     try {
       await navigator.clipboard.writeText(value);
-      setFeedback(`복사했습니다. (${label})`);
+      setFeedback(`${label} 복사를 완료했습니다.`);
     } catch {
       setFeedback(`${label} 복사에 실패했습니다. 연락처를 선택해 직접 복사해 주세요.`);
     }
@@ -135,7 +135,7 @@ export function AdminInquiryContactManagement({
       }
       setFeedback(body?.fieldErrors ? Object.values(body.fieldErrors).join(" ") : saveErrors[body?.error ?? ""] ?? fallback);
     } catch {
-      setFeedback(fallback);
+      setFeedback("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     }
     endSave();
   }
