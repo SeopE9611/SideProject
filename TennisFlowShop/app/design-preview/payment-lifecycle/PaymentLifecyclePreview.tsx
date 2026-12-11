@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { ArrowRight, Check, Clock3, CreditCard, Hourglass, ShieldAlert, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -174,7 +175,6 @@ export default function PaymentLifecyclePreview() {
   const trigger = useRef<HTMLButtonElement>(null);
   const returnTarget = useRef("");
   const focusTarget = useRef("");
-  const focusAfterDialog = useRef(false);
   const cancelDialogFocus = useRef<(() => void) | null>(null);
   const nextId = useRef(1049);
   const selectedRow = rows.find((row) => row.id === selected) ?? rows[0];
@@ -187,7 +187,7 @@ export default function PaymentLifecyclePreview() {
   } : states[selectedRow.status];
 
   useEffect(() => {
-    if (!focusTarget.current || focusAfterDialog.current) return;
+    if (!focusTarget.current) return;
     return focusWhenVisible(() => document.getElementById(focusTarget.current) ?? heading.current, () => {
       focusTarget.current = "";
     });
@@ -196,7 +196,7 @@ export default function PaymentLifecyclePreview() {
   function navigate(next: Screen, id = selected, target = "preview-screen-heading") {
     cancelDialogFocus.current?.();
     focusTarget.current = target || "preview-screen-heading";
-    if (next === screen && id === selected && !focusAfterDialog.current) {
+    if (next === screen && id === selected) {
       focusWhenVisible(() => document.getElementById(focusTarget.current) ?? heading.current, () => {
         focusTarget.current = "";
       });
@@ -235,16 +235,33 @@ export default function PaymentLifecyclePreview() {
   function openModal(next: Modal, button: HTMLButtonElement) {
     cancelDialogFocus.current?.();
     trigger.current = button;
-    focusAfterDialog.current = false;
     setModal(next);
+  }
+
+  function closeModal(nextScreen?: "result" | "new", commit?: () => void) {
+    cancelDialogFocus.current?.();
+    focusTarget.current = "";
+    const previousTrigger = trigger.current;
+
+    // Commit the portal removal and new heading in the closing input event.
+    flushSync(() => {
+      commit?.();
+      if (nextScreen) setScreen(nextScreen);
+      setModal(null);
+    });
+
+    cancelDialogFocus.current = focusWhenVisible(
+      () => !nextScreen && previousTrigger?.isConnected ? previousTrigger : heading.current,
+      () => {},
+      true,
+    );
   }
 
   function result(next: Status) {
     if (modal !== "payment" || !canPay(selectedRow)) return;
-    focusAfterDialog.current = true;
-    update(selected, { status: next, minutes: next === "paid" ? 0 : selectedRow.minutes });
-    setModal(null);
-    navigate("result");
+    closeModal("result", () => {
+      update(selected, { status: next, minutes: next === "paid" ? 0 : selectedRow.minutes });
+    });
   }
 
   function submitNew() {
@@ -459,55 +476,44 @@ export default function PaymentLifecyclePreview() {
         </Tabs>
         {screen === "new" && <div className="mt-2">{renderScreen()}</div>}
       </div>
-      <Dialog open={modal !== null} onOpenChange={(open) => { if (!open) setModal(null); }}>
-        <DialogContent onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          const nextScreen = focusAfterDialog.current;
-          focusAfterDialog.current = false;
-          cancelDialogFocus.current?.();
-          const previousTrigger = trigger.current;
-          cancelDialogFocus.current = focusWhenVisible(
-            () => nextScreen ? heading.current : previousTrigger?.isConnected ? previousTrigger : heading.current,
-            () => { focusTarget.current = ""; },
-            true,
-          );
-        }}>
-          <DialogHeader>
-            <DialogTitle>{modal === "payment" ? "가상 카드 결제" : modal === "start" ? "새로 신청할까요?" : "이 신청을 취소할까요?"}</DialogTitle>
-            <DialogDescription>
-              {modal === "payment" ? `${selectedRow.type} · ${selectedRow.name} · 결제 예정 금액 ${money(selectedRow.amount)} · 남은 결제 시간 ${selectedRow.minutes}분`
-                : modal === "start" ? "새 신청에서는 상품과 예약 가능 시간을 다시 확인합니다. 기존 미결제 신청은 종료합니다."
-                  : "신청을 취소하면 이 신청의 결제를 이어갈 수 없어요."}
-            </DialogDescription>
-          </DialogHeader>
-          {modal === "payment" ? <div className="grid grid-cols-1 gap-2 bp-sm:grid-cols-2">
-            <Button variant="outline" onClick={() => result("interrupted")}>결제 중단</Button>
-            <Button variant="outline" onClick={() => result("failed")}>미승인 확인</Button>
-            <Button variant="outline" onClick={() => result("checking")}>승인 결과 미확정</Button>
-            <Button variant="highlight" onClick={() => result("paid")}>결제 성공</Button>
-          </div> : <DialogFooter>
-            <Button variant="outline" onClick={() => setModal(null)}>돌아가기</Button>
-            <Button variant={modal === "cancel" ? "destructive" : "default"}
-              className={modal === "cancel" ? "hover:bg-destructive hover:shadow-md dark:border dark:border-destructive/70 dark:bg-destructive/20 dark:text-foreground dark:hover:bg-destructive/30 dark:hover:shadow-sm" : undefined}
-              onClick={() => {
-              if (modal === "start" && (canPay(selectedRow) || category(selectedRow) === "ended")) {
-                if (canPay(selectedRow)) update(selected, { status: "abandoned", minutes: 0 });
-                setDraftName("");
-                setDraftReservation("");
-                setDraftOffer(Math.max(0, offers.findIndex((offer) => offer.type === selectedRow.type)));
-                focusAfterDialog.current = true;
-                navigate("new");
-              }
-              if (modal === "cancel" && canPay(selectedRow)) {
-                update(selected, { status: "abandoned", minutes: 0 });
-                focusAfterDialog.current = true;
-                navigate("result");
-              }
-              setModal(null);
-            }}>{modal === "start" ? "새 입력 시작" : "신청 취소"}</Button>
-          </DialogFooter>}
-        </DialogContent>
-      </Dialog>
+      {modal !== null && (
+        <Dialog open onOpenChange={(open) => { if (!open) closeModal(); }}>
+          <DialogContent onCloseAutoFocus={(event) => event.preventDefault()}>
+            <DialogHeader>
+              <DialogTitle>{modal === "payment" ? "가상 카드 결제" : modal === "start" ? "새로 신청할까요?" : "이 신청을 취소할까요?"}</DialogTitle>
+              <DialogDescription>
+                {modal === "payment" ? `${selectedRow.type} · ${selectedRow.name} · 결제 예정 금액 ${money(selectedRow.amount)} · 남은 결제 시간 ${selectedRow.minutes}분`
+                  : modal === "start" ? "새 신청에서는 상품과 예약 가능 시간을 다시 확인합니다. 기존 미결제 신청은 종료합니다."
+                    : "신청을 취소하면 이 신청의 결제를 이어갈 수 없어요."}
+              </DialogDescription>
+            </DialogHeader>
+            {modal === "payment" ? <div className="grid grid-cols-1 gap-2 bp-sm:grid-cols-2">
+              <Button variant="outline" onClick={() => result("interrupted")}>결제 중단</Button>
+              <Button variant="outline" onClick={() => result("failed")}>미승인 확인</Button>
+              <Button variant="outline" onClick={() => result("checking")}>승인 결과 미확정</Button>
+              <Button variant="highlight" onClick={() => result("paid")}>결제 성공</Button>
+            </div> : <DialogFooter>
+              <Button variant="outline" onClick={() => closeModal()}>돌아가기</Button>
+              <Button variant={modal === "cancel" ? "destructive" : "default"}
+                className={modal === "cancel" ? "hover:bg-destructive hover:shadow-md dark:border dark:border-destructive/70 dark:bg-destructive/20 dark:text-foreground dark:hover:bg-destructive/30 dark:hover:shadow-sm" : undefined}
+                onClick={() => {
+                if (modal === "start" && (canPay(selectedRow) || category(selectedRow) === "ended")) {
+                  closeModal("new", () => {
+                    if (canPay(selectedRow)) update(selected, { status: "abandoned", minutes: 0 });
+                    setDraftName("");
+                    setDraftReservation("");
+                    setDraftOffer(Math.max(0, offers.findIndex((offer) => offer.type === selectedRow.type)));
+                  });
+                } else if (modal === "cancel" && canPay(selectedRow)) {
+                  closeModal("result", () => update(selected, { status: "abandoned", minutes: 0 }));
+                } else {
+                  closeModal();
+                }
+              }}>{modal === "start" ? "새 입력 시작" : "신청 취소"}</Button>
+            </DialogFooter>}
+          </DialogContent>
+        </Dialog>
+      )}
     </section>
   );
 }
