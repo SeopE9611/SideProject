@@ -130,11 +130,18 @@ function adminMessage(row: Transaction) {
   }
 }
 
-function focusWhenVisible(resolve: () => HTMLElement | null, onFocused: () => void) {
+function focusWhenVisible(
+  resolve: () => HTMLElement | null,
+  onFocused: () => void,
+  immediate = false,
+) {
   let frame = 0;
   let attempts = 0;
+  const activeAtClose = immediate ? document.activeElement : null;
 
   function tryFocus() {
+    if (attempts > 0 && immediate && document.activeElement !== document.body &&
+        document.activeElement !== activeAtClose) return;
     const target = resolve();
     if (target?.isConnected && target.getClientRects().length && !target.closest("[hidden], [inert]")) {
       target.focus();
@@ -146,7 +153,8 @@ function focusWhenVisible(resolve: () => HTMLElement | null, onFocused: () => vo
     if (++attempts < 4) frame = requestAnimationFrame(tryFocus);
   }
 
-  frame = requestAnimationFrame(tryFocus);
+  if (immediate) tryFocus();
+  else frame = requestAnimationFrame(tryFocus);
   return () => cancelAnimationFrame(frame);
 }
 
@@ -167,6 +175,7 @@ export default function PaymentLifecyclePreview() {
   const returnTarget = useRef("");
   const focusTarget = useRef("");
   const focusAfterDialog = useRef(false);
+  const cancelDialogFocus = useRef<(() => void) | null>(null);
   const nextId = useRef(1049);
   const selectedRow = rows.find((row) => row.id === selected) ?? rows[0];
   const scenarioRow = rows.find((row) => row.id === scenario) ?? rows[0];
@@ -185,6 +194,7 @@ export default function PaymentLifecyclePreview() {
   }, [screen, selected]);
 
   function navigate(next: Screen, id = selected, target = "preview-screen-heading") {
+    cancelDialogFocus.current?.();
     focusTarget.current = target || "preview-screen-heading";
     if (next === screen && id === selected && !focusAfterDialog.current) {
       focusWhenVisible(() => document.getElementById(focusTarget.current) ?? heading.current, () => {
@@ -223,6 +233,7 @@ export default function PaymentLifecyclePreview() {
   }
 
   function openModal(next: Modal, button: HTMLButtonElement) {
+    cancelDialogFocus.current?.();
     trigger.current = button;
     focusAfterDialog.current = false;
     setModal(next);
@@ -255,7 +266,7 @@ export default function PaymentLifecyclePreview() {
   const actions = (
     <div className={actionRow}>
       {canPay(selectedRow) && <>
-        <Button variant="outline" className="text-destructive dark:border-destructive/70 dark:text-foreground dark:hover:bg-destructive/10" onClick={(event) => openModal("cancel", event.currentTarget)}>신청 취소</Button>
+        <Button variant="outline" className="text-destructive hover:border-destructive/70 hover:bg-card dark:border-destructive/70 dark:text-foreground dark:hover:bg-destructive/10" onClick={(event) => openModal("cancel", event.currentTarget)}>신청 취소</Button>
         {screen === "resume" && <Button variant="outline" onClick={(event) => openModal("start", event.currentTarget)}>새로 신청하기</Button>}
         <Button variant="highlight" onClick={(event) => openModal("payment", event.currentTarget)}>카드 결제 이어가기 <ArrowRight /></Button>
       </>}
@@ -438,7 +449,7 @@ export default function PaymentLifecyclePreview() {
             <label className="flex items-center gap-2 self-end pb-2 text-xs font-medium"><input type="checkbox" className="accent-primary focus-visible:ring-2 focus-visible:ring-ring" checked={readError} onChange={(event) => setReadError(event.target.checked)} /> 목록 조회 오류 재현</label>
           </div>
         </details>
-        <Tabs value={screen} onValueChange={(value) => { returnTarget.current = ""; focusTarget.current = ""; setScreen(value as Screen); }}>
+        <Tabs value={screen} onValueChange={(value) => { cancelDialogFocus.current?.(); returnTarget.current = ""; focusTarget.current = ""; setScreen(value as Screen); }}>
           <TabsList aria-label="비교할 화면" className="grid h-auto w-full grid-cols-2 gap-1 bp-sm:grid-cols-3 lg:grid-cols-6">
             {screens.map(([value, label]) => <TabsTrigger className="min-h-10 whitespace-normal" key={value} value={value}>{label}</TabsTrigger>)}
           </TabsList>
@@ -453,9 +464,12 @@ export default function PaymentLifecyclePreview() {
           event.preventDefault();
           const nextScreen = focusAfterDialog.current;
           focusAfterDialog.current = false;
-          focusWhenVisible(
-            () => nextScreen ? heading.current : trigger.current?.isConnected ? trigger.current : heading.current,
+          cancelDialogFocus.current?.();
+          const previousTrigger = trigger.current;
+          cancelDialogFocus.current = focusWhenVisible(
+            () => nextScreen ? heading.current : previousTrigger?.isConnected ? previousTrigger : heading.current,
             () => { focusTarget.current = ""; },
+            true,
           );
         }}>
           <DialogHeader>
@@ -474,7 +488,7 @@ export default function PaymentLifecyclePreview() {
           </div> : <DialogFooter>
             <Button variant="outline" onClick={() => setModal(null)}>돌아가기</Button>
             <Button variant={modal === "cancel" ? "destructive" : "default"}
-              className={modal === "cancel" ? "dark:border dark:border-destructive/70 dark:bg-destructive/20 dark:text-foreground dark:hover:bg-destructive/30" : undefined}
+              className={modal === "cancel" ? "hover:bg-destructive hover:shadow-md dark:border dark:border-destructive/70 dark:bg-destructive/20 dark:text-foreground dark:hover:bg-destructive/30 dark:hover:shadow-sm" : undefined}
               onClick={() => {
               if (modal === "start" && (canPay(selectedRow) || category(selectedRow) === "ended")) {
                 if (canPay(selectedRow)) update(selected, { status: "abandoned", minutes: 0 });
