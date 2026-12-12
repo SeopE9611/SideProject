@@ -748,6 +748,7 @@ async function handleNiceReturn(req: Request) {
         niceCard: niceCard || undefined,
         rawSummary: {
           orderId,
+          totalAmount: payment.amount,
           resultCode,
           resultMsg: pick(approvedRaw, "resultMsg", "ResultMsg"),
           goodsName: pick(approvedRaw, "goodsName", "GoodsName"),

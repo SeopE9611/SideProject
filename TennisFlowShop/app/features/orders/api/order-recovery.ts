@@ -123,11 +123,22 @@ export async function findPaymentOrder(
     return { state: "conflict" } as const;
   }
   const info = order.paymentInfo;
+  const recordedAmount = info?.rawSummary?.totalAmount;
+  const isNiceCheckout = payment.provider === "nicepay" && payment.flow === "checkout_order";
+  // 일반 NICEPAY는 기존 승인 시 서버 계산 금액을 두 필드에 보존했다.
+  const matchesAmount = isNiceCheckout
+    ? payment.amount > 0 &&
+      (recordedAmount === undefined
+        ? info?.total === payment.amount && order.totalPrice === payment.amount
+        : recordedAmount === payment.amount &&
+          (info?.total === undefined || info.total === payment.amount) &&
+          (order.totalPrice === undefined || order.totalPrice === payment.amount))
+    : Number(recordedAmount) === payment.amount;
   const paid = order.paymentStatus === "결제완료" &&
     (payment.provider === "nicepay" ? info?.provider === "nicepay" && info?.tid === payment.paymentKey
       : info?.provider === "tosspayments" && info?.paymentKey === payment.paymentKey) &&
     info?.rawSummary?.orderId === payment.orderId &&
-    Number(info.rawSummary.totalAmount) === payment.amount;
+    matchesAmount;
   const binding = order.idemRecovery?.payment;
   if (binding ? !matchesDigest(binding, paymentDigest(payment)) : !paid) {
     return { state: "conflict" } as const;

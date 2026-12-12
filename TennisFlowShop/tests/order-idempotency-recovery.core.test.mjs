@@ -241,7 +241,7 @@ test("PG 주문은 저장 세션에 귀속되며 요청 헤더, 로그인 쿠키
   assert.equal(counts.insert, 2);
 });
 
-test("NICE 승인 후 주문 충돌·처리 불명은 승인 근거를 보존하고 자동 취소하거나 재승인하지 않는다", async () => {
+test("NICE 승인 금액을 저장해 재진입을 복구하고 충돌·처리 불명 시 자동 취소나 재승인을 하지 않는다", async () => {
   const evidencePath = "lib/payments/nice/session-evidence";
   const evidence = compileTsModule(`${evidencePath}.ts`, {
     "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
@@ -255,11 +255,15 @@ test("NICE 승인 후 주문 충돌·처리 불명은 승인 근거를 보존하
     "@/lib/auth.utils": auth,
     "next/headers": headers,
   });
+  const writeGuard = compileTsModule("lib/payments/nice/order-write-guard.ts", {
+    "@/lib/status/flow-status": { isOrderCanceledStatus: () => false, isOrderRefundedStatus: () => false },
+    "@/lib/orders/cancel-finalization": { isCancelFinalizedOrderStatus: () => false, isExternallyCanceledPayment: () => false },
+  });
   const credentials = { NICEPAY_CLIENT_KEY: "contract-client", NICEPAY_SECRET_KEY: "contract-secret" };
   for (const [key, value] of Object.entries(credentials)) process.env[key] = value;
   try {
     for (const [path, flowType] of [["", "checkout_order"], ["racket/", "racket_order"]]) {
-      for (const status of [409, 500]) {
+      for (const status of path ? [409, 500] : [201, 409, 500]) {
         const session = {
           _id: new ObjectId(), provider: "nicepay", userId: null, flowType,
           niceOrderId: "fixture", amount: 15000, status: "ready",
@@ -272,8 +276,19 @@ test("NICE 승인 후 주문 충돌·처리 불명은 승인 근거를 보존하
           findOneAndUpdate: async (_filter, { $set }) => Object.assign(session, $set),
           updateOne: async (_filter, { $set }) => { Object.assign(session, $set); return { matchedCount: 1 }; },
         };
+        const order = {
+          _id: new ObjectId(), guestInfo: body.guestInfo, totalPrice: 15000,
+          paymentStatus: "결제대기", paymentInfo: { total: 15000, niceSync: { source: "existing" } },
+        };
         const db = { collection: () => ({
-          findOne: async () => status === 409 ? { _id: new ObjectId(), userId: otherId } : null,
+          findOne: async () => status === 201 ? order : status === 409 ? { _id: new ObjectId(), userId: otherId } : null,
+          updateOne: async (_filter, [{ $set }]) => {
+            const [, fields, nested] = $set.paymentInfo.$mergeObjects;
+            order.paymentStatus = $set.paymentStatus.$literal;
+            Object.assign(order.paymentInfo, Object.fromEntries(Object.entries(fields.$literal)));
+            order.paymentInfo.rawSummary = nested.rawSummary.$mergeObjects[1].$literal;
+            return { matchedCount: 1, modifiedCount: 1 };
+          },
         }) };
         let approvals = 0;
         let creates = 0;
@@ -282,12 +297,13 @@ test("NICE 승인 후 주문 충돌·처리 불명은 승인 근거를 보존하
           [`@/${returnPath}`]: returns,
           [`@/${evidencePath}`]: evidence,
           "@/lib/payments/nice/stringing-attempt": { verifyStringingNiceSignature: () => true },
-          "@/lib/payments/nice/order-write-guard": {},
+          "@/lib/payments/nice/order-write-guard": writeGuard,
           "@/lib/orders/racket-standalone-policy": { ENABLE_RACKET_STANDALONE_ORDER: true },
           "@/app/features/orders/api/handlers": { createOrder: async (_req, payment) => {
             creates++;
             assert.equal(payment.userId, null);
             assert.equal(payment.flow, flowType);
+            if (status === 201) return Response.json({ orderId: String(order._id) }, { status });
             return Response.json({ code: status === 409 ? recovery.ORDER_IDEMPOTENCY_CONFLICT : "INTERNAL_ERROR" }, { status });
           } },
           "@/lib/mongodb": { __esModule: true, default: Promise.resolve({ db: () => db }) },
@@ -298,6 +314,8 @@ test("NICE 승인 후 주문 충돌·처리 불명은 승인 근거를 보존하
             },
             cancelNicePaymentByTid: () => assert.fail("PG 자동 취소"),
             summarizeNiceCardRaw: () => ({}),
+            extractNiceCardInfo: () => null,
+            extractNiceEasyPayProvider: () => null,
           },
           "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => col },
           "next/headers": headers,
@@ -309,6 +327,18 @@ test("NICE 승인 후 주문 충돌·처리 불명은 승인 근거를 보존하
           orderId: "fixture", amount: "15000", authToken: "contract-token", signature: "contract-signature",
         })));
         const first = await callback();
+        if (status === 201) {
+          assert.equal(order.paymentInfo.rawSummary.totalAmount, 15000);
+          assert.equal(order.paymentInfo.niceSync.source, "existing");
+          assert.equal(session.status, "approved");
+          for (const response of [first, await callback()]) {
+            assert.equal(new URL(response.headers.get("location")).searchParams.get("orderId"), String(order._id));
+            assert.match(response.headers.get("set-cookie"), /orderAccessToken=/);
+          }
+          assert.equal(approvals, 1);
+          assert.equal(creates, 1);
+          continue;
+        }
         assert.equal(new URL(first.headers.get("location")).searchParams.get("code"), "NICE_PAYMENT_STATE_CONFLICT");
         const retry = await callback();
         assert.equal(new URL(retry.headers.get("location")).searchParams.get("code"), "NICE_PAYMENT_STATE_CONFLICT");

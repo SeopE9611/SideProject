@@ -32,6 +32,9 @@ export async function recoverApprovedNiceOrder(
   if (session.failureCode === "NICE_PAYMENT_STATE_CONFLICT" || !hasNiceSessionApprovalEvidence(session) || session.niceAutoCancel?.status === "succeeded") return null;
   const payment = orderPaymentContext(session, "nicepay", session.paymentKey ?? "");
   if (!payment) return null;
+  const summary = session.confirmedPaymentSummary;
+  if (payment.flow === "checkout_order" && summary &&
+    (summary.orderId !== payment.orderId || summary.totalAmount !== payment.amount)) return null;
   const match = await findPaymentOrder(db, payment, session.mongoOrderId);
   if (match.state !== "matched" || !match.paid) return null;
 

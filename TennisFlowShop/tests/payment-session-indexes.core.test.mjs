@@ -125,6 +125,11 @@ test("상품 Return은 승인 근거·소유자·거래가 일치할 때만 복�
     _id: mongoOrderId, userId, paymentStatus: "결제완료",
     paymentInfo: { provider: "nicepay", tid: paymentKey, rawSummary: { orderId: "fixture", totalAmount: 12000 } },
   };
+  const legacyOrder = {
+    ...order, totalPrice: 12000,
+    paymentInfo: { provider: "nicepay", tid: paymentKey, total: 12000, rawSummary: { orderId: "fixture" } },
+  };
+  const approved = { status: "approved", mongoOrderId, niceApprovalEvidence: { resultCode: "0000" } };
   const evidenceModule = compileTsModule("lib/payments/nice/session-evidence.ts", {
     "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
   });
@@ -139,13 +144,26 @@ test("상품 Return은 승인 근거·소유자·거래가 일치할 때만 복�
       { ...order, paymentInfo: { ...order.paymentInfo, tid: "different-tid" } }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
     [{ status: "approved", mongoOrderId, niceApprovalEvidence: { resultCode: "0000" } },
       order, mongoOrderId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, legacyOrder, userId, "success"],
+    [approved, { ...legacyOrder, userId: null }, "guest-access", "success"],
+    [approved, { ...legacyOrder, userId: null }, "other-guest", "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, _id: userId }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, totalPrice: undefined }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, totalPrice: 13000 }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...order, totalPrice: 13000 }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, paymentInfo: { ...legacyOrder.paymentInfo, rawSummary: { orderId: "fixture", totalAmount: null } } }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, paymentInfo: { ...legacyOrder.paymentInfo, rawSummary: { orderId: "another-order" } } }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [{ ...approved, niceApprovalEvidence: undefined }, legacyOrder, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [{ ...approved, confirmedPaymentSummary: { orderId: "fixture", totalAmount: 13000 } }, legacyOrder, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, paymentStatus: "부분취소" }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, paymentStatus: "환불완료" }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
     [{ status: "ready", expiresAt: new Date(0) }, order, userId, "SESSION_EXPIRED"],
   ]) {
     const updates = [];
     const col = {
       findOne: async () => ({
         _id: mongoOrderId, provider: "nicepay", flowType: "checkout_order",
-        niceOrderId: "fixture", userId, paymentKey, amount: 12000, ...evidence,
+        niceOrderId: "fixture", userId: cookieUser.endsWith("guest") || cookieUser === "guest-access" ? null : userId, paymentKey, amount: 12000, ...evidence,
       }),
       updateOne: async (...args) => { updates.push(args); return { matchedCount: 1 }; },
       findOneAndUpdate: () => assert.fail("만료나 기존 승인에서 새 승인을 선점할 수 없습니다."),
@@ -156,12 +174,12 @@ test("상품 Return은 승인 근거·소유자·거래가 일치할 때만 복�
         return savedOrder;
       },
     }) };
-    const auth = { verifyAccessToken: (token) => ({ sub: token }) };
+    const auth = { verifyAccessToken: (token) => ({ sub: token }), signOrderAccessToken: () => "guest-token" };
     const headers = { cookies: async () => ({ get: () => ({ value: cookieUser }) }) };
     const returnModule = compileTsModule("lib/payments/nice/order-return-recovery.ts", {
       [`@/${recoveryPath}`]: recoveryModule,
       "@/lib/auth.utils": auth,
-      "@/lib/auth/guest-resource-access.server": {},
+      "@/lib/auth/guest-resource-access.server": { hasGuestOrderRecoveryCookieAccess: (_cookies, id) => cookieUser === "guest-access" && id === mongoOrderId },
       "@/lib/payments/nice/session-evidence": evidenceModule,
       "next/headers": headers,
     });
@@ -179,7 +197,7 @@ test("상품 Return은 승인 근거·소유자·거래가 일치할 때만 복�
         tossPaymentSessions: () => col,
       },
       "next/headers": headers,
-      "next/server": { NextResponse: { redirect: (url, options) => Response.redirect(url, options.status) } },
+      "next/server": { NextResponse: { redirect: (url, options) => Object.assign(Response.redirect(url, options.status), { cookies: { set() {} } }) } },
       "@/lib/auth.utils": auth,
     });
     const result = await GET(new Request("https://example.invalid/api/payments/nice/return?orderId=fixture"));
