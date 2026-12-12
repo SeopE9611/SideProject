@@ -213,6 +213,13 @@ test("상품 Return은 승인 근거·소유자·거래가 일치할 때만 복�
   }
 });
 
+function findPackageFixture(doc, filter) {
+  return doc && Object.entries(filter).every(([key, value]) => {
+    const actual = key.split(".").reduce((entry, field) => entry?.[field], doc);
+    return typeof value === "object" ? value.equals(actual) : actual === value;
+  }) ? doc : null;
+}
+
 test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상태를 보존한다", async () => {
   const evidence = compileTsModule("lib/payments/nice/session-evidence.ts", {
     "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
@@ -226,6 +233,7 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
       "success", "auth", "declined", "approval-lost", "approval-evidence", "wrong-transaction",
       "pricing-read", "insert-fail", "insert-lost", "paid-write", "pass-fail", "pass-lost",
       "final-write", "final-lost", "cancel-success", "cancel-failed",
+      "db-error", "index-error", "lookup-error", "missing-session",
     ]) {
       const session = {
         _id: userId, userId, status: "ready", provider: "nicepay", flowType: "package_order",
@@ -237,8 +245,12 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
       let order;
       let pass;
       let failed = false;
+      let lookupUnavailable = scenario === "lookup-error";
       const col = {
-        findOne: async () => ({ ...session }),
+        findOne: async () => {
+          if (lookupUnavailable) throw Error("private database error");
+          return scenario === "missing-session" ? null : { ...session };
+        },
         findOneAndUpdate: async (_filter, { $set }) => Object.assign(session, $set),
         updateOne: async (filter, { $set, $unset }) => {
           if (filter.status && filter.status !== session.status) return { matchedCount: 0 };
@@ -255,7 +267,7 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
           return { matchedCount: 1 };
         },
       };
-      const db = { collection: (name) => name === "service_passes" ? { findOne: async () => pass } : {
+      const db = { collection: (name) => name === "service_passes" ? { findOne: async (filter) => findPackageFixture(pass, filter) } : {
         insertOne: async (doc) => {
           calls.insert++;
           if (scenario === "insert-fail") throw Error("insert failed");
@@ -263,12 +275,16 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
           if (scenario === "insert-lost") throw Error("insert response lost");
           return { acknowledged: true, insertedId: doc._id };
         },
-        findOne: async (filter) => filter.paymentStatus && order?.paymentStatus !== filter.paymentStatus ? null : order,
+        findOne: async (filter) => findPackageFixture(order, filter),
       } };
       const { GET } = compileTsModule("app/api/payments/nice/package/return/route.ts", {
-        "@/lib/mongodb": { __esModule: true, default: Promise.resolve({ db: () => db }) },
+        "@/lib/mongodb": { __esModule: true, default: { then(resolve, reject) {
+          return scenario === "db-error" ? reject(Error("private database error")) : resolve({ db: () => db });
+        } } },
         "@/lib/payments/nice/session-evidence": evidence,
-        "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => col },
+        "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {
+          if (scenario === "index-error") throw Error("private database error");
+        }, tossPaymentSessions: () => col },
         "@/app/features/packages/api/db": { getPackagePricingInfo: async () => {
           if (scenario === "pricing-read") throw Error("private database error");
           return { configById: scenario.startsWith("cancel-") ? {} : {
@@ -280,7 +296,7 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
           order.status = order.paymentStatus = "결제완료";
           calls.pass++;
           if (scenario === "pass-fail") throw Error("pass write failed");
-          pass = { orderId: order._id };
+          pass = { orderId: order._id, userId: order.userId, orderItemId: "package:fixture:3", status: "expired", remainingCount: 0 };
           if (scenario === "pass-lost") throw Error("pass response lost");
         } },
         "@/lib/payments/nice/server": {
@@ -310,6 +326,38 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
       const first = await callback();
       const snapshot = { ...calls };
       const repeated = await callback();
+      if (["db-error", "index-error", "lookup-error", "missing-session"].includes(scenario)) {
+        const expected = scenario === "missing-session" ? "SESSION_NOT_FOUND" : "PAYMENT_PROCESSING_FAILED";
+        for (const response of [first, repeated]) {
+          assert.equal(response.searchParams.get("code"), expected, scenario);
+          assert.equal(response.href.includes("private database error"), false);
+        }
+        assert.deepEqual(calls, { approve: 0, cancel: 0, insert: 0, pass: 0 });
+        assert.equal(session.status, "ready");
+        continue;
+      }
+      if (scenario === "success") {
+        lookupUnavailable = true;
+        assert.equal((await callback()).searchParams.get("code"), "PAYMENT_PROCESSING_FAILED");
+        lookupUnavailable = false;
+        assert.equal((await callback()).searchParams.get("packageOrderId"), String(order._id));
+        const linkedPass = pass;
+        for (const replacement of [
+          undefined, { ...pass, orderId: order.userId }, { ...pass, userId: order._id },
+          { ...pass, orderItemId: "package:other:3" },
+        ]) {
+          pass = replacement;
+          assert.equal((await callback()).searchParams.get("code"), "PAYMENT_PROCESSING_FAILED");
+        }
+        pass = linkedPass;
+        order.paymentInfo.tid = "other-tid";
+        assert.equal((await callback()).searchParams.get("code"), "PAYMENT_PROCESSING_FAILED");
+        order.paymentInfo.tid = "fixture-tid";
+        order.paymentStatus = "결제대기";
+        assert.equal((await callback()).searchParams.get("code"), "PAYMENT_PROCESSING_FAILED");
+        order.paymentStatus = "결제완료";
+        assert.equal((await callback()).searchParams.get("packageOrderId"), String(order._id));
+      }
       assert.deepEqual(calls, snapshot, scenario);
       assert.equal(calls.approve, scenario === "auth" ? 0 : 1, scenario);
       assert.equal(calls.cancel, Number(scenario.startsWith("cancel-")), scenario);

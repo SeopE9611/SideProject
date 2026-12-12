@@ -218,7 +218,7 @@ const rawMarker = "synthetic-approval-private-field";
 
 async function exerciseFinalization(db, path, flowType, scenario) {
   const sessionId = new ObjectId();
-  const recordId = new ObjectId();
+  let recordId = new ObjectId();
   const userId = new ObjectId();
   const orderId = `fixture-${sessionId}`;
   const tid = `fixture-tid-${sessionId}`;
@@ -247,7 +247,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     updateOne: (filter, update) => collection.updateOne(owned(id, filter), update),
   });
   const session = scope(sessionCollection, sessionId);
-  const record = scope(recordCollection, recordId);
+  let record = scope(recordCollection, recordId);
   const readSession = () => session.findOne({});
   const readRecord = () => record.findOne({});
   const insertRecord = (value) => recordCollection.insertOne({ ...value, _id: recordId, ...marker });
@@ -287,14 +287,20 @@ async function exerciseFinalization(db, path, flowType, scenario) {
   const scopedDb = {
     collection(name) {
       if (name === "service_passes" && flowType === "package_order") {
-        return { findOne: async () => issuedPackagePass };
+        return { findOne: async (filter) => issuedPackagePass && Object.entries(filter).every(([key, value]) =>
+          typeof value === "object" ? value.equals(issuedPackagePass[key]) : value === issuedPackagePass[key],
+        ) ? issuedPackagePass : null };
       }
       if (name !== recordName) return deny();
       return {
         ...record,
+        findOne: (filter, options) => record.findOne(filter, options),
         async insertOne(value) {
           assert.equal(flowType, "package_order");
           await beforeInternal();
+          recordId = value._id;
+          track(recordName, recordId);
+          record = scope(recordCollection, recordId);
           if (scenario === "package-insert-failure") {
             // 실제 서버가 중복 _id를 거부하도록 충돌 문서를 테스트 범위 안에 만든다.
             await insertRecord({ paymentStatus: "결제대기" });
@@ -355,7 +361,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
       async markPackageOrderPaid(database, input) {
         if (!success) throw new Error("합성 패키지 반영 실패");
         await markPackageOrderPaid(database, input);
-        issuedPackagePass = { orderId: input.packageOrderId };
+        issuedPackagePass = { orderId: new ObjectId(input.packageOrderId), userId, orderItemId: "package:fixture:1" };
       },
     },
     "@/lib/private-payments": { privatePayments: () => ({

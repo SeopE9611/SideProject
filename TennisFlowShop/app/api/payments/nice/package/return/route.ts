@@ -110,12 +110,15 @@ async function handleNicePackageReturn(req: Request) {
       return redirect303(req, toFailUrl("INVALID_QUERY", "orderId 값이 누락되었습니다."));
     }
 
-    const client = await clientPromise;
-    const db = client.db();
-    await ensureTossPaymentSessionIndexes(db);
-    const col = tossPaymentSessions(db);
-
-    let session = await col.findOne({ niceOrderId: orderId });
+    const lookup = await (async () => {
+      const db = (await clientPromise).db();
+      await ensureTossPaymentSessionIndexes(db);
+      const col = tossPaymentSessions(db);
+      return { db, col, session: await col.findOne({ niceOrderId: orderId }) };
+    })().catch(() => null);
+    if (!lookup) return checkPayment();
+    const { db, col } = lookup;
+    let { session } = lookup;
     if (!session) {
       return redirect303(req, toFailUrl("SESSION_NOT_FOUND", "결제 세션을 찾을 수 없습니다."));
     }
@@ -335,9 +338,9 @@ async function handleNicePackageReturn(req: Request) {
     if (!approvalClaim.matchedCount) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
     let failureStage: TossPaymentFailureStage = "approve_payment";
     let packageOrderId: string | undefined;
-    let insertCandidate: ObjectId | undefined;
+    const insertCandidate = new ObjectId();
     recordUncertain = async () => {
-      if (!packageOrderId && insertCandidate) {
+      if (!packageOrderId && failureStage === "insert_package_after_approve") {
         const inserted = await db.collection("packageOrders").findOne({
           _id: insertCandidate, "meta.niceOrderId": orderId, "paymentInfo.tid": tid,
         }).catch(() => null);
@@ -532,7 +535,6 @@ async function handleNicePackageReturn(req: Request) {
       : undefined;
     const paymentEasyPaySummary = easyPayProvider ? { provider: easyPayProvider } : undefined;
     failureStage = "insert_package_after_approve";
-    insertCandidate = new ObjectId();
     const insertRes = await packageOrders.insertOne({
       _id: insertCandidate,
       userId: new ObjectId(String(session.userId)),
