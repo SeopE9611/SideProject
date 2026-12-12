@@ -1,6 +1,7 @@
 export type PublicSeoRoute = { path: string; title: string; description: string };
 export const publicSeoRoutes: readonly PublicSeoRoute[] = [
   ["/", "샬롬의집", "지체 및 지적 장애인이 함께 생활하는 장애인거주시설 샬롬의집 공식 홈페이지"],
+  ["/admission", "입소·이용 안내", "샬롬의집의 입소·이용 상담, 시설 정보 및 방문 안내"],
   ["/about", "시설개요", "샬롬의집의 시설 유형, 운영 방향, 기본 현황과 이용 안내를 확인할 수 있습니다."],
   ["/about/greeting", "인사말", "샬롬의집이 지향하는 돌봄과 운영 방향을 담은 공식 인사말입니다."],
   ["/about/people", "함께하는 사람들", "샬롬의집 운영을 담당하는 직원의 역할과 업무 영역을 안내합니다."],
