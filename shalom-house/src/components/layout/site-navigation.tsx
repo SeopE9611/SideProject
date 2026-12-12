@@ -34,16 +34,21 @@ type SiteNavigationContentProps = {
   onLinkNavigate: (href: string) => void;
 };
 
-function SubmenuLinks({ item, pathname, id, hidden, onLinkNavigate }: {
+function SubmenuLinks({ item, pathname, id, hidden, includeOverview, onLinkNavigate }: {
   item: NavigationItem;
   pathname: string;
   id: string;
   hidden?: boolean;
+  includeOverview?: boolean;
   onLinkNavigate: (href: string) => void;
 }) {
+  const links = includeOverview && !item.children.some((child) => child.href === item.href)
+    ? [{ href: item.href, label: "전체 보기" }, ...item.children]
+    : item.children;
+
   return (
     <ul id={id} aria-label={item.label} className={styles.submenu} hidden={hidden}>
-      {item.children.map((child) => (
+      {links.map((child) => (
         <li key={child.href}>
           <Link
             aria-current={isCurrentPage(pathname, child.href) ? "page" : undefined}
@@ -58,6 +63,11 @@ function SubmenuLinks({ item, pathname, id, hidden, onLinkNavigate }: {
   );
 }
 
+type DesktopPanel = {
+  exploredHref: string;
+  activation: { href: string; keyboardGroup: number | null } | null;
+};
+
 function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigationContentProps) {
   const id = useId();
   const mobileMenuId = `${id}-mobile`;
@@ -66,14 +76,14 @@ function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigati
   const navigationRef = useRef<HTMLDivElement>(null);
   const desktopPanelRef = useRef<HTMLDivElement>(null);
   const desktopButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const keyboardGroup = useRef<number | null>(null);
   const activeExpandableItem = siteConfig.mainNavigation.find(
     (item) => item.children.length > 0 && isCurrentNavigationItem(pathname, item),
   );
   const [isMobileOpen, setIsMobileOpen] = useState(false);
-  const [desktopPanel, setDesktopPanel] = useState<{ href: string; source: "hover" | "button" } | null>(null);
+  const [desktopPanel, setDesktopPanel] = useState<DesktopPanel | null>(null);
   const [openMobileHref, setOpenMobileHref] = useState<string | null>(activeExpandableItem?.href ?? null);
-  const openDesktopHref = desktopPanel?.href;
+  const desktopActivation = desktopPanel?.activation;
+  const desktopTriggerHref = desktopActivation?.href ?? desktopPanel?.exploredHref;
 
   useEffect(() => {
     const desktopMediaQuery = window.matchMedia(DESKTOP_MEDIA_QUERY);
@@ -92,7 +102,7 @@ function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigati
   }, []);
 
   useEffect(() => {
-    if (!isMobileOpen && openDesktopHref === undefined) return;
+    if (!isMobileOpen && desktopTriggerHref === undefined) return;
 
     function handlePointerDown(event: PointerEvent) {
       if (event.target instanceof Node && !navigationRef.current?.contains(event.target)) {
@@ -103,14 +113,18 @@ function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigati
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-
-      if (openDesktopHref !== undefined) {
+      if (desktopTriggerHref !== undefined) {
+        if (desktopPanelRef.current?.contains(document.activeElement)) {
+          event.preventDefault();
+          desktopButtonRefs.current[desktopTriggerHref]?.focus({ preventScroll: true });
+        } else if (navigationRef.current?.contains(document.activeElement)) {
+          event.preventDefault();
+        }
         setDesktopPanel(null);
-        desktopButtonRefs.current[openDesktopHref]?.focus();
         return;
       }
 
+      event.preventDefault();
       setIsMobileOpen(false);
       mobileButtonRef.current?.focus();
     }
@@ -122,24 +136,27 @@ function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigati
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isMobileOpen, openDesktopHref]);
+  }, [isMobileOpen, desktopTriggerHref]);
 
   useLayoutEffect(() => {
-    const index = keyboardGroup.current;
-    if (index === null) return;
-    keyboardGroup.current = null;
+    const index = desktopActivation?.keyboardGroup;
+    if (index == null) return;
     document.getElementById(`${desktopMenuId}-${index}`)?.querySelector("a")?.focus();
-  }, [desktopPanel, desktopMenuId]);
+  }, [desktopActivation, desktopMenuId]);
 
   function toggleDesktop(href: string, index: number, viaKeyboard: boolean) {
-    if (desktopPanel?.source === "button") {
+    if (desktopTriggerHref === href) {
+      if (desktopPanelRef.current?.contains(document.activeElement)) {
+        desktopButtonRefs.current[href]?.focus({ preventScroll: true });
+      }
       setDesktopPanel(null);
       return;
     }
 
-    // A click can follow a hover opening. Keep the panel open until the next toggle.
-    if (viaKeyboard) keyboardGroup.current = index;
-    setDesktopPanel({ href, source: "button" });
+    setDesktopPanel({
+      exploredHref: href,
+      activation: { href, keyboardGroup: viaKeyboard ? index : null },
+    });
   }
 
   function closeMobileMenu() {
@@ -147,16 +164,14 @@ function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigati
   }
 
   function closeMenuOnNavigate(href: string) {
+    if (desktopTriggerHref !== undefined && desktopPanelRef.current?.contains(document.activeElement)) {
+      desktopButtonRefs.current[desktopTriggerHref]?.focus({ preventScroll: true });
+    } else if (isMobileOpen && href === pathname) {
+      mobileButtonRef.current?.focus();
+    }
     setIsMobileOpen(false);
     setDesktopPanel(null);
     onLinkNavigate(href);
-
-    if (href !== pathname) return;
-    if (isMobileOpen) {
-      mobileButtonRef.current?.focus();
-    } else if (openDesktopHref !== undefined) {
-      desktopButtonRefs.current[openDesktopHref]?.focus();
-    }
   }
 
   return (
@@ -175,45 +190,44 @@ function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigati
         className={styles.desktopNav}
         onPointerLeave={(event) => {
           if (event.pointerType === "mouse" && !desktopPanelRef.current?.contains(document.activeElement)) {
-            setDesktopPanel((panel) => panel?.source === "hover" ? null : panel);
+            setDesktopPanel((panel) => panel?.activation ? panel : null);
           }
         }}
       >
         <ul className={styles.desktopRow}>
           {siteConfig.mainNavigation.map((item, index) => (
-            <li
-              key={item.href}
-              className={styles.desktopGroup}
-              onPointerEnter={item.children.length > 0 ? (event) => {
-                if (event.pointerType !== "mouse" || !window.matchMedia(`${DESKTOP_MEDIA_QUERY} and (any-hover: hover)`).matches) return;
-                setDesktopPanel((panel) => panel ?? { href: item.href, source: "hover" });
-              } : undefined}
-            >
-              <div
-                className={styles.menuRow}
-                data-current={isCurrentNavigationItem(pathname, item)}
-                data-open={openDesktopHref === item.href}
-              >
+            <li key={item.href} className={styles.desktopGroup}>
+              {item.children.length > 0 ? (
+                <button
+                  ref={(node) => { desktopButtonRefs.current[item.href] = node; }}
+                  type="button"
+                  className={styles.desktopControl}
+                  data-current={isCurrentNavigationItem(pathname, item)}
+                  data-open={desktopPanel?.exploredHref === item.href}
+                  aria-controls={desktopMenuId}
+                  aria-expanded={desktopPanel !== null}
+                  onPointerEnter={(event) => {
+                    if (event.pointerType !== "mouse" || !window.matchMedia(`${DESKTOP_MEDIA_QUERY} and (any-hover: hover)`).matches) return;
+                    setDesktopPanel((panel) => ({
+                      exploredHref: item.href,
+                      activation: panel?.activation ?? null,
+                    }));
+                  }}
+                  onClick={(event) => toggleDesktop(item.href, index, event.detail === 0)}
+                >
+                  {item.label}
+                </button>
+              ) : (
                 <Link
+                  className={styles.desktopControl}
+                  data-current={isCurrentNavigationItem(pathname, item)}
                   aria-current={isCurrentPage(pathname, item.href) ? "page" : undefined}
                   href={item.href}
                   onNavigate={() => closeMenuOnNavigate(item.href)}
                 >
                   {item.label}
                 </Link>
-                {item.children.length > 0 && (
-                  <button
-                    ref={(node) => { desktopButtonRefs.current[item.href] = node; }}
-                    type="button"
-                    aria-controls={desktopMenuId}
-                    aria-expanded={desktopPanel !== null}
-                    aria-label={`${item.label} 하위 메뉴`}
-                    onClick={(event) => toggleDesktop(item.href, index, event.detail === 0)}
-                  >
-                    <LineIcon name="chevron-right" size={18} className={styles.chevron} />
-                  </button>
-                )}
-              </div>
+              )}
             </li>
           ))}
         </ul>
@@ -231,6 +245,7 @@ function SiteNavigationContent({ pathname, phone, onLinkNavigate }: SiteNavigati
                 <SubmenuLinks
                   key={item.href}
                   id={`${desktopMenuId}-${index}`}
+                  includeOverview
                   item={item}
                   pathname={pathname}
                   onLinkNavigate={closeMenuOnNavigate}
