@@ -1,5 +1,6 @@
 import { updateProductStockWithAudit, type StockAuditContext } from "@/lib/product-stock-audit";
 import { orderCancelSnapshot } from "@/lib/orders/cancel-write-guard";
+import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
 import { appendAdminAudit } from "@/lib/admin/appendAdminAudit";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import clientPromise from "@/lib/mongodb";
@@ -536,13 +537,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   if (!ObjectId.isValid(id)) return new NextResponse("유효하지 않은 주문 ID입니다.", { status: 400 });
 
-  const client = await clientPromise;
-  const db = client.db();
-  const orders = db.collection("orders");
-  const _id = new ObjectId(id);
-  let existing: any = await orders.findOne({ _id });
-  if (!existing) return new NextResponse("주문을 찾을 수 없습니다.", { status: 404 });
-
   const jar = await cookies();
   let user: any = safeVerifyAccessToken(jar.get("accessToken")?.value);
   if (!user && jar.get("refreshToken")?.value) {
@@ -560,6 +554,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
   const demoMutationBlock = getPortfolioDemoAdminMutationBlock(req);
   if (demoMutationBlock) return demoMutationBlock;
+
+  const csrf = verifyAdminCsrf(req);
+  if (!csrf.ok) return csrf.res;
+
+  const client = await clientPromise;
+  const db = client.db();
+  const orders = db.collection("orders");
+  const _id = new ObjectId(id);
+  let existing: any = await orders.findOne({ _id });
+  if (!existing) return new NextResponse("주문을 찾을 수 없습니다.", { status: 404 });
+
 
   const body = await req.json().catch(() => ({}));
   const hasTrackingNumber = Boolean(

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { AdminFetchError, adminMutator, ensureAdminMutationSucceeded } from "@/lib/admin/adminFetcher";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -32,19 +33,22 @@ import {
 
 const CANCEL_REASONS = ["상품 품절", "고객 요청", "배송 지연", "결제 오류", "기타"];
 
-async function parseCancelApproveError(res: Response): Promise<string> {
-  const text = await res.text().catch(() => "");
-  if (!text) return "서버 오류";
-
-  try {
-    const json = JSON.parse(text);
-    if (json?.errorCode === "NICE_UNSETTLED_AMOUNT_SHORTAGE") {
-      return "NICE 미정산금액 부족으로 자동 카드취소가 불가합니다. 입금 후 취소 절차를 진행해 주세요.";
+function getCancelApproveErrorMessage(error: unknown): string {
+  if (error instanceof AdminFetchError) {
+    const payload = error.payload;
+    if (typeof payload === "string" && payload.trim()) return payload;
+    if (payload && typeof payload === "object") {
+      if ("errorCode" in payload && payload.errorCode === "NICE_UNSETTLED_AMOUNT_SHORTAGE") {
+        return "NICE 미정산금액 부족으로 자동 카드취소가 불가합니다. 입금 후 취소 절차를 진행해 주세요.";
+      }
+      const message = "message" in payload ? payload.message : undefined;
+      const detail = "error" in payload ? payload.error : undefined;
+      if (typeof message === "string" && message.trim()) return message;
+      if (typeof detail === "string" && detail.trim()) return detail;
+      return JSON.stringify(payload);
     }
-    return json?.message || json?.error || text;
-  } catch {
-    return text;
   }
+  return error instanceof Error && error.message ? error.message : "서버 오류";
 }
 
 interface Props {
@@ -92,7 +96,7 @@ export default function AdminCancelOrderDialog({
     setLoading(true);
     try {
       // 서버에 관리자 취소 승인 요청
-      const res = await fetch(`/api/orders/${orderId}/cancel-approve`, {
+      const payload = await adminMutator(`/api/orders/${orderId}/cancel-approve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
@@ -105,10 +109,7 @@ export default function AdminCancelOrderDialog({
         }),
       });
 
-      if (!res.ok) {
-        const message = await parseCancelApproveError(res);
-        throw new Error(message || "서버 오류");
-      }
+      ensureAdminMutationSucceeded(payload);
 
       showSuccessToast("주문 취소 처리가 완료되었습니다.");
 
@@ -137,7 +138,7 @@ export default function AdminCancelOrderDialog({
       setOpen(false);
     } catch (err: any) {
       console.error("취소 처리 중 오류:", err);
-      showErrorToast(`주문 취소 처리에 실패했습니다: ${err.message}`);
+      showErrorToast(`주문 취소 처리에 실패했습니다: ${getCancelApproveErrorMessage(err)}`);
     } finally {
       setLoading(false);
     }
