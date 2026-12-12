@@ -49,6 +49,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { fetchCombinedOrders, findUserSnapshot } from "./db";
 
+import { hasGuestOrderRecoveryCookieAccess } from "@/lib/auth/guest-resource-access.server";
+import {
+  canRecoverOrder,
+  createOrderRecovery,
+  GUEST_ORDER_RECOVERY_HEADER,
+  isReservedOrderKey,
+  ORDER_IDEMPOTENCY_CONFLICT,
+  orderPaymentKey,
+  type OrderPaymentContext,
+} from "./order-recovery";
+
 /**
  * 서버 최종 유효성 검사 스키마(주문 생성)
  * - 목적:
@@ -227,28 +238,30 @@ function isDuplicateKeyError(error: unknown) {
   return typeof target.message === "string" && target.message.includes("E11000");
 }
 
-// 주문 생성 핸들러
-type CreateOrderExecutionContext = {
-  source?: "api_orders_route" | "nicepay_return";
-  userIdOverride?: string | null;
-};
+function orderIdempotencyConflict() {
+  return NextResponse.json({
+    success: false,
+    code: ORDER_IDEMPOTENCY_CONFLICT,
+    error: "이 요청의 주문을 확인할 수 없습니다. 중복 주문을 피하려면 주문 내역을 확인해주세요.",
+  }, { status: 409 });
+}
 
-function withGuestOrderAccessToken(response: NextResponse, orderId: string, isGuest: boolean, source?: CreateOrderExecutionContext["source"]) {
-  if (isGuest && source !== "nicepay_return") response.cookies.set("orderAccessToken", signOrderAccessToken({ orderId }), { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 24 * 7 });
+function withGuestOrderAccessToken(response: NextResponse, orderId: string, isGuest: boolean) {
+  if (isGuest) response.cookies.set("orderAccessToken", signOrderAccessToken({ orderId }), { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 24 * 7 });
   return response;
 }
 
 export async function createOrder(
   req: Request,
-  executionContext?: CreateOrderExecutionContext,
+  payment?: OrderPaymentContext,
 ): Promise<Response> {
-  let idemKeyForDuplicateRecovery: string | undefined;
-  let dbForDuplicateRecovery: Db | null = null;
+  let recoverDuplicate: (() => Promise<NextResponse | null>) | undefined;
+  let orderTransactionStarted = false;
 
   try {
-    const idemKeyRaw = req.headers.get("Idempotency-Key");
-    const idemKey = idemKeyRaw && idemKeyRaw.trim() ? idemKeyRaw : undefined;
-    idemKeyForDuplicateRecovery = idemKey;
+    const externalKey = req.headers.get("Idempotency-Key")?.trim() || undefined;
+    if (!payment && externalKey && isReservedOrderKey(externalKey)) return orderIdempotencyConflict();
+    const idemKey = payment ? orderPaymentKey(payment) : externalKey;
 
     class HttpError extends Error {
       status: number;
@@ -262,37 +275,11 @@ export async function createOrder(
 
     // 쿠키에서 accessToken → userId 추출
     const cookieStore = await cookies();
-    const token = cookieStore.get("accessToken")?.value;
-    const payload = token ? verifyAccessToken(token) : null;
-    const cookieUserId = payload?.sub ?? null;
-    const contextUserId = executionContext?.userIdOverride ?? null;
-    const userId = contextUserId || cookieUserId;
-
-    /** ================================================
-     * 비회원(게스트) 주문 생성 차단 플래그
-     * - 삭제 없이 "운영 정책"만으로 즉시 on/off 가능
-     *
-     * env: GUEST_ORDER_MODE = 'off' | 'legacy' | 'on'
-     *  - off:    비회원 주문 생성/조회 등 모두 중단
-     *  - legacy: 신규 비회원 주문 생성 중단(레거시 조회는 추후 P1에서 분기)
-     *  - on:     기존대로 비회원 주문 허용
-     *
-     * P0 목표: 신규 '주문 생성'만 서버에서 확실히 막는다(클라 우회 방지).
-     *=========================================================================
-     */
+    const cookieUserId = verifyAccessToken(cookieStore.get("accessToken")?.value ?? "")?.sub ?? null;
+    const userId = payment ? payment.userId : cookieUserId;
     const gomRaw = (process.env.GUEST_ORDER_MODE ?? "on").trim();
     const guestOrderMode =
       gomRaw === "off" || gomRaw === "legacy" || gomRaw === "on" ? gomRaw : "on";
-    if (executionContext?.source === "nicepay_return") {
-      console.info("[orders][createOrder][context]", {
-        source: executionContext.source,
-        hasAccessTokenCookie: Boolean(token),
-        hasCookieUserId: Boolean(cookieUserId),
-        hasContextUserId: Boolean(contextUserId),
-        hasResolvedUserId: Boolean(userId),
-        guestOrderMode,
-      });
-    }
     if (!userId && guestOrderMode !== "on") {
       return NextResponse.json(
         {
@@ -400,23 +387,46 @@ export async function createOrder(
       else if (sm === "courier") (shippingInfo as any).deliveryMethod = "택배수령";
     }
 
-    // DB
+    const intentItems = rawItems.map((item) => JSON.stringify([
+      item.productId.toLowerCase(), item.kind ?? "product", item.quantity,
+      item.selectedGauge || null, item.selectedColor || null,
+    ])).sort();
+    const intentStringing = shippingInfo.withStringService && stringingApplicationInput
+      ? {
+          ...stringingApplicationInput,
+          orderId: undefined, // 생성 트랜잭션에서 실제 주문 ID를 연결한다.
+          lines: Array.isArray(stringingApplicationInput.lines)
+            ? stringingApplicationInput.lines.map((line) => line && ({
+                racketType: line.racketType,
+                stringProductId: line.stringProductId,
+                stringName: !line.stringProductId || line.stringProductId === "custom"
+                  ? line.stringName : undefined,
+                tensionMain: line.tensionMain,
+                tensionCross: line.tensionCross,
+                note: line.note,
+              }))
+            : stringingApplicationInput.lines,
+        }
+      : undefined;
+    const recovery = idemKey ? createOrderRecovery(idemKey, {
+      items: intentItems,
+      shippingInfo: {
+        ...shippingInfo,
+        withStringService: Boolean(shippingInfo.withStringService),
+      },
+      guestInfo: userId ? null : guestInfo,
+      paymentMethod: payment?.provider ?? "bank_transfer",
+      bank: body.paymentInfo?.bank || undefined,
+      pointsToUse: userId ? normalizedRequestedPointsToUse : 0,
+      servicePickupMethod: body.servicePickupMethod,
+      stringingApplicationInput: intentStringing,
+    }, !payment && userId === null ? req.headers.get(GUEST_ORDER_RECOVERY_HEADER) : null, payment) : undefined;
+
     const client = await clientPromise;
     const db = client.db();
-    dbForDuplicateRecovery = db;
-    const shouldResolveViewerFromUserId =
-      executionContext?.source === "nicepay_return" && Boolean(executionContext.userIdOverride);
-    const visibilityViewer = shouldResolveViewerFromUserId
-      ? await getVisibilityViewerFromUserId(db, executionContext.userIdOverride)
+    const visibilityViewer = payment
+      ? await getVisibilityViewerFromUserId(db, userId)
       : await getVisibilityViewerFromCookies();
-    if (executionContext?.source === "nicepay_return") {
-      console.info("[orders][createOrder][visibility_viewer]", {
-        source: executionContext.source,
-        hasUserIdOverride: Boolean(executionContext.userIdOverride),
-        visibilityViewerSource: shouldResolveViewerFromUserId ? "userIdOverride" : "cookies",
-        isAdminViewer: visibilityViewer.isAdmin === true,
-      });
-    }
 
     type OrderDoc = Omit<DBOrder, "_id"> & {
       idemKey?: string;
@@ -430,28 +440,30 @@ export async function createOrder(
     // idemKey 유니크 인덱스(여러 번 호출해도 안전)
     await ensureOrdersIdemIndex(db);
 
-    // idemKey로 이미 생성된 주문이면 반환
-    if (idemKey) {
-      const dup = await ordersCol.findOne({ idemKey });
-      if (dup) {
-        return withGuestOrderAccessToken(NextResponse.json(
-          {
-            success: true,
-            orderId: String(dup._id),
-            stringingApplicationId: dup.stringingApplicationId
-              ? String(dup.stringingApplicationId)
-              : null,
-            stringingSubmitted: Boolean(dup.stringingApplicationId),
-            idempotent: true,
-          },
-          { status: 200 },
-        ), String(dup._id), !dup.userId, executionContext?.source);
-      }
+    if (idemKey && recovery) {
+      recoverDuplicate = async () => {
+        const dup = await ordersCol.findOne({ idemKey });
+        if (!dup) return null;
+        const orderId = String(dup._id);
+        if (!canRecoverOrder(dup, userId, recovery, () => hasGuestOrderRecoveryCookieAccess(cookieStore, orderId))) {
+          return orderIdempotencyConflict();
+        }
+        return withGuestOrderAccessToken(NextResponse.json({
+          success: true,
+          orderId,
+          stringingApplicationId: dup.stringingApplicationId ? String(dup.stringingApplicationId) : null,
+          stringingSubmitted: Boolean(dup.stringingApplicationId),
+          idempotent: true,
+        }), orderId, !payment && userId === null);
+      };
+      const existing = await recoverDuplicate();
+      if (existing) return existing;
     }
 
     // 트랜잭션: 재고 차감 + 주문 생성 + (옵션) 신청서 생성
     const stockAuditContext = { operationId: new ObjectId().toHexString(), reason: "order_created" as const, mode: "automatic" as const };
     const session = client.startSession();
+    orderTransactionStarted = true;
     let createdOrderId: ObjectId | null = null;
     let createdStringingApplicationId: ObjectId | null = null;
     let stringingSubmitted = false;
@@ -1326,7 +1338,10 @@ export async function createOrder(
 
         // 옵션 값들
         order.servicePickupMethod = body.servicePickupMethod;
-        if (idemKey) order.idemKey = idemKey;
+        if (idemKey) {
+          order.idemKey = idemKey;
+          order.idemRecovery = recovery;
+        }
 
         // 회원이면 snapshot 추가
         if (userId) {
@@ -1528,36 +1543,13 @@ export async function createOrder(
         stringingSubmitted,
       },
       { status: 201 },
-    ), String(createdOrderId), !userId, executionContext?.source);
+    ), String(createdOrderId), !payment && userId === null);
   } catch (error) {
-    if (idemKeyForDuplicateRecovery && dbForDuplicateRecovery && isDuplicateKeyError(error)) {
-      const dup = await dbForDuplicateRecovery.collection("orders").findOne(
-        {
-          idemKey: idemKeyForDuplicateRecovery,
-        },
-        {
-          projection: {
-            _id: 1,
-            stringingApplicationId: 1,
-            userId: 1,
-          },
-        },
-      );
-
-      if (dup?._id) {
-        return withGuestOrderAccessToken(NextResponse.json(
-          {
-            success: true,
-            orderId: String(dup._id),
-            stringingApplicationId: dup.stringingApplicationId
-              ? String(dup.stringingApplicationId)
-              : null,
-            stringingSubmitted: Boolean(dup.stringingApplicationId),
-            idempotent: true,
-          },
-          { status: 200 },
-        ), String(dup._id), !dup.userId, executionContext?.source);
-      }
+    if (recoverDuplicate && orderTransactionStarted) {
+      // 재고 경합으로 트랜잭션을 재시도하면 insert 전에 품절로 종료될 수도 있다.
+      const existing = await recoverDuplicate().catch(() => orderIdempotencyConflict());
+      if (existing) return existing;
+      if (isDuplicateKeyError(error)) return orderIdempotencyConflict();
     }
 
     const fallbackMessage = "주문 생성 중 오류 발생";

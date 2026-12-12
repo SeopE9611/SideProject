@@ -1,5 +1,6 @@
 "use client";
 
+import { clearCheckoutIdempotency, getCheckoutIdempotencyHeaders } from "@/lib/orders/checkout-idempotency";
 import TossPaymentWidget from "@/app/checkout/TossPaymentWidget";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,7 +43,6 @@ const ALLOWED_BANKS = new Set<Bank>(["shinhan", "kookmin", "woori"]);
 const ALLOWED_PICKUP = new Set<PickupMethod>(["courier", "visit"]);
 
 const IDEM_STORE_KEY = "racket-checkout.idem.v1";
-const IDEM_TTL_MS = 15 * 60 * 1000;
 const fnv1a32 = (str: string) => {
   let h = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) {
@@ -51,31 +51,6 @@ const fnv1a32 = (str: string) => {
   }
   return (h >>> 0).toString(16);
 };
-const getOrCreateIdemKey = (sig: string) => {
-  try {
-    const raw = window.sessionStorage.getItem(IDEM_STORE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as {
-        key?: string;
-        sig?: string;
-        ts?: number;
-      };
-      const fresh = typeof parsed.ts === "number" && Date.now() - parsed.ts < IDEM_TTL_MS;
-      if (fresh && parsed.sig === sig && parsed.key) return parsed.key;
-    }
-    const key = crypto.randomUUID();
-    window.sessionStorage.setItem(IDEM_STORE_KEY, JSON.stringify({ key, sig, ts: Date.now() }));
-    return key;
-  } catch {
-    return crypto.randomUUID();
-  }
-};
-const clearIdemKey = () => {
-  try {
-    window.sessionStorage.removeItem(IDEM_STORE_KEY);
-  } catch {}
-};
-
 export default function RacketPurchaseCheckoutClient({ racket }: { racket: RacketView }) {
   const router = useRouter();
   const racketId = String(racket.id ?? "").trim();
@@ -255,13 +230,12 @@ export default function RacketPurchaseCheckoutClient({ racket }: { racket: Racke
       };
 
       const sig = `v1:${fnv1a32(JSON.stringify(payload))}`;
-      const idemKey = getOrCreateIdemKey(sig);
 
       const res = await fetch("/api/orders", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Idempotency-Key": idemKey,
+          ...getCheckoutIdempotencyHeaders(IDEM_STORE_KEY, sig, false),
         },
         body: JSON.stringify(payload),
       });
@@ -272,7 +246,7 @@ export default function RacketPurchaseCheckoutClient({ racket }: { racket: Racke
         return;
       }
 
-      clearIdemKey();
+      clearCheckoutIdempotency(IDEM_STORE_KEY);
 
       success = true;
       setIsIntentionalSuccessNavigation(true);

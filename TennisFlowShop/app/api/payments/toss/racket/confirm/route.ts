@@ -1,3 +1,4 @@
+import { findPaymentOrder, ORDER_IDEMPOTENCY_CONFLICT, orderPaymentContext } from "@/app/features/orders/api/order-recovery";
 import { NextResponse } from "next/server";
 import {
   ENABLE_RACKET_STANDALONE_ORDER,
@@ -59,12 +60,22 @@ export async function POST(req: Request) {
       );
     }
 
-    if (session.status === "approved" && session.mongoOrderId) {
-      return NextResponse.json({
-        success: true,
-        mongoOrderId: String(session.mongoOrderId),
-        paymentKey: session.paymentKey ?? paymentKey,
-      });
+    const payment = orderPaymentContext(session, "toss", paymentKey);
+    const paymentConflict = () => NextResponse.json({
+      success: false,
+      code: "TOSS_PAYMENT_STATE_CONFLICT",
+      error: "다시 결제하지 말고 주문 내역 또는 고객센터에서 결제 상태를 확인해주세요.",
+    }, { status: 409 });
+    if (!payment) return paymentConflict();
+
+    if (session.failureCode === "TOSS_PAYMENT_STATE_CONFLICT") return paymentConflict();
+    if (session.status === "approved" || session.confirmedPaymentSummary) {
+      const approval = session.confirmedPaymentSummary;
+      if (session.paymentKey !== paymentKey || session.amount !== amount ||
+        approval?.orderId !== orderId || approval.totalAmount !== amount) return paymentConflict();
+      const recovered = await findPaymentOrder(db, payment, session.mongoOrderId);
+      if (recovered.state !== "matched" || !recovered.paid) return paymentConflict();
+      return NextResponse.json({ success: true, mongoOrderId: String(recovered.order._id), paymentKey });
     }
 
     if (session.status === "confirm_succeeded_order_failed") {
@@ -173,6 +184,21 @@ export async function POST(req: Request) {
         : undefined,
     };
 
+    const matchesApproval = confirmed.paymentKey === paymentKey && confirmed.orderId === orderId &&
+      confirmed.totalAmount === amount;
+    const savedApproval = await col.updateOne({ _id: session._id }, {
+      $set: {
+        paymentKey, confirmedPaymentSummary, updatedAt: new Date(),
+        ...(!matchesApproval ? {
+          status: "confirm_succeeded_order_failed",
+          failureCode: "TOSS_PAYMENT_STATE_CONFLICT",
+          failureStage: "create_order_after_confirm",
+        } : {}),
+      },
+    });
+    if (!savedApproval.matchedCount || !matchesApproval) return paymentConflict();
+
+
     const racketPayload = session.racketPayload;
     if (
       !racketPayload?.racketId ||
@@ -213,19 +239,18 @@ export async function POST(req: Request) {
       guestInfo: racketPayload.guestInfo ?? undefined,
     };
 
-    const idemKey = `toss:racket:${orderId}`;
     const orderReq = new Request("http://internal/api/orders", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Idempotency-Key": idemKey,
       },
       body: JSON.stringify(createOrderPayload),
     });
 
-    const orderRes = await createOrder(orderReq);
+    const orderRes = await createOrder(orderReq, payment);
     const orderJson = await orderRes.json().catch(() => null);
     if (!orderRes.ok || !orderJson?.orderId) {
+      if (orderJson?.code === ORDER_IDEMPOTENCY_CONFLICT) return paymentConflict();
       const failureMessage = orderJson?.error ?? "주문 생성에 실패했습니다.";
       await col.updateOne(
         { _id: session._id },

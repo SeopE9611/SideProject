@@ -1,5 +1,6 @@
 "use client";
 
+import { clearCheckoutIdempotency, getCheckoutIdempotencyHeaders } from "@/lib/orders/checkout-idempotency";
 import type { StringingApplicationInput } from "@/app/features/stringing-applications/api/submit-core";
 import type { User } from "@/app/store/authStore";
 import { CartItem } from "@/app/store/cartStore";
@@ -70,7 +71,6 @@ const readJsonSafe = async (res: Response) => {
 // - 같은 cart(시그니처)로 "재시도"할 땐 동일 idemKey를 재사용해야 중복 주문을 방지할 수 있음
 // - 성공 시에는 즉시 삭제하여, 다음 주문은 새 idemKey를 쓰게 함
 const IDEM_STORE_KEY = "checkout.idem.v1";
-const IDEM_TTL_MS = 15 * 60 * 1000; // 15분(너무 길면 의도치 않은 재사용 가능)
 
 const cartSignature = (items: CartItem[]) => {
   // 순서 바뀌어도 동일 서명이 되도록 정렬
@@ -81,37 +81,6 @@ const cartSignature = (items: CartItem[]) => {
     )
     .sort()
     .join("|");
-};
-
-const getOrCreateIdemKey = (sig: string) => {
-  // SSR/빌드 환경 보호
-  if (typeof window === "undefined") return crypto.randomUUID();
-  try {
-    const raw = window.sessionStorage.getItem(IDEM_STORE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as {
-        key?: string;
-        sig?: string;
-        ts?: number;
-      };
-      const fresh = typeof parsed.ts === "number" && Date.now() - parsed.ts < IDEM_TTL_MS;
-      if (fresh && parsed.sig === sig && typeof parsed.key === "string" && parsed.key)
-        return parsed.key;
-    }
-    const key = crypto.randomUUID();
-    window.sessionStorage.setItem(IDEM_STORE_KEY, JSON.stringify({ key, sig, ts: Date.now() }));
-    return key;
-  } catch {
-    // sessionStorage/JSON 에러가 나도 주문은 진행 가능해야 함
-    return crypto.randomUUID();
-  }
-};
-
-const clearIdemKey = () => {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(IDEM_STORE_KEY);
-  } catch {}
 };
 
 export default function CheckoutButton({
@@ -406,13 +375,12 @@ export default function CheckoutButton({
       };
 
       const sig = cartSignature(items);
-      const idemKey = getOrCreateIdemKey(sig);
 
       const res = await fetch("/api/orders", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Idempotency-Key": idemKey,
+          ...getCheckoutIdempotencyHeaders(IDEM_STORE_KEY, sig, !user),
         },
         body: JSON.stringify(orderData),
         credentials: "include",
@@ -440,7 +408,7 @@ export default function CheckoutButton({
 
       if (data?.orderId) {
         // 성공한 주문은 idemKey를 즉시 제거(다음 주문은 새 키)
-        clearIdemKey();
+        clearCheckoutIdempotency(IDEM_STORE_KEY);
         // 주문 성공한 경우에만 배송지 저장
         if (user && saveAddress) {
           await fetch("/api/users/me", {

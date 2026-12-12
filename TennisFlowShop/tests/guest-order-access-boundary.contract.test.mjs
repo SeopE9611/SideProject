@@ -31,7 +31,8 @@ assert.match(lookupRoute, /name:\s*z\.string\(\)\.trim\(\)\.min\(1/);
 assert.match(lookupRoute, /guestOrderLookupToken/);
 assert.doesNotMatch(detailRoute, /\.\.\.order/);
 assert.match(detailRoute, /hasGuestOrderLookupAccess/);
-assert.match(guestTokenRoute, /hasGuestOrderLookupAccess/);
+assert.match(guestTokenRoute, /hasGuestOrderRecoveryCookieAccess/);
+assert.match(read("lib/auth/guest-resource-access.server.ts"), /hasGuestOrderLookupAccess/);
 assert.doesNotMatch(lookupRoute, /searchParams\.get\("(?:name|email|phone)"\)/);
 
 const changedFiles = new Set(

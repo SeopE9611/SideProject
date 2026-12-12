@@ -2,13 +2,8 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { ObjectId } from "mongodb";
 import { getDb } from "@/lib/mongodb";
-import {
-  hasGuestOrderLookupAccess,
-  signOrderAccessToken,
-  verifyGuestOrderLookupAccessToken,
-  verifyOrderAccessToken,
-  hasGuestOrderAccess,
-} from "@/lib/auth.utils";
+import { signOrderAccessToken } from "@/lib/auth.utils";
+import { hasGuestOrderRecoveryCookieAccess } from "@/lib/auth/guest-resource-access.server";
 
 type GuestOrderMode = "off" | "legacy" | "on";
 
@@ -38,12 +33,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
     if (!order || order.userId) return orderNotAvailable();
 
     const cookieStore = await cookies();
-    const existing = verifyOrderAccessToken(cookieStore.get("orderAccessToken")?.value ?? "");
-    const lookup = verifyGuestOrderLookupAccessToken(
-      cookieStore.get("guestOrderLookupToken")?.value ?? "",
-    );
-    const hasExistingAccess = Boolean(hasGuestOrderAccess(existing, String(order._id)));
-    if (!hasExistingAccess && !hasGuestOrderLookupAccess(lookup, String(order._id))) {
+    if (!hasGuestOrderRecoveryCookieAccess(cookieStore, String(order._id))) {
       return orderNotAvailable();
     }
 

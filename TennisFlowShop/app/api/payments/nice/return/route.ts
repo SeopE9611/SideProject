@@ -1,3 +1,6 @@
+import { findPaymentOrder, ORDER_IDEMPOTENCY_CONFLICT, orderPaymentContext } from "@/app/features/orders/api/order-recovery";
+import { matchesNiceOrderApproval, niceOrderReturnProof, recoverApprovedNiceOrder } from "@/lib/payments/nice/order-return-recovery";
+import { verifyStringingNiceSignature } from "@/lib/payments/nice/stringing-attempt";
 import { hasNiceSessionApprovalEvidence, niceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
 import { createOrder } from "@/app/features/orders/api/handlers";
 import clientPromise from "@/lib/mongodb";
@@ -15,7 +18,7 @@ import {
   type TossPaymentFailureStage,
   type TossPaymentSession,
 } from "@/lib/payments/toss/session";
-import { ObjectId } from "mongodb";
+import { ObjectId, type Db } from "mongodb";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { signOrderAccessToken } from "@/lib/auth.utils";
@@ -51,13 +54,14 @@ function redirectPaymentConflict(req: Request) {
   return redirect303(req, toFailUrl(PAYMENT_STATE_CONFLICT,
     "결제 승인 후 주문 상태 확인이 필요합니다. 다시 결제하지 말고 주문 내역 또는 고객센터에서 확인해주세요."));
 }
-async function redirectApprovedSession(req: Request, session: TossPaymentSession) {
+async function redirectApprovedSession(
+  req: Request, db: Db,
+  session: TossPaymentSession, returnProof?: string,
+) {
   if (session.failureCode === PAYMENT_STATE_CONFLICT) return redirectPaymentConflict(req);
-  const client = await clientPromise;
-  const order = ObjectId.isValid(String(session.mongoOrderId))
-    ? await client.db().collection("orders").findOne({ _id: new ObjectId(String(session.mongoOrderId)) }).catch(() => null) : null;
-  if (!order || order.paymentStatus !== "결제완료" || niceOrderWriteFilter(order, "paid").$expr) return redirectPaymentConflict(req);
-  return redirectToCheckoutSuccess(req, String(session.mongoOrderId), !session.userId);
+  const order = await recoverApprovedNiceOrder(db, session, returnProof).catch(() => null);
+  if (!order || niceOrderWriteFilter(order, "paid").$expr) return redirectPaymentConflict(req);
+  return redirectToCheckoutSuccess(req, String(order._id), session.userId === null);
 }
 
 function toAmount(value: string) {
@@ -126,6 +130,7 @@ async function handleNiceReturn(req: Request) {
     const amount = toAmount(pick(raw, "amount", "Amt"));
     const authToken = pick(raw, "authToken", "AuthToken");
     const signature = pick(raw, "signature", "Signature");
+    const returnProof = niceOrderReturnProof({ tid, orderId, amount, clientId, authToken, signature });
 
     if (!orderId) {
       return redirect303(req, toFailUrl("SESSION_NOT_FOUND", "orderId 값이 누락되었습니다."));
@@ -139,12 +144,12 @@ async function handleNiceReturn(req: Request) {
     // 이미 처리된 결제 세션이면 다시 주문 생성하지 말고 바로 결과 페이지로 보내는 방어 로직
     let session = await col.findOne({ niceOrderId: orderId });
 
-    if (!session || (session.provider && session.provider !== "nicepay")) {
+    if (!session || session.flowType !== "checkout_order" || (session.provider && session.provider !== "nicepay")) {
       return redirect303(req, toFailUrl("SESSION_NOT_FOUND", "결제 세션을 찾을 수 없습니다."));
     }
 
-    if (session.status === "approved" && session.mongoOrderId) {
-      return redirectApprovedSession(req, session);
+    if (session.status === "approved") {
+      return redirectApprovedSession(req, db, session, returnProof);
     }
 
     if (session.status === "failed") {
@@ -195,17 +200,9 @@ async function handleNiceReturn(req: Request) {
 
       const latest = await col.findOne({ niceOrderId: orderId });
 
-      if (latest?.status === "approved" && latest.mongoOrderId) {
-        return redirectApprovedSession(req, latest);
-      }
-
-      if (latest?.status === "processing" && hasNiceSessionApprovalEvidence(latest)) {
-        // Approval evidence may survive a failed final session write. Never
-        // approve/create again: resolve the existing order by its idempotency key.
-        const recovered = await db.collection("orders").findOne({ idemKey: `nice:${orderId}` }).catch(() => null);
-        if (recovered?._id) {
-          return redirectApprovedSession(req, { ...latest, mongoOrderId: String(recovered._id) });
-        }
+      if (latest?.status === "approved" ||
+        (latest?.status === "processing" && hasNiceSessionApprovalEvidence(latest))) {
+        return redirectApprovedSession(req, db, latest, returnProof);
       }
 
       if (
@@ -257,6 +254,12 @@ async function handleNiceReturn(req: Request) {
       );
     }
 
+    const { clientKey, secretKey } = getApproveCredentials();
+    if (authResultCode === "0000" && secretKey &&
+      (!returnProof || !verifyStringingNiceSignature(signature, authToken + clientId + String(amount) + secretKey))) {
+      return redirect303(req, toFailUrl("AUTH_FAILED", "결제 인증 응답을 확인할 수 없습니다."));
+    }
+
     const claimedSession = await col.findOneAndUpdate(
       {
         _id: session._id,
@@ -275,8 +278,9 @@ async function handleNiceReturn(req: Request) {
     if (!claimedSession) {
       const latest = await col.findOne({ niceOrderId: orderId });
 
-      if (latest?.status === "approved" && latest.mongoOrderId) {
-        return redirectApprovedSession(req, latest);
+      if (latest?.status === "approved" ||
+        (latest?.status === "processing" && hasNiceSessionApprovalEvidence(latest))) {
+        return redirectApprovedSession(req, db, latest, returnProof);
       }
 
       if (
@@ -370,7 +374,6 @@ async function handleNiceReturn(req: Request) {
       return redirect303(req, toFailUrl("AMOUNT_MISMATCH", "결제 금액 검증에 실패했습니다."));
     }
 
-    const { clientKey, secretKey } = getApproveCredentials();
     const approveApiBase = getApproveApiBase();
 
     if (!clientKey || !secretKey) {
@@ -390,7 +393,11 @@ async function handleNiceReturn(req: Request) {
       return redirect303(req, toFailUrl("APPROVE_FAILED", "결제 승인 설정이 올바르지 않습니다."));
     }
 
-    if (session.niceApprovalEvidence) return redirectPaymentConflict(req);
+    if (session.niceApprovalEvidence || !returnProof) {
+      return redirectPaymentConflict(req);
+    }
+    const payment = orderPaymentContext(session, "nicepay", tid);
+    if (!payment) return redirectPaymentConflict(req);
     const approvalClaim = await col.updateOne(
       { _id: session._id, status: "processing" },
       { $set: { paymentKey: tid, updatedAt: new Date() } },
@@ -457,17 +464,19 @@ async function handleNiceReturn(req: Request) {
       presentCardCandidateKeys: approveRawSummary.presentCandidateKeys,
     });
 
+    const approvalMatches = matchesNiceOrderApproval(approvedRaw, tid, orderId, amount);
     // Preserve approval evidence even if downstream session recording fails.
     const approvalEvidence = await col.updateOne({ _id: session._id, status: "processing", paymentKey: tid }, { $set: {
-      niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw), updatedAt: new Date(),
+      niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
+      ...(approvalMatches ? { niceOrderReturnProof: returnProof } : { failureCode: PAYMENT_STATE_CONFLICT }),
+      updatedAt: new Date(),
     } }).catch(() => null);
     if (!approvalEvidence?.matchedCount) return redirectPaymentConflict(req);
-    const idemKey = `nice:${orderId}`;
+    if (!approvalMatches) return redirectPaymentConflict(req);
     const orderReq = new Request("http://internal/api/orders", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Idempotency-Key": idemKey,
       },
       body: JSON.stringify({
         ...(session.checkoutPayload ?? {}),
@@ -615,10 +624,7 @@ async function handleNiceReturn(req: Request) {
         guestMode,
         hasCheckoutPayload: Boolean(session.checkoutPayload),
       });
-      const orderRes = await createOrder(orderReq, {
-        source: "nicepay_return",
-        userIdOverride: session.userId ?? null,
-      });
+      const orderRes = await createOrder(orderReq, payment);
       const orderJson = await orderRes.json();
       console.info("[nicepay][flow]", {
         stage: "after_create_order_response",
@@ -643,54 +649,19 @@ async function handleNiceReturn(req: Request) {
       }
       if (!orderRes.ok || !orderJson?.orderId) {
         const failureMessage = orderJson?.error ?? "주문 생성에 실패했습니다.";
-        const recoveredOrder = await db.collection("orders").findOne(
-          { idemKey },
-          {
-            projection: {
-              _id: 1, status: 1, paymentStatus: 1, paymentInfo: 1, cancelRequest: 1,
-            },
-          },
-        );
-
-        if (recoveredOrder?._id) {
-          const recoveredMongoOrderId = String(recoveredOrder._id);
-          persistedMongoOrderId = recoveredMongoOrderId;
-
-          console.warn("[nicepay][flow]", {
-            stage: "recover_existing_order_before_auto_cancel",
-            source: "nicepay_return",
-            tid,
-            orderId,
-            amount,
-            mongoOrderId: recoveredMongoOrderId,
-            failureReason: orderJson?.code || orderJson?.error || "unknown_create_order_failure",
-          });
-
-          await col.updateOne(
-            { _id: session._id },
-            {
-              $set: {
-                status: "approved",
-                mongoOrderId: recoveredMongoOrderId,
-                niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-                confirmedPaymentSummary: {
-                  orderId,
-                  method: pick(approvedRaw, "payMethod", "PayMethod") || "card",
-                  totalAmount: amount,
-                  approvedAt: new Date(),
-                },
-                updatedAt: new Date(),
-              },
-              $unset: {
-                failureStage: "",
-                failureCode: "",
-                failureMessage: "",
-              },
-            },
-          ).catch(() => null);
-
-          return redirectApprovedSession(req, { ...session, mongoOrderId: recoveredMongoOrderId });
+        if (orderJson?.code === ORDER_IDEMPOTENCY_CONFLICT) return redirectPaymentConflict(req);
+        const recovered = await findPaymentOrder(db, payment);
+        if (recovered.state === "conflict") return redirectPaymentConflict(req);
+        if (recovered.state === "matched") {
+          return redirectApprovedSession(req, db, {
+            ...session,
+            paymentKey: tid,
+            niceOrderReturnProof: returnProof,
+            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
+            mongoOrderId: String(recovered.order._id),
+          }, returnProof);
         }
+        if (orderRes.status < 400 || orderRes.status >= 500) return redirectPaymentConflict(req);
         console.error("[nicepay][flow]", {
           stage: "before_auto_cancel_after_create_order_failed",
           source: "nicepay_return",
@@ -777,6 +748,7 @@ async function handleNiceReturn(req: Request) {
         niceCard: niceCard || undefined,
         rawSummary: {
           orderId,
+          totalAmount: payment.amount,
           resultCode,
           resultMsg: pick(approvedRaw, "resultMsg", "ResultMsg"),
           goodsName: pick(approvedRaw, "goodsName", "GoodsName"),
@@ -915,8 +887,9 @@ async function handleNiceReturn(req: Request) {
       // createOrder error may have followed its transaction commit.
       if (!persistedMongoOrderId) {
         try {
-          const recovered = await db.collection("orders").findOne({ idemKey }, { projection: { _id: 1 } });
-          if (recovered?._id) persistedMongoOrderId = String(recovered._id);
+          const recovered = await findPaymentOrder(db, payment);
+          if (recovered.state === "conflict") return redirectPaymentConflict(req);
+          if (recovered.state === "matched") persistedMongoOrderId = String(recovered.order._id);
         } catch {
           return redirectPaymentConflict(req);
         }
@@ -931,15 +904,7 @@ async function handleNiceReturn(req: Request) {
         } }).catch(() => null);
         return redirectPaymentConflict(req);
       }
-      // The idempotency lookup completed successfully and found no order.
-      await tryAutoCancelAfterApprove(failureMessage, "create_order_after_approve");
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          "승인 후 내부 주문 처리에 실패했습니다. 결제 상태를 확인해주세요.",
-        ),
-      );
+      return redirectPaymentConflict(req);
     }
   } catch (error: any) {
     return redirect303(

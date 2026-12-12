@@ -111,36 +111,82 @@ test("NICE Return은 원본을 쓰지 않으며 상품 복구는 기존 주문�
     }
     if (!flow) {
       assert.match(source, /hasNiceSessionApprovalEvidence\(latest\)/);
-      assert.match(source, /findOne\(\{ idemKey: `nice:\$\{orderId\}` \}\)/);
+      assert.match(source, /recoverApprovedNiceOrder\(db, session, returnProof\)/);
       assert.match(source, /let approvedRaw = session\.niceApprovedRaw/);
     }
   }
 });
 
-test("상품 Return은 정규화·레거시 승인 근거로 기존 주문을 복구하고 만료 세션은 승인하지 않는다", async () => {
-  const orderId = "66b111111111111111111111";
-  const order = { _id: orderId, paymentStatus: "결제완료" };
+test("상품 Return은 승인 근거·소유자·거래가 일치할 때만 복구하고 새 승인을 요청하지 않는다", async () => {
+  const mongoOrderId = "66b111111111111111111111";
+  const userId = "66b222222222222222222222";
+  const paymentKey = "fixture-tid";
+  const order = {
+    _id: mongoOrderId, userId, paymentStatus: "결제완료",
+    paymentInfo: { provider: "nicepay", tid: paymentKey, rawSummary: { orderId: "fixture", totalAmount: 12000 } },
+  };
+  const legacyOrder = {
+    ...order, totalPrice: 12000,
+    paymentInfo: { provider: "nicepay", tid: paymentKey, total: 12000, rawSummary: { orderId: "fixture" } },
+  };
+  const approved = { status: "approved", mongoOrderId, niceApprovalEvidence: { resultCode: "0000" } };
   const evidenceModule = compileTsModule("lib/payments/nice/session-evidence.ts", {
     "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
   });
-  for (const evidence of [
-    { status: "processing", paymentKey: "fixture-tid", niceApprovalEvidence: { resultCode: "0000" } },
-    { status: "processing", niceApprovedRaw: { resultCode: "0000" } },
-    { status: "ready", expiresAt: new Date(0) },
+  const recoveryPath = "app/features/orders/api/order-recovery";
+  const recoveryModule = compileTsModule(`${recoveryPath}.ts`);
+  for (const [evidence, savedOrder, cookieUser, expected] of [
+    [{ status: "processing", niceApprovalEvidence: { resultCode: "0000" } }, order, userId, "success"],
+    [{ status: "processing", niceApprovedRaw: { resultCode: "0000" } }, order, userId, "success"],
+    [{ status: "approved", mongoOrderId, niceApprovalEvidence: { resultCode: "0000" } },
+      { ...order, userId: mongoOrderId }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [{ status: "approved", mongoOrderId, niceApprovalEvidence: { resultCode: "0000" } },
+      { ...order, paymentInfo: { ...order.paymentInfo, tid: "different-tid" } }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [{ status: "approved", mongoOrderId, niceApprovalEvidence: { resultCode: "0000" } },
+      order, mongoOrderId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, legacyOrder, userId, "success"],
+    [approved, { ...legacyOrder, userId: null }, "guest-access", "success"],
+    [approved, { ...legacyOrder, userId: null }, "other-guest", "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, _id: userId }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, totalPrice: undefined }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, totalPrice: 13000 }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...order, totalPrice: 13000 }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, paymentInfo: { ...legacyOrder.paymentInfo, rawSummary: { orderId: "fixture", totalAmount: null } } }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, paymentInfo: { ...legacyOrder.paymentInfo, rawSummary: { orderId: "another-order" } } }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [{ ...approved, niceApprovalEvidence: undefined }, legacyOrder, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [{ ...approved, confirmedPaymentSummary: { orderId: "fixture", totalAmount: 13000 } }, legacyOrder, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, paymentStatus: "부분취소" }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [approved, { ...legacyOrder, paymentStatus: "환불완료" }, userId, "NICE_PAYMENT_STATE_CONFLICT"],
+    [{ status: "ready", expiresAt: new Date(0) }, order, userId, "SESSION_EXPIRED"],
   ]) {
     const updates = [];
     const col = {
-      findOne: async () => ({ _id: orderId, provider: "nicepay", userId: "fixture", ...evidence }),
+      findOne: async () => ({
+        _id: mongoOrderId, provider: "nicepay", flowType: "checkout_order",
+        niceOrderId: "fixture", userId: cookieUser.endsWith("guest") || cookieUser === "guest-access" ? null : userId, paymentKey, amount: 12000, ...evidence,
+      }),
       updateOne: async (...args) => { updates.push(args); return { matchedCount: 1 }; },
       findOneAndUpdate: () => assert.fail("만료나 기존 승인에서 새 승인을 선점할 수 없습니다."),
     };
     const db = { collection: () => ({
       findOne: async (filter) => {
-        assert.equal(filter.idemKey ?? String(filter._id), filter.idemKey ? "nice:fixture" : orderId);
-        return order;
+        assert.deepEqual(filter, { idemKey: "nice:fixture" });
+        return savedOrder;
       },
     }) };
+    const auth = { verifyAccessToken: (token) => ({ sub: token }), signOrderAccessToken: () => "guest-token" };
+    const headers = { cookies: async () => ({ get: () => ({ value: cookieUser }) }) };
+    const returnModule = compileTsModule("lib/payments/nice/order-return-recovery.ts", {
+      [`@/${recoveryPath}`]: recoveryModule,
+      "@/lib/auth.utils": auth,
+      "@/lib/auth/guest-resource-access.server": { hasGuestOrderRecoveryCookieAccess: (_cookies, id) => cookieUser === "guest-access" && id === mongoOrderId },
+      "@/lib/payments/nice/session-evidence": evidenceModule,
+      "next/headers": headers,
+    });
     const { GET } = compileTsModule("app/api/payments/nice/return/route.ts", {
+      [`@/${recoveryPath}`]: recoveryModule,
+      "@/lib/payments/nice/order-return-recovery": returnModule,
+      "@/lib/payments/nice/stringing-attempt": {},
       "@/lib/payments/nice/session-evidence": evidenceModule,
       "@/app/features/orders/api/handlers": { createOrder: () => assert.fail("새 주문 생성") },
       "@/lib/mongodb": { __esModule: true, default: Promise.resolve({ db: () => db }) },
@@ -150,20 +196,19 @@ test("상품 Return은 정규화·레거시 승인 근거로 기존 주문을 �
         ensureTossPaymentSessionIndexes: async () => {},
         tossPaymentSessions: () => col,
       },
-      "next/headers": {},
-      "next/server": { NextResponse: { redirect: (url, options) => Response.redirect(url, options.status) } },
-      "@/lib/auth.utils": {},
+      "next/headers": headers,
+      "next/server": { NextResponse: { redirect: (url, options) => Object.assign(Response.redirect(url, options.status), { cookies: { set() {} } }) } },
+      "@/lib/auth.utils": auth,
     });
     const result = await GET(new Request("https://example.invalid/api/payments/nice/return?orderId=fixture"));
     const destination = new URL(result.headers.get("location"));
-    if (evidence.status === "ready") {
-      assert.equal(destination.searchParams.get("code"), "SESSION_EXPIRED");
-      assert.equal(updates.length, 1);
-      assert.equal(updates[0][0].status, "ready");
-    } else {
+    if (expected === "success") {
       assert.equal(destination.pathname, "/checkout/success");
-      assert.equal(destination.searchParams.get("orderId"), orderId);
-      assert.equal(updates.length, 0);
+      assert.equal(destination.searchParams.get("orderId"), mongoOrderId);
+    } else {
+      assert.equal(destination.searchParams.get("code"), expected);
     }
+    assert.equal(updates.length, expected === "SESSION_EXPIRED" ? 1 : 0);
+    if (expected === "SESSION_EXPIRED") assert.equal(updates[0][0].status, "ready");
   }
 });

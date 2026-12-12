@@ -1,4 +1,7 @@
-import { niceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
+import { findPaymentOrder, ORDER_IDEMPOTENCY_CONFLICT, orderPaymentContext } from "@/app/features/orders/api/order-recovery";
+import { matchesNiceOrderApproval, niceOrderReturnProof, recoverApprovedNiceOrder } from "@/lib/payments/nice/order-return-recovery";
+import { verifyStringingNiceSignature } from "@/lib/payments/nice/stringing-attempt";
+import { hasNiceSessionApprovalEvidence, niceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
 import { createOrder } from "@/app/features/orders/api/handlers";
 import clientPromise from "@/lib/mongodb";
 import {
@@ -11,8 +14,10 @@ import {
   ensureTossPaymentSessionIndexes,
   tossPaymentSessions,
   type TossPaymentFailureStage,
+  type TossPaymentSession,
 } from "@/lib/payments/toss/session";
 import { ObjectId } from "mongodb";
+import { niceOrderWriteFilter } from "@/lib/payments/nice/order-write-guard";
 import { NextResponse } from "next/server";
 import {
   ENABLE_RACKET_STANDALONE_ORDER,
@@ -105,6 +110,7 @@ async function handleNiceRacketReturn(req: Request) {
     const amount = toAmount(pick(raw, "amount", "Amt"));
     const authToken = pick(raw, "authToken", "AuthToken");
     const signature = pick(raw, "signature", "Signature");
+    const returnProof = niceOrderReturnProof({ tid, orderId, amount, clientId, authToken, signature });
 
     if (!orderId) {
       return redirect303(req, toFailUrl("INVALID_QUERY", "orderId 값이 누락되었습니다."));
@@ -131,12 +137,14 @@ async function handleNiceRacketReturn(req: Request) {
       );
     }
 
-    if (session.status === "approved" && session.mongoOrderId) {
-      return redirect303(
-        req,
-        `/racket-orders/${encodeURIComponent(String(session.mongoOrderId))}/select-string`,
-      );
-    }
+    const paymentConflict = () => redirect303(req,
+      toFailUrl("NICE_PAYMENT_STATE_CONFLICT", "다시 결제하지 말고 주문 내역 또는 고객센터에서 결제 상태를 확인해주세요.", fallbackPath));
+    const redirectRecoveredOrder = async (savedSession: TossPaymentSession) => {
+      const order = await recoverApprovedNiceOrder(db, savedSession, returnProof).catch(() => null);
+      if (!order || niceOrderWriteFilter(order, "paid").$expr) return paymentConflict();
+      return redirect303(req, `/racket-orders/${encodeURIComponent(String(order._id))}/select-string`);
+    };
+    if (session.status === "approved") return redirectRecoveredOrder(session);
 
     if (session.status === "failed") {
       return redirect303(
@@ -188,11 +196,9 @@ async function handleNiceRacketReturn(req: Request) {
 
       const latest = await col.findOne({ niceOrderId: orderId });
 
-      if (latest?.status === "approved" && latest.mongoOrderId) {
-        return redirect303(
-          req,
-          `/racket-orders/${encodeURIComponent(String(latest.mongoOrderId))}/select-string`,
-        );
+      if (latest?.status === "approved" ||
+        (latest?.status === "processing" && hasNiceSessionApprovalEvidence(latest))) {
+        return redirectRecoveredOrder(latest);
       }
 
       if (
@@ -251,6 +257,12 @@ async function handleNiceRacketReturn(req: Request) {
       );
     }
 
+    const { clientKey, secretKey } = getApproveCredentials();
+    if (authResultCode === "0000" && secretKey &&
+      (!returnProof || !verifyStringingNiceSignature(signature, authToken + clientId + String(amount) + secretKey))) {
+      return redirect303(req, toFailUrl("AUTH_FAILED", "결제 인증 응답을 확인할 수 없습니다.", fallbackPath));
+    }
+
     const claimedSession = await col.findOneAndUpdate(
       {
         _id: session._id,
@@ -269,11 +281,9 @@ async function handleNiceRacketReturn(req: Request) {
     if (!claimedSession) {
       const latest = await col.findOne({ niceOrderId: orderId });
 
-      if (latest?.status === "approved" && latest.mongoOrderId) {
-        return redirect303(
-          req,
-          `/racket-orders/${encodeURIComponent(String(latest.mongoOrderId))}/select-string`,
-        );
+      if (latest?.status === "approved" ||
+        (latest?.status === "processing" && hasNiceSessionApprovalEvidence(latest))) {
+        return redirectRecoveredOrder(latest);
       }
 
       if (
@@ -374,7 +384,6 @@ async function handleNiceRacketReturn(req: Request) {
       );
     }
 
-    const { clientKey, secretKey } = getApproveCredentials();
     const approveApiBase = getApproveApiBase();
     if (!clientKey || !secretKey) {
       await markFailure({
@@ -388,6 +397,11 @@ async function handleNiceRacketReturn(req: Request) {
       );
     }
 
+    if (hasNiceSessionApprovalEvidence(session) || !returnProof) {
+      return paymentConflict();
+    }
+    const payment = orderPaymentContext(session, "nicepay", tid);
+    if (!payment) return paymentConflict();
     const approvalClaim = await col.updateOne(
       { _id: session._id, status: "processing" },
       { $set: { paymentKey: tid, updatedAt: new Date() } },
@@ -422,11 +436,18 @@ async function handleNiceRacketReturn(req: Request) {
       return redirect303(req, toFailUrl("APPROVE_FAILED", message, fallbackPath));
     }
 
+    const approvalMatches = matchesNiceOrderApproval(approvedRaw, tid, orderId, amount);
     const savedApproval = await col.updateOne(
       { _id: session._id, status: "processing", paymentKey: tid },
-      { $set: { niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw), updatedAt: new Date() } },
+      { $set: {
+        niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
+        ...(approvalMatches ? { niceOrderReturnProof: returnProof } : { failureCode: "NICE_PAYMENT_STATE_CONFLICT" }),
+        updatedAt: new Date(),
+      } },
     ).catch(() => null);
     if (!savedApproval?.matchedCount) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
+
+    if (!approvalMatches) return paymentConflict();
 
     const tryAutoCancelAfterApprove = async (
       failureMessage: string,
@@ -530,23 +551,31 @@ async function handleNiceRacketReturn(req: Request) {
       expectedPayableAmount: amount,
     };
 
-    const idemKey = `nice:racket:${orderId}`;
     const orderReq = new Request("http://internal/api/orders", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Idempotency-Key": idemKey,
       },
       body: JSON.stringify(createOrderPayload),
     });
 
-    const orderRes = await createOrder(orderReq, {
-      source: "nicepay_return",
-      userIdOverride: session.userId ?? null,
-    });
-
+    const orderRes = await createOrder(orderReq, payment).catch(() => null);
+    if (!orderRes) return paymentConflict();
     const orderJson = await orderRes.json().catch(() => null);
     if (!orderRes.ok || !orderJson?.orderId) {
+      if (orderJson?.code === ORDER_IDEMPOTENCY_CONFLICT || !orderJson) return paymentConflict();
+      const recovered = await findPaymentOrder(db, payment).catch(() => null);
+      if (!recovered || recovered.state === "conflict") return paymentConflict();
+      if (recovered.state === "matched") {
+        return redirectRecoveredOrder({
+          ...session,
+          paymentKey: tid,
+          niceOrderReturnProof: returnProof,
+          niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
+          mongoOrderId: String(recovered.order._id),
+        });
+      }
+      if (orderRes.status < 400 || orderRes.status >= 500) return paymentConflict();
       const failureMessage = orderJson?.error ?? "주문 생성에 실패했습니다.";
       await col.updateOne(
         { _id: session._id },
@@ -574,8 +603,11 @@ async function handleNiceRacketReturn(req: Request) {
 
     const mongoOrderId = String(orderJson.orderId);
 
-    await db.collection("orders").updateOne(
-      { _id: new ObjectId(mongoOrderId) },
+    const orders = db.collection("orders");
+    const order = await orders.findOne({ _id: new ObjectId(mongoOrderId) });
+    if (!order) return paymentConflict();
+    const updatedOrder = await orders.updateOne(
+      niceOrderWriteFilter(order, "paid"),
       {
         $set: {
           paymentStatus: "결제완료",
@@ -625,6 +657,8 @@ async function handleNiceRacketReturn(req: Request) {
         },
       },
     );
+
+    if (!updatedOrder.matchedCount) return paymentConflict();
 
     await col.updateOne(
       { _id: session._id },

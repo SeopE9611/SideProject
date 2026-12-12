@@ -1,6 +1,6 @@
 // 데모 MongoDB에서 실제 Return과 격리된 업무 문서 쓰기를 검사한다. PG와 알림은 대체한다.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { MongoClient, ObjectId } from "mongodb";
@@ -66,10 +66,10 @@ function load(path, imports = {}) {
   });
   const compiledModule = { exports: {} };
   const execute = vm.runInNewContext(`(function(require,module,exports){${outputText}\n})`, {
-    Date, Error, Request, Response, URL, URLSearchParams,
+    Date, Buffer, Error, Request, Response, URL, URLSearchParams,
     setTimeout: (callback) => callback(),
     console: { info() {}, error() {}, warn() {}, log() {} },
-    process: { env: Object.freeze({ NICEPAY_CLIENT_KEY: testClient, NICEPAY_SECRET_KEY: "fixture-secret" }) },
+    process: { env: Object.freeze({ NICEPAY_CLIENT_KEY: testClient, NICEPAY_SECRET_KEY: "fixture-secret", ORDER_ACCESS_TOKEN_SECRET: "fixture-order-secret" }) },
     fetch: () => assert.fail("외부 요청이 발생했습니다."),
   });
   execute((id) => {
@@ -82,6 +82,28 @@ function load(path, imports = {}) {
 const evidence = load("lib/payments/nice/session-evidence.ts", {
   "@/lib/date/payment-event-date": load("lib/date/payment-event-date.ts"),
 });
+const recoveryModule = load("app/features/orders/api/order-recovery.ts", {
+  "node:crypto": { createHash, timingSafeEqual, createHmac },
+  mongodb: { ObjectId },
+});
+const returnRecoveryModule = load("lib/payments/nice/order-return-recovery.ts", {
+  "node:crypto": { createHash, timingSafeEqual },
+  "next/headers": { cookies: async () => ({ get: () => undefined }) },
+  "@/app/features/orders/api/order-recovery": recoveryModule,
+  "@/lib/auth/guest-resource-access.server": {},
+  "@/lib/auth.utils": { verifyAccessToken: () => null },
+  "@/lib/payments/nice/session-evidence": evidence,
+});
+const checkoutRecoveryImports = {
+  "@/app/features/orders/api/order-recovery": recoveryModule,
+  "@/lib/payments/nice/order-return-recovery": returnRecoveryModule,
+  "@/lib/payments/nice/stringing-attempt": {
+    verifyStringingNiceSignature: (signature, material) =>
+      createHash("sha256").update(material).digest("hex") === signature,
+  },
+};
+const fixtureSignature = (amount) => createHash("sha256")
+  .update("fixture-token" + testClient + String(amount) + "fixture-secret").digest("hex");
 const denied = () => assert.fail("실제 내부 주문·취소·알림 경로에 진입했습니다.");
 
 async function exercise(collection, path, flowType, scenario) {
@@ -97,7 +119,7 @@ async function exercise(collection, path, flowType, scenario) {
   };
   await collection.insertOne({
     _id, ...marker, niceOrderId: orderId, provider: "nicepay", flowType, amount: 12000,
-    status: "ready", expiresAt: scenario === "expired" ? mode.expired : mode.active,
+    status: "ready", userId: null, expiresAt: scenario === "expired" ? mode.expired : mode.active,
     nicePrepared: { orderId, clientId: testClient }, createdAt: new Date(), updatedAt: new Date(),
   });
   let approvalCalls = 0;
@@ -105,6 +127,7 @@ async function exercise(collection, path, flowType, scenario) {
   let prohibitedCalls = 0;
   const rejectSideEffect = () => { prohibitedCalls++; return denied(); };
   const { GET } = load(`app/api/payments/nice/${path}return/route.ts`, {
+    ...checkoutRecoveryImports,
     mongodb: { ObjectId },
     "next/server": { NextResponse: { redirect: (url, { status }) => Response.redirect(url, status) } },
     "next/headers": { cookies: rejectSideEffect },
@@ -144,7 +167,7 @@ async function exercise(collection, path, flowType, scenario) {
         assert.equal(before.paymentKey, tid);
         assert.equal(before.status, "processing");
         if (scenario === "lost-response") throw new Error("합성 승인 응답 유실");
-        return { resultCode: "0000", paidAt: "2026-01-01T00:00:00Z", authToken: "fixture-never-store" };
+        return { resultCode: "0000", tid, orderId, amount: "12000", paidAt: "2026-01-01T00:00:00Z", authToken: "fixture-never-store" };
       },
       cancelNicePaymentByTid: rejectSideEffect,
       summarizeNiceCardRaw: () => ({}),
@@ -152,7 +175,7 @@ async function exercise(collection, path, flowType, scenario) {
   });
   const callback = () => GET(new Request(`https://example.invalid/return?${new URLSearchParams({
     orderId, tid, amount: "12000", clientId: testClient,
-    authToken: "fixture-token", signature: "fixture-signature", authResultCode: "0000",
+    authToken: "fixture-token", signature: fixtureSignature(12000), authResultCode: "0000",
   })}`));
   const first = await callback();
   assert.equal(first.status, 303);
@@ -292,6 +315,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     "@/lib/pass-status": { shouldRestoreActive: deny },
   });
   const { GET } = load(`app/api/payments/nice/${path}return/route.ts`, {
+    ...checkoutRecoveryImports,
     mongodb: { ObjectId },
     "next/server": { NextResponse: { redirect: (url, { status }) => Response.redirect(url, status) } },
     "next/headers": { cookies: async () => ({ get: () => undefined }) },
@@ -300,10 +324,15 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     "@/lib/payments/nice/order-write-guard": fixtureGuard,
     "@/lib/auth.utils": {},
     "@/app/features/orders/api/handlers": {
-      async createOrder(req) {
+      async createOrder(_req, payment) {
         await beforeInternal();
-        if (!success && !noCancel) return Response.json({ error: "합성 업무 반영 실패" }, { status: 500 });
-        await insertRecord({ idemKey: req.headers.get("Idempotency-Key"), totalPrice: amount, paymentStatus: "결제대기" });
+        if (!success && !noCancel) return Response.json({ error: "합성 업무 입력 오류" }, { status: 422 });
+        await insertRecord({
+          idemKey: recoveryModule.orderPaymentKey(payment), userId, totalPrice: amount,
+          paymentStatus: "결제대기", idemRecovery: recoveryModule.createOrderRecovery(
+            recoveryModule.orderPaymentKey(payment), {}, null, payment,
+          ),
+        });
         return Response.json({ orderId: String(recordId) });
       },
     },
@@ -352,7 +381,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
         assert.equal(saved.status, "processing");
         assert.equal(saved.paymentKey, tid);
         assert.equal(saved.niceApprovalEvidence, undefined);
-        return { resultCode: "0000", paidAt: approveAt, authToken: rawMarker };
+        return { resultCode: "0000", tid, orderId, amount: String(amount), paidAt: approveAt, authToken: rawMarker };
       },
       async cancelNicePaymentByTid(input) {
         cancelCalls++;
@@ -369,7 +398,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
   });
   const callback = () => GET(new Request(`https://example.invalid/return?${new URLSearchParams({
     orderId, tid, amount: String(amount), clientId: testClient, authToken: "fixture-token",
-    signature: "fixture-signature", authResultCode: "0000",
+    signature: fixtureSignature(amount), authResultCode: "0000",
   })}`));
   const first = await callback();
   assert.equal(first.status, 303);
