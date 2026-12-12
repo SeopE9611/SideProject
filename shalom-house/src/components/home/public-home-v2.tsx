@@ -38,7 +38,7 @@ function HomeLinkIcon({ name = "arrow-right", size = 18 }: { name?: LineIconName
 }
 
 function MoreLink({ href, children }: { href: string; children: React.ReactNode }) {
-  return <Link href={href} className={styles.moreLink}>{children}<HomeLinkIcon /></Link>;
+  return <Link href={href} className={`${styles.moreLink} rounded-control`}>{children}<HomeLinkIcon /></Link>;
 }
 
 export function PublicHomeV2({ overview, contact, notices, activities, programs, documents, errors }: PublicHomeV2Props) {
@@ -252,7 +252,7 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
       <section className={styles.contactBand} aria-label="문의와 방문">
         <div className={styles.container}>
           <div className={styles.contactInformation}>
-            <a className={styles.phone} href={createTelephoneHref(contact.phone)}>
+            <a className={`${styles.phone} rounded-control`} href={createTelephoneHref(contact.phone)}>
               {contact.phone}<HomeLinkIcon name="phone" size={22} />
             </a>
             <address>{contact.address}</address>

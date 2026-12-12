@@ -275,7 +275,7 @@ export async function NewsListPage({ basePath, title, description, fixedCategory
                         <div className="min-w-0">
                           <h3 className="text-[1.2rem] leading-relaxed font-bold tracking-[-0.015em] sm:text-[1.35rem]">
                             <Link
-                              className="text-safe-wrap underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                              className="text-safe-wrap rounded-control text-primary hover:bg-primary-soft hover:text-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                               href={`/news/${post.slug}?returnTo=${encodeURIComponent(queryHref(basePath, currentPage, q, fixedCategory ? undefined : category))}`}
                             >
                               {post.title}

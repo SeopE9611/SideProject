@@ -29,7 +29,7 @@ export async function SiteFooter() {
               return (
                 <li key={item.href}>
                   <FooterLink
-                    className="inline-flex min-h-11 items-center text-small hover:underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-surface"
+                    className="inline-flex min-h-11 items-center rounded-control px-1.5 text-small hover:bg-primary-foreground/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-surface"
                     href={item.href}
                   >
                     {item.label}
@@ -40,7 +40,7 @@ export async function SiteFooter() {
             {contact.showInstagram && contact.instagramUrl ? (
               <li>
                 <a
-                  className="inline-flex min-h-11 items-center gap-2 text-small hover:underline focus-visible:outline-2 focus-visible:outline-surface"
+                  className="inline-flex min-h-11 items-center gap-2 rounded-control px-1.5 text-small hover:bg-primary-foreground/15 focus-visible:outline-2 focus-visible:outline-surface"
                   href={contact.instagramUrl}
                   target="_blank"
                   rel="noreferrer"
@@ -54,7 +54,7 @@ export async function SiteFooter() {
         </nav>
         <div className="grid items-start gap-3 pt-5 sm:grid-cols-[auto_1fr] sm:gap-x-10">
           <Link
-            className="inline-flex min-h-11 items-center text-3xl font-semibold tracking-tight hover:underline focus-visible:outline-2 focus-visible:outline-surface"
+            className="inline-flex min-h-11 items-center rounded-control text-3xl font-semibold tracking-tight hover:bg-primary-foreground/15 focus-visible:outline-2 focus-visible:outline-surface"
             href="/"
             aria-label={siteConfig.name + " 홈"}
           >
@@ -66,7 +66,7 @@ export async function SiteFooter() {
               <p>
                 대표 전화{" "}
                 <a
-                  className="inline-flex min-h-11 items-center font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-surface"
+                  className="inline-flex min-h-11 items-center rounded-control px-1 font-semibold hover:bg-primary-foreground/15 focus-visible:outline-2 focus-visible:outline-surface"
                   href={createTelephoneHref(contact.phone)}
                 >
                   {contact.phone}

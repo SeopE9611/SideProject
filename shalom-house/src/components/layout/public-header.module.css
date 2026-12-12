@@ -167,8 +167,7 @@
 }
 .mobileContact a {
   padding-inline: 0.75rem;
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
+  border-radius: var(--radius-control);
 }
 @media (max-width: 599px) {
   .header {
@@ -254,6 +253,7 @@
     min-height: 2.75rem;
     padding-left: 1.25rem;
     border-left: 1px solid var(--color-border);
+    border-radius: var(--radius-control);
     color: var(--color-accent);
     font-size: 0.875rem;
     font-weight: 650;

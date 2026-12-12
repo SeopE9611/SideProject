@@ -44,7 +44,7 @@ function GalleryStory({
         </p>
         <h3 className={`mt-2 font-bold tracking-tight ${single ? "text-xl sm:text-2xl" : "text-lg sm:text-xl"}`}>
           <Link
-            className="text-safe-wrap underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            className="text-safe-wrap rounded-control text-primary hover:bg-primary-soft hover:text-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             href={"/life/gallery/" + item.slug}
           >
             {item.title}
@@ -182,7 +182,7 @@ export default async function LifePage() {
                       </time>
                       <h3 className="mt-2 text-lg font-bold tracking-tight sm:text-xl">
                         <Link
-                          className="text-safe-wrap underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                          className="text-safe-wrap rounded-control text-primary hover:bg-primary-soft hover:text-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                           href={"/news/" + post.slug}
                         >
                           {post.title}

@@ -154,6 +154,12 @@
   }
 }
 
+@media (hover: hover) {
+  .public-shell .institution-link:hover {
+    text-decoration-line: none;
+  }
+}
+
 @keyframes hero-enter {
   from {
     opacity: 0;
@@ -670,8 +676,11 @@
     outline: 2px solid var(--color-focus-ring);
     outline-offset: 3px;
   }
-  .gallery-record-link:focus-visible h3 {
+  .gallery-record-link:focus-visible:not(.public-shell *) h3 {
     text-decoration: underline;
+  }
+  .public-shell .gallery-record-link:focus-visible {
+    background-color: var(--color-primary-soft);
   }
   .gallery-collection[data-view="list"] {
     display: block;
@@ -828,7 +837,12 @@
   }
   .gallery-record-link:hover h3 {
     color: var(--color-primary-hover);
+  }
+  .gallery-record-link:hover:not(.public-shell *) h3 {
     text-decoration: underline;
+  }
+  .public-shell .gallery-record-link:hover {
+    background-color: var(--color-primary-soft);
   }
 }
 
