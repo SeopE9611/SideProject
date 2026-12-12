@@ -218,7 +218,7 @@ const rawMarker = "synthetic-approval-private-field";
 
 async function exerciseFinalization(db, path, flowType, scenario) {
   const sessionId = new ObjectId();
-  const recordId = new ObjectId();
+  let recordId = new ObjectId();
   const userId = new ObjectId();
   const orderId = `fixture-${sessionId}`;
   const tid = `fixture-tid-${sessionId}`;
@@ -247,7 +247,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     updateOne: (filter, update) => collection.updateOne(owned(id, filter), update),
   });
   const session = scope(sessionCollection, sessionId);
-  const record = scope(recordCollection, recordId);
+  let record = scope(recordCollection, recordId);
   const readSession = () => session.findOne({});
   const readRecord = () => record.findOne({});
   const insertRecord = (value) => recordCollection.insertOne({ ...value, _id: recordId, ...marker });
@@ -283,17 +283,24 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     assert.equal(saved.niceApprovedRaw, undefined);
   }
 
+  let issuedPackagePass;
   const scopedDb = {
     collection(name) {
       if (name === "service_passes" && flowType === "package_order") {
-        return { findOne: async () => null };
+        return { findOne: async (filter) => issuedPackagePass && Object.entries(filter).every(([key, value]) =>
+          typeof value === "object" ? value.equals(issuedPackagePass[key]) : value === issuedPackagePass[key],
+        ) ? issuedPackagePass : null };
       }
       if (name !== recordName) return deny();
       return {
         ...record,
+        findOne: (filter, options) => record.findOne(filter, options),
         async insertOne(value) {
           assert.equal(flowType, "package_order");
           await beforeInternal();
+          recordId = value._id;
+          track(recordName, recordId);
+          record = scope(recordCollection, recordId);
           if (scenario === "package-insert-failure") {
             // 실제 서버가 중복 _id를 거부하도록 충돌 문서를 테스트 범위 안에 만든다.
             await insertRecord({ paymentStatus: "결제대기" });
@@ -348,12 +355,13 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     "@/lib/auth/guest-resource-access.server": { setGuestRentalAccessCookie: deny },
     "@/lib/public-visibility-viewer": { getVisibilityViewerFromUserId: async () => ({ isAdmin: false }) },
     "@/app/features/packages/api/db": { getPackagePricingInfo: async () => ({
-      configById: { fixture: { id: "fixture", name: "Fixture", isActive: true, price: amount, sessions: 1 } },
+      configById: { fixture: { id: "fixture", name: "Fixture", isActive: success || noCancel || flowType !== "package_order", price: amount, sessions: 1 } },
     }) },
     "@/lib/package-orders/mark-paid": {
       async markPackageOrderPaid(database, input) {
         if (!success) throw new Error("합성 패키지 반영 실패");
-        return markPackageOrderPaid(database, input);
+        await markPackageOrderPaid(database, input);
+        issuedPackagePass = { orderId: new ObjectId(input.packageOrderId), userId, orderItemId: "package:fixture:1" };
       },
     },
     "@/lib/private-payments": { privatePayments: () => ({
@@ -425,12 +433,13 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     assert.equal(saved.niceAutoCancel, undefined);
     assert.equal(business.paymentStatus, "결제대기");
   } else {
-    assert.equal(destination.searchParams.get("code"), "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE");
+    assert.equal(destination.searchParams.get("code"), flowType === "package_order" && !cancelOk
+      ? "PAYMENT_PROCESSING_FAILED" : "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE");
     assert.equal(saved.status, `approve_succeeded_auto_cancel_${cancelOk ? "succeeded" : "failed"}`);
     assert.equal(saved.niceAutoCancel?.status, cancelOk ? "succeeded" : "failed");
     assert.equal(saved.niceAutoCancel?.resultCode, cashCode);
     assert.ok(saved.niceAutoCancel.attemptedAt instanceof Date);
-    if (flowType === "package_order" || flowType === "private_payment") {
+    if (flowType === "private_payment") {
       assert.equal(business.paymentStatus, "결제대기");
     } else {
       assert.equal(business, null);
@@ -440,7 +449,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
   assert.deepEqual(await readRecord(), business);
   assert.deepEqual(await readSession(), saved);
   assert.equal(approvalCalls, 1);
-  assert.equal(internalCalls, 1);
+  assert.equal(internalCalls, flowType === "package_order" && !success && !noCancel ? 0 : 1);
   assert.equal(cancelCalls, success || noCancel ? 0 : 1);
   assert.equal(deniedCalls, 0);
   // 개인결제 업무 문서도 검사한다. 기존 rawSummary 원본 저장이 있으면 실패한다.

@@ -30,6 +30,11 @@ export type TossPaymentFailureStage =
   | "verify_auth"
   | "create_order_after_confirm"
   | "create_order_after_approve"
+  | "save_package_approval"
+  | "load_package_after_approve"
+  | "insert_package_after_approve"
+  | "apply_package_and_pass_after_approve"
+  | "finalize_package_session"
   | "net_cancel_required";
 
 export type TossPaymentSession = {
