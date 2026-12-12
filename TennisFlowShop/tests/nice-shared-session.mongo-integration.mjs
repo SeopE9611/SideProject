@@ -283,10 +283,11 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     assert.equal(saved.niceApprovedRaw, undefined);
   }
 
+  let issuedPackagePass;
   const scopedDb = {
     collection(name) {
       if (name === "service_passes" && flowType === "package_order") {
-        return { findOne: async () => null };
+        return { findOne: async () => issuedPackagePass };
       }
       if (name !== recordName) return deny();
       return {
@@ -348,12 +349,13 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     "@/lib/auth/guest-resource-access.server": { setGuestRentalAccessCookie: deny },
     "@/lib/public-visibility-viewer": { getVisibilityViewerFromUserId: async () => ({ isAdmin: false }) },
     "@/app/features/packages/api/db": { getPackagePricingInfo: async () => ({
-      configById: { fixture: { id: "fixture", name: "Fixture", isActive: true, price: amount, sessions: 1 } },
+      configById: { fixture: { id: "fixture", name: "Fixture", isActive: success || noCancel || flowType !== "package_order", price: amount, sessions: 1 } },
     }) },
     "@/lib/package-orders/mark-paid": {
       async markPackageOrderPaid(database, input) {
         if (!success) throw new Error("합성 패키지 반영 실패");
-        return markPackageOrderPaid(database, input);
+        await markPackageOrderPaid(database, input);
+        issuedPackagePass = { orderId: input.packageOrderId };
       },
     },
     "@/lib/private-payments": { privatePayments: () => ({
@@ -425,12 +427,13 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     assert.equal(saved.niceAutoCancel, undefined);
     assert.equal(business.paymentStatus, "결제대기");
   } else {
-    assert.equal(destination.searchParams.get("code"), "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE");
+    assert.equal(destination.searchParams.get("code"), flowType === "package_order" && !cancelOk
+      ? "PAYMENT_PROCESSING_FAILED" : "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE");
     assert.equal(saved.status, `approve_succeeded_auto_cancel_${cancelOk ? "succeeded" : "failed"}`);
     assert.equal(saved.niceAutoCancel?.status, cancelOk ? "succeeded" : "failed");
     assert.equal(saved.niceAutoCancel?.resultCode, cashCode);
     assert.ok(saved.niceAutoCancel.attemptedAt instanceof Date);
-    if (flowType === "package_order" || flowType === "private_payment") {
+    if (flowType === "private_payment") {
       assert.equal(business.paymentStatus, "결제대기");
     } else {
       assert.equal(business, null);
@@ -440,7 +443,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
   assert.deepEqual(await readRecord(), business);
   assert.deepEqual(await readSession(), saved);
   assert.equal(approvalCalls, 1);
-  assert.equal(internalCalls, 1);
+  assert.equal(internalCalls, flowType === "package_order" && !success && !noCancel ? 0 : 1);
   assert.equal(cancelCalls, success || noCancel ? 0 : 1);
   assert.equal(deniedCalls, 0);
   // 개인결제 업무 문서도 검사한다. 기존 rawSummary 원본 저장이 있으면 실패한다.

@@ -14,6 +14,7 @@ import {
   ensureTossPaymentSessionIndexes,
   tossPaymentSessions,
   type TossPaymentFailureStage,
+  type TossPaymentSession,
 } from "@/lib/payments/toss/session";
 
 export const runtime = "nodejs";
@@ -90,6 +91,9 @@ function getApproveApiBase() {
 }
 
 async function handleNicePackageReturn(req: Request) {
+  const checkPayment = () => redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED",
+    "다시 결제하지 말고 내 패키지권 또는 고객센터에서 결제 상태를 확인해주세요."));
+  let recordUncertain: (() => Promise<unknown>) | undefined;
   try {
     const raw = await parseRequestPayload(req);
 
@@ -120,13 +124,34 @@ async function handleNicePackageReturn(req: Request) {
       return redirect303(req, toFailUrl("SESSION_NOT_FOUND", "패키지 Nice 결제 세션이 아닙니다."));
     }
 
-    if (session.status === "approved" && session.mongoOrderId) {
-      return redirect303(
-        req,
-        `/services/packages/success?packageOrderId=${encodeURIComponent(session.mongoOrderId)}`,
-      );
-    }
+    const completedPackage = async (saved: TossPaymentSession) => {
+      if (!saved.mongoOrderId || !ObjectId.isValid(saved.mongoOrderId) || !saved.userId ||
+        !ObjectId.isValid(saved.userId) || !saved.paymentKey) return null;
+      const packageOrderId = new ObjectId(saved.mongoOrderId);
+      const userId = new ObjectId(saved.userId);
+      const order = await db.collection("packageOrders").findOne({
+        _id: packageOrderId, userId, paymentStatus: "결제완료", status: "결제완료",
+        "paymentInfo.provider": "nicepay", "paymentInfo.tid": saved.paymentKey,
+        "meta.niceOrderId": orderId,
+      });
+      if (!order) return null;
+      const pass = await db.collection("service_passes").findOne({
+        orderId: packageOrderId, userId,
+        orderItemId: `package:${order.packageInfo?.id}:${order.packageInfo?.sessions}`,
+      });
+      if (!pass) return null;
+      return redirect303(req, `/services/packages/success?packageOrderId=${packageOrderId}`);
+    };
 
+    const canceledResponse = () => redirect303(req, toFailUrl(
+      "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE", "패키지 처리 실패 후 자동 취소가 완료되었습니다.",
+    ));
+    const settledResponse = (saved: TossPaymentSession) =>
+      saved.status === "approve_succeeded_auto_cancel_succeeded" ? canceledResponse() : checkPayment();
+
+    if (session.status === "approved") return (await completedPackage(session).catch(() => null)) ?? checkPayment();
+
+    if (session.status === "failed" && session.niceApprovalEvidence?.resultCode === "0000") return checkPayment();
     if (session.status === "failed") {
       return redirect303(
         req,
@@ -137,63 +162,24 @@ async function handleNicePackageReturn(req: Request) {
       );
     }
 
-    if (session.status === "approve_succeeded_order_failed") {
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          session.failureMessage || "승인 이후 패키지 처리 실패 상태입니다.",
-        ),
-      );
-    }
-
-    if (session.status === "approve_succeeded_auto_cancel_succeeded") {
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          "승인 후 패키지 처리 실패로 자동 취소가 완료되었습니다.",
-        ),
-      );
-    }
-
-    if (session.status === "approve_succeeded_auto_cancel_failed") {
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          "승인 후 패키지 처리 실패가 발생했고 자동 취소 상태 확인이 필요합니다.",
-        ),
-      );
-    }
+    if (session.status === "approve_succeeded_order_failed" ||
+      session.status === "approve_succeeded_auto_cancel_succeeded" ||
+      session.status === "approve_succeeded_auto_cancel_failed") return settledResponse(session);
+    if (session.status === "ready" && (session.paymentKey || session.niceApprovalEvidence?.resultCode === "0000")) return checkPayment();
 
     const now = new Date();
     if (session.status === "processing") {
       await new Promise((resolve) => setTimeout(resolve, 1200));
 
-      const latest = await col.findOne({ niceOrderId: orderId });
+      const latest = await col.findOne({ niceOrderId: orderId }).catch(() => null);
 
-      if (latest?.status === "approved" && latest.mongoOrderId) {
-        return redirect303(
-          req,
-          `/services/packages/success?packageOrderId=${encodeURIComponent(latest.mongoOrderId)}`,
-        );
-      }
+      if (latest?.status === "approved") return (await completedPackage(latest).catch(() => null)) ?? checkPayment();
 
       if (
         latest?.status === "approve_succeeded_order_failed" ||
         latest?.status === "approve_succeeded_auto_cancel_succeeded" ||
-        latest?.status === "approve_succeeded_auto_cancel_failed" ||
-        latest?.status === "failed"
-      ) {
-        return redirect303(
-          req,
-          toFailUrl(
-            latest.failureCode || "PAYMENT_PROCESSING_FAILED",
-            latest.failureMessage || "결제 처리 결과를 확인해주세요.",
-          ),
-        );
-      }
+        latest?.status === "approve_succeeded_auto_cancel_failed"
+      ) return settledResponse(latest);
 
       return redirect303(
         req,
@@ -246,29 +232,15 @@ async function handleNicePackageReturn(req: Request) {
     );
 
     if (!claimedSession) {
-      const latest = await col.findOne({ niceOrderId: orderId });
+      const latest = await col.findOne({ niceOrderId: orderId }).catch(() => null);
 
-      if (latest?.status === "approved" && latest.mongoOrderId) {
-        return redirect303(
-          req,
-          `/services/packages/success?packageOrderId=${encodeURIComponent(latest.mongoOrderId)}`,
-        );
-      }
+      if (latest?.status === "approved") return (await completedPackage(latest).catch(() => null)) ?? checkPayment();
 
       if (
         latest?.status === "approve_succeeded_order_failed" ||
         latest?.status === "approve_succeeded_auto_cancel_succeeded" ||
-        latest?.status === "approve_succeeded_auto_cancel_failed" ||
-        latest?.status === "failed"
-      ) {
-        return redirect303(
-          req,
-          toFailUrl(
-            latest.failureCode || "PAYMENT_PROCESSING_FAILED",
-            latest.failureMessage || "결제 처리 결과를 확인해주세요.",
-          ),
-        );
-      }
+        latest?.status === "approve_succeeded_auto_cancel_failed"
+      ) return settledResponse(latest);
 
       return redirect303(
         req,
@@ -361,44 +333,61 @@ async function handleNicePackageReturn(req: Request) {
       { $set: { paymentKey: tid, updatedAt: new Date() } },
     );
     if (!approvalClaim.matchedCount) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
-    let approvedRaw: Record<string, string>;
-    try {
-      approvedRaw = await approveNicePaymentByTid({
-        tid,
-        amount,
-        clientKey,
-        secretKey,
-        apiBaseUrl: approveApiBase,
+    let failureStage: TossPaymentFailureStage = "approve_payment";
+    let packageOrderId: string | undefined;
+    let insertCandidate: ObjectId | undefined;
+    recordUncertain = async () => {
+      if (!packageOrderId && insertCandidate) {
+        const inserted = await db.collection("packageOrders").findOne({
+          _id: insertCandidate, "meta.niceOrderId": orderId, "paymentInfo.tid": tid,
+        }).catch(() => null);
+        if (inserted) packageOrderId = String(inserted._id);
+      }
+      await col.updateOne({ _id: session._id, status: "processing", paymentKey: tid }, {
+        $set: {
+          failureStage, failureCode: "PAYMENT_PROCESSING_FAILED",
+          ...(packageOrderId ? { mongoOrderId: packageOrderId } : {}),
+          updatedAt: new Date(),
+        },
       });
-    } catch {
-      // 승인 응답 유실 가능성이 있으므로 결제 실패로 확정하지 않는다.
-      return redirect303(
-        req,
-        toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 결과를 확인하지 못했습니다. 다시 결제하지 말고 고객센터에 문의해 주세요."),
-      );
-    }
+    };
 
+    const approvedRaw = await approveNicePaymentByTid({ tid, amount, clientKey, secretKey, apiBaseUrl: approveApiBase });
     const approveResultCode = pick(approvedRaw, "resultCode", "ResultCode");
+    if (!/^[a-z0-9_-]{1,32}$/i.test(approveResultCode)) throw new Error("PACKAGE_APPROVAL_RESULT_UNKNOWN");
     if (approveResultCode !== "0000") {
       const message = pick(approvedRaw, "resultMsg", "ResultMsg") || "승인 처리에 실패했습니다.";
+      recordUncertain = undefined;
       await markFailure({
-        stage: "approve_payment",
-        code: "APPROVE_FAILED",
-        message,
-        includeApproveRaw: approvedRaw,
+        stage: "approve_payment", code: "APPROVE_FAILED", message, includeApproveRaw: approvedRaw,
       });
       return redirect303(req, toFailUrl("APPROVE_FAILED", message));
     }
 
+    failureStage = "save_package_approval";
+    const approvalEvidence = niceSessionApprovalEvidence(approvedRaw);
+    const sameTransaction =
+      pick(approvedRaw, "tid", "Tid", "TID") === tid &&
+      pick(approvedRaw, "orderId", "OrderId", "MOID") === orderId &&
+      Number(pick(approvedRaw, "amount", "Amount", "Amt")) === amount;
+    const confirmedPaymentSummary = {
+      orderId, method: pick(approvedRaw, "payMethod", "PayMethod") || "card",
+      totalAmount: amount, approvedAt: approvalEvidence.approvedAt ?? new Date(),
+    };
+    const savedApproval = await col.updateOne(
+      { _id: session._id, status: "processing", paymentKey: tid },
+      { $set: {
+        niceApprovalEvidence: approvalEvidence,
+        ...(sameTransaction ? { confirmedPaymentSummary } : {}),
+        updatedAt: new Date(),
+      } },
+    );
+    if (!savedApproval.matchedCount || !sameTransaction) throw new Error("PACKAGE_APPROVAL_UNCONFIRMED");
+
+    failureStage = "load_package_after_approve";
     const packagePayload = session.packagePayload;
     const packageId = String(packagePayload?.packageId ?? "");
     const serviceInfo = packagePayload?.serviceInfo;
-
-    const savedApproval = await col.updateOne(
-      { _id: session._id, status: "processing", paymentKey: tid },
-      { $set: { niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw), updatedAt: new Date() } },
-    ).catch(() => null);
-    if (!savedApproval?.matchedCount) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
 
     const tryAutoCancelAfterApprove = async (
       failureMessage: string,
@@ -437,6 +426,7 @@ async function handleNicePackageReturn(req: Request) {
             },
           },
         );
+        return canceledOk;
       } catch (cancelError: any) {
         await col.updateOne(
           { _id: session._id },
@@ -453,12 +443,13 @@ async function handleNicePackageReturn(req: Request) {
                 resultCode: String(
                   cancelError?.resultCode || cancelError?.code || "AUTO_CANCEL_REQUEST_ERROR",
                 ),
-                resultMsg: cancelError?.message || "자동 취소 중 오류가 발생했습니다.",
+                resultMsg: "자동 취소 결과를 확인하지 못했습니다.",
                 status: "failed",
               },
             },
           },
         );
+        return false;
       }
     };
 
@@ -476,17 +467,11 @@ async function handleNicePackageReturn(req: Request) {
           },
         },
       );
-      await tryAutoCancelAfterApprove(
+      const canceled = await tryAutoCancelAfterApprove(
         "결제 승인 후 패키지 주문 데이터를 복원하지 못했습니다.",
         "create_order_after_approve",
       );
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          "결제 승인 후 주문 처리에 실패했습니다.",
-        ),
-      );
+      return canceled ? canceledResponse() : checkPayment();
     }
 
     const { configById } = await getPackagePricingInfo();
@@ -505,17 +490,11 @@ async function handleNicePackageReturn(req: Request) {
           },
         },
       );
-      await tryAutoCancelAfterApprove(
+      const canceled = await tryAutoCancelAfterApprove(
         "결제 승인 후 패키지 가격 검증에 실패했습니다.",
         "create_order_after_approve",
       );
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          "결제 승인 후 주문 처리에 실패했습니다.",
-        ),
-      );
+      return canceled ? canceledResponse() : checkPayment();
     }
 
     if (!session.userId || !ObjectId.isValid(String(session.userId))) {
@@ -532,17 +511,11 @@ async function handleNicePackageReturn(req: Request) {
           },
         },
       );
-      await tryAutoCancelAfterApprove(
+      const canceled = await tryAutoCancelAfterApprove(
         "결제 승인 후 사용자 정보를 검증하지 못했습니다.",
         "create_order_after_approve",
       );
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          "결제 승인 후 주문 처리에 실패했습니다.",
-        ),
-      );
+      return canceled ? canceledResponse() : checkPayment();
     }
 
     const packageOrders = db.collection("packageOrders");
@@ -558,7 +531,10 @@ async function handleNicePackageReturn(req: Request) {
         }
       : undefined;
     const paymentEasyPaySummary = easyPayProvider ? { provider: easyPayProvider } : undefined;
+    failureStage = "insert_package_after_approve";
+    insertCandidate = new ObjectId();
     const insertRes = await packageOrders.insertOne({
+      _id: insertCandidate,
       userId: new ObjectId(String(session.userId)),
       createdAt: now,
       updatedAt: now,
@@ -613,111 +589,62 @@ async function handleNicePackageReturn(req: Request) {
       meta: { niceOrderId: orderId },
     });
 
-    const packageOrderId = insertRes.insertedId.toString();
+    if (!insertRes.acknowledged) throw new Error("PACKAGE_ORDER_INSERT_UNCONFIRMED");
+    packageOrderId = insertRes.insertedId.toString();
+    failureStage = "apply_package_and_pass_after_approve";
+    const linked = await col.updateOne({ _id: session._id, status: "processing", paymentKey: tid }, {
+      $set: { mongoOrderId: packageOrderId, updatedAt: new Date() },
+    });
+    if (!linked.matchedCount) throw new Error("PACKAGE_ORDER_LINK_UNCONFIRMED");
 
-    try {
-      await markPackageOrderPaid(db, {
-        packageOrderId,
-        actorLabel: "nicepay-return",
-        reason: `Nice 결제 승인(${orderId})`,
-        paymentInfoPatch: {
-          provider: "nicepay",
-          method: pick(approvedRaw, "payMethod", "PayMethod") || "card",
-          approvedAt: new Date(),
-          cardDisplayName:
-            niceCard?.displayName ??
-            niceCard?.cardName ??
-            niceCard?.issuerName ??
-            niceCard?.acquirerName ??
-            undefined,
-          cardCompany: niceCard?.issuerName ?? niceCard?.acquirerName ?? undefined,
-          cardLabel: niceCard?.cardName ?? niceCard?.displayName ?? undefined,
-          niceCard: niceCard ?? undefined,
-          easyPayProvider: easyPayProvider ?? undefined,
-          rawSummary: {
-            orderId,
-            totalAmount: amount,
-            card: paymentCardSummary,
-            easyPay: paymentEasyPaySummary,
-          },
-          tid,
+    await markPackageOrderPaid(db, {
+      packageOrderId,
+      actorLabel: "nicepay-return",
+      reason: `Nice 결제 승인(${orderId})`,
+      paymentInfoPatch: {
+        provider: "nicepay",
+        method: pick(approvedRaw, "payMethod", "PayMethod") || "card",
+        approvedAt: new Date(),
+        cardDisplayName:
+          niceCard?.displayName ??
+          niceCard?.cardName ??
+          niceCard?.issuerName ??
+          niceCard?.acquirerName ??
+          undefined,
+        cardCompany: niceCard?.issuerName ?? niceCard?.acquirerName ?? undefined,
+        cardLabel: niceCard?.cardName ?? niceCard?.displayName ?? undefined,
+        niceCard: niceCard ?? undefined,
+        easyPayProvider: easyPayProvider ?? undefined,
+        rawSummary: {
+          orderId,
+          totalAmount: amount,
+          card: paymentCardSummary,
+          easyPay: paymentEasyPaySummary,
         },
-      });
-    } catch (error: any) {
-      await col.updateOne(
-        { _id: session._id },
-        {
-          $set: {
-            status: "approve_succeeded_order_failed",
-            failureStage: "create_order_after_approve",
-            failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-            failureMessage: error?.message || "결제 승인 후 패키지 주문 후처리에 실패했습니다.",
-            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-            mongoOrderId: packageOrderId,
-            updatedAt: new Date(),
-          },
-        },
-      );
-      await tryAutoCancelAfterApprove(
-        error?.message || "결제 승인 후 패키지 주문 후처리에 실패했습니다.",
-        "create_order_after_approve",
-      );
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          "결제 승인 후 주문 처리에 실패했습니다.",
-        ),
-      );
+        tid,
+      },
+    });
+
+    const completed = await completedPackage({ ...session, paymentKey: tid, mongoOrderId: packageOrderId });
+    if (!completed) {
+      throw new Error("PACKAGE_ORDER_OR_PASS_UNCONFIRMED");
     }
-
-    await col.updateOne(
-      { _id: session._id },
+    failureStage = "finalize_package_session";
+    const finalized = await col.updateOne(
+      { _id: session._id, status: "processing", paymentKey: tid },
       {
-        $set: {
-          status: "approved",
-          mongoOrderId: packageOrderId,
-          niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-          confirmedPaymentSummary: {
-            orderId,
-            method: pick(approvedRaw, "payMethod", "PayMethod") || "card",
-            totalAmount: amount,
-            approvedAt: new Date(),
-            card: (() => {
-              const niceCard = extractNiceCardInfo(approvedRaw);
-              if (!niceCard) return undefined;
-              return {
-                issuerCode: niceCard.issuerCode ?? undefined,
-                acquirerCode: niceCard.acquirerCode ?? undefined,
-                issuerName: niceCard.issuerName ?? undefined,
-                acquirerName: niceCard.acquirerName ?? undefined,
-                cardName: niceCard.cardName ?? undefined,
-              };
-            })(),
-            easyPay: (() => {
-              const provider = extractNiceEasyPayProvider(approvedRaw);
-              return provider ? { provider } : undefined;
-            })(),
-          },
-          updatedAt: new Date(),
-        },
-        $unset: {
-          failureStage: "",
-          failureCode: "",
-          failureMessage: "",
-        },
+        $set: { status: "approved", updatedAt: new Date() },
+        $unset: { failureStage: "", failureCode: "", failureMessage: "" },
       },
     );
-
-    return redirect303(
-      req,
-      `/services/packages/success?packageOrderId=${encodeURIComponent(packageOrderId)}`,
-    );
-  } catch (error: any) {
-    return redirect303(
-      req,
-      toFailUrl("APPROVE_FAILED", error?.message || "결제 승인 처리 중 오류가 발생했습니다."),
-    );
+    if (!finalized.matchedCount) throw new Error("PACKAGE_SESSION_FINALIZE_UNCONFIRMED");
+    return completed;
+  } catch {
+    if (recordUncertain) {
+      await recordUncertain().catch(() => null);
+      return checkPayment();
+    }
+    return redirect303(req, toFailUrl("APPROVE_FAILED", "결제 승인 처리 중 오류가 발생했습니다."));
   }
 }
 

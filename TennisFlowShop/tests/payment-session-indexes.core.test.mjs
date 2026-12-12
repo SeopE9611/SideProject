@@ -212,3 +212,126 @@ test("상품 Return은 승인 근거·소유자·거래가 일치할 때만 복�
     if (expected === "SESSION_EXPIRED") assert.equal(updates[0][0].status, "ready");
   }
 });
+
+test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상태를 보존한다", async () => {
+  const evidence = compileTsModule("lib/payments/nice/session-evidence.ts", {
+    "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
+  });
+  const userId = "66b222222222222222222222";
+  const keys = { NICEPAY_CLIENT_KEY: "fixture-client", NICEPAY_SECRET_KEY: "fixture-secret" };
+  const savedKeys = Object.fromEntries(Object.keys(keys).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, keys);
+  try {
+    for (const scenario of [
+      "success", "auth", "declined", "approval-lost", "approval-evidence", "wrong-transaction",
+      "pricing-read", "insert-fail", "insert-lost", "paid-write", "pass-fail", "pass-lost",
+      "final-write", "final-lost", "cancel-success", "cancel-failed",
+    ]) {
+      const session = {
+        _id: userId, userId, status: "ready", provider: "nicepay", flowType: "package_order",
+        amount: 12000, niceOrderId: "package-fixture",
+        nicePrepared: { clientId: keys.NICEPAY_CLIENT_KEY, orderId: "package-fixture" },
+        packagePayload: { packageId: "fixture", serviceInfo: { name: "고객", email: "order@example.invalid", phone: "01000000000" } },
+      };
+      const calls = { approve: 0, cancel: 0, insert: 0, pass: 0 };
+      let order;
+      let pass;
+      let failed = false;
+      const col = {
+        findOne: async () => ({ ...session }),
+        findOneAndUpdate: async (_filter, { $set }) => Object.assign(session, $set),
+        updateOne: async (filter, { $set, $unset }) => {
+          if (filter.status && filter.status !== session.status) return { matchedCount: 0 };
+          if (!failed && (
+            (scenario === "approval-evidence" && $set.niceApprovalEvidence) ||
+            (scenario === "final-write" && $set.status === "approved")
+          )) {
+            failed = true;
+            throw Error("write failed");
+          }
+          Object.assign(session, $set);
+          for (const key of Object.keys($unset ?? {})) delete session[key];
+          if (scenario === "final-lost" && $set.status === "approved") throw Error("result lost");
+          return { matchedCount: 1 };
+        },
+      };
+      const db = { collection: (name) => name === "service_passes" ? { findOne: async () => pass } : {
+        insertOne: async (doc) => {
+          calls.insert++;
+          if (scenario === "insert-fail") throw Error("insert failed");
+          order = doc;
+          if (scenario === "insert-lost") throw Error("insert response lost");
+          return { acknowledged: true, insertedId: doc._id };
+        },
+        findOne: async (filter) => filter.paymentStatus && order?.paymentStatus !== filter.paymentStatus ? null : order,
+      } };
+      const { GET } = compileTsModule("app/api/payments/nice/package/return/route.ts", {
+        "@/lib/mongodb": { __esModule: true, default: Promise.resolve({ db: () => db }) },
+        "@/lib/payments/nice/session-evidence": evidence,
+        "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => col },
+        "@/app/features/packages/api/db": { getPackagePricingInfo: async () => {
+          if (scenario === "pricing-read") throw Error("private database error");
+          return { configById: scenario.startsWith("cancel-") ? {} : {
+            fixture: { id: "fixture", name: "패키지", sessions: 3, price: 12000, isActive: true },
+          } };
+        } },
+        "@/lib/package-orders/mark-paid": { markPackageOrderPaid: async () => {
+          if (scenario === "paid-write") throw Error("paid write failed");
+          order.status = order.paymentStatus = "결제완료";
+          calls.pass++;
+          if (scenario === "pass-fail") throw Error("pass write failed");
+          pass = { orderId: order._id };
+          if (scenario === "pass-lost") throw Error("pass response lost");
+        } },
+        "@/lib/payments/nice/server": {
+          approveNicePaymentByTid: async () => {
+            calls.approve++;
+            if (scenario === "approval-lost") throw Error("approval response lost");
+            return {
+              resultCode: scenario === "declined" ? "9999" : "0000", tid: "fixture-tid",
+              orderId: scenario === "wrong-transaction" ? "other" : "package-fixture", amount: "12000",
+            };
+          },
+          cancelNicePaymentByTid: async () => {
+            calls.cancel++;
+            return { resultCode: scenario === "cancel-success" ? "0000" : "9999" };
+          },
+          extractNiceCardInfo: () => null,
+          extractNiceEasyPayProvider: () => null,
+        },
+        "next/server": { NextResponse: { redirect: (url, { status }) => Response.redirect(url, status) } },
+      });
+      const callback = async () => new URL((await GET(new Request("https://example.invalid/return?" +
+        new URLSearchParams({
+          authResultCode: scenario === "auth" ? "9999" : "0000", orderId: "package-fixture",
+          tid: "fixture-tid", clientId: keys.NICEPAY_CLIENT_KEY, amount: "12000",
+          authToken: "fixture-token", signature: "fixture-signature",
+        })))).headers.get("location"));
+      const first = await callback();
+      const snapshot = { ...calls };
+      const repeated = await callback();
+      assert.deepEqual(calls, snapshot, scenario);
+      assert.equal(calls.approve, scenario === "auth" ? 0 : 1, scenario);
+      assert.equal(calls.cancel, Number(scenario.startsWith("cancel-")), scenario);
+      if (scenario === "success" || scenario === "final-lost") {
+        assert.equal(repeated.searchParams.get("packageOrderId"), String(order._id));
+        assert.equal(first.searchParams.get("code"), scenario === "final-lost" ? "PAYMENT_PROCESSING_FAILED" : null);
+      } else {
+        const expected = { auth: "AUTH_FAILED", declined: "APPROVE_FAILED", "cancel-success": "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE" }[scenario] ?? "PAYMENT_PROCESSING_FAILED";
+        assert.equal(first.searchParams.get("code"), expected, scenario);
+        assert.equal(repeated.searchParams.get("code"), expected, scenario);
+      }
+      assert.equal(first.href.includes("private database error"), false);
+      if (order) assert.equal(session.mongoOrderId, String(order._id), scenario);
+      if (["insert-fail", "insert-lost", "paid-write", "pass-fail", "pass-lost", "final-write", "final-lost", "success"].includes(scenario)) {
+        assert.equal(calls.insert, 1, scenario);
+        assert.equal(session.niceApprovalEvidence.resultCode, "0000", scenario);
+      }
+    }
+  } finally {
+    for (const [key, value] of Object.entries(savedKeys)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
