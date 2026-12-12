@@ -3,9 +3,11 @@ import "server-only";
 import {
   hasDedicatedGuestRentalAccess,
   hasGuestOrderAccess,
+  hasGuestOrderLookupAccess,
   hasGuestRentalAccess,
   signRentalAccessToken,
   verifyOrderAccessToken,
+  verifyGuestOrderLookupAccessToken,
   verifyRentalAccessToken,
 } from "@/lib/auth.utils";
 import { NextResponse } from "next/server";
@@ -47,6 +49,13 @@ export function getGuestRentalAccessClaims(cookieStore: CookieStore) {
 
 export function hasGuestOrderCookieAccess(cookieStore: CookieStore, orderId: string) {
   return hasGuestOrderAccess(getGuestOrderAccessClaims(cookieStore), orderId);
+}
+
+export function hasGuestOrderRecoveryCookieAccess(cookieStore: CookieStore, orderId: string) {
+  return hasGuestOrderCookieAccess(cookieStore, orderId) ||
+    hasGuestOrderLookupAccess(
+      verifyGuestOrderLookupAccessToken(cookieStore.get("guestOrderLookupToken")?.value ?? ""), orderId,
+    );
 }
 
 export function hasGuestRentalCookieAccess(cookieStore: CookieStore, rentalId: string) {
