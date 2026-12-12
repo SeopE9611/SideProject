@@ -445,3 +445,154 @@ test("운영 카운트 계약: 배송완료 주문은 terminal 제외가 아니�
   assert.ok(!stringingHandlers.includes('appDoc.status === "교체완료"'));
   assert.ok(!stringingHandlers.includes('appDoc.status === "취소"'));
 });
+
+function cancelApprovalSecurityFixture(options = {}) {
+  const origin = "https://synthetic.invalid";
+  const orderId = "507f1f77bcf86cd799439011";
+  const keys = loadSecurityTs(read("lib/admin/adminCsrf.ts"));
+  const demoBlock = () => options.demo ? new Response("Demo read only", { status: 403 }) : null;
+  const csrf = loadSecurityTs(read("lib/admin/verifyAdminCsrf.ts"), {
+    "next/server": { NextResponse: Response },
+    "@/lib/admin/adminCsrf": keys,
+    "@/lib/admin/portfolio-demo-readonly.server": { getPortfolioDemoAdminMutationBlock: demoBlock },
+  }, { process: { env: { ADMIN_CSRF_ORIGIN_ALLOWLIST: origin } } });
+  const calls = { reads: 0, writes: 0, pg: 0 };
+  const unexpectedWrite = () => { calls.writes++; assert.fail("예상하지 않은 업무 쓰기"); };
+  const unexpectedPg = () => { calls.pg++; assert.fail("예상하지 않은 PG 호출"); };
+  const db = {
+    collection: () => ({
+      findOne: async () => { calls.reads++; return null; },
+      updateOne: unexpectedWrite,
+    }),
+  };
+  const route = loadSecurityTs(read("app/api/orders/[id]/cancel-approve/route.ts"), {
+    "node:crypto": {}, jsonwebtoken: {},
+    mongodb: { ObjectId: class {
+      static isValid(value) { return value === orderId; }
+    } },
+    "next/server": { NextResponse: Response },
+    "next/headers": { cookies: async () => ({
+      get: (name) => name === "accessToken" && options.role !== null ? { value: "fixture" } : undefined,
+    }) },
+    "@/lib/mongodb": { default: Promise.resolve({ db: () => db, startSession: unexpectedWrite }) },
+    "@/lib/auth.utils": { verifyAccessToken: () => ({ sub: orderId, role: options.role ?? "admin" }) },
+    "@/lib/admin/verifyAdminCsrf": csrf,
+    "@/lib/admin/portfolio-demo-readonly.server": { getPortfolioDemoAdminMutationBlock: demoBlock },
+    "@/lib/payments/nice/server": { getNicePaymentByTid: unexpectedPg, cancelNicePaymentByTid: unexpectedPg },
+    "@/lib/product-stock-audit": {}, "@/lib/orders/cancel-write-guard": {},
+    "@/lib/admin/appendAdminAudit": {}, "@/lib/orders/cancel-finalization": {},
+    "@/lib/orders/cancel-refund-policy": {}, "@/lib/passes.service": {},
+    "@/lib/points.service": {}, "@/lib/risk/recordCancelRefundSignal": {},
+  }, { process: { env: {} } });
+  const run = async () => {
+    const headers = new Headers();
+    if (options.origin !== null) headers.set("origin", options.origin ?? origin);
+    if (options.header !== null) headers.set(keys.ADMIN_CSRF_HEADER_KEY, options.header ?? "fixture");
+    if (options.cookie !== null) headers.set("cookie", `${keys.ADMIN_CSRF_COOKIE_KEY}=${options.cookie ?? "fixture"}`);
+    return route.POST(new Request(`${origin}/api/orders/${orderId}/cancel-approve`, { method: "POST", headers }), {
+      params: Promise.resolve({ id: orderId }),
+    });
+  };
+  return { calls, run };
+}
+
+for (const [label, options, status] of [
+  ["정상 관리자", {}, 404],
+  ["헤더 누락", { header: null }, 403],
+  ["쿠키 누락", { cookie: null }, 403],
+  ["토큰 불일치", { header: "different" }, 403],
+  ["허용되지 않은 Origin", { origin: "https://untrusted.invalid" }, 403],
+  ["Origin 누락", { origin: null }, 403],
+  ["비관리자", { role: "user" }, 403],
+  ["미인증", { role: null }, 401],
+  ["데모 변경", { demo: true }, 403],
+]) {
+  test(`주문 취소 승인 접근 계약: ${label}`, async () => {
+    const { calls, run } = cancelApprovalSecurityFixture(options);
+    const response = await run();
+    assert.equal(response.status, status);
+    assert.deepEqual(calls, { reads: status === 404 ? 1 : 0, writes: 0, pg: 0 });
+  });
+}
+
+function cancelApprovalClientFixture(name, callbackName, response) {
+  const source = ts.createSourceFile(name, read(`app/features/orders/components/${name}.tsx`), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  let callback;
+  let formatter;
+  function visit(node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === callbackName) callback = node.initializer;
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "getCancelApproveErrorMessage") formatter = node;
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.ok(callback && formatter);
+  const calls = { request: 0, refresh: 0, completed: 0, success: [], errors: [], loading: [] };
+  const keys = loadSecurityTs(read("lib/admin/adminCsrf.ts"));
+  const fetcher = loadSecurityTs(read("lib/admin/adminFetcher.ts"), { "@/lib/admin/adminCsrf": keys }, {
+    Error,
+    document: { cookie: `${keys.ADMIN_CSRF_COOKIE_KEY}=fixture` },
+    fetch: async (path, init) => {
+      calls.request++;
+      assert.equal(path, "/api/orders/fixture-order/cancel-approve");
+      assert.equal(init.method, "POST");
+      assert.equal(init.credentials, "include");
+      assert.equal(init.headers.get("content-type"), "application/json");
+      assert.equal(init.headers.get(keys.ADMIN_CSRF_HEADER_KEY), "fixture");
+      assert.deepEqual(JSON.parse(init.body), { reasonCode: "기타", reasonText: "합성 사유", force: true });
+      return response();
+    },
+  });
+  const refresh = async () => { calls.refresh++; };
+  const onLoading = (value) => calls.loading.push(value);
+  const { run } = loadSecurityTs(`${formatter.getText(source)}\nexport const run = ${callback.getText(source)};`, {}, {
+    ...fetcher, Error,
+    readOnly: false, orderId: "fixture-order", isCancelableByPolicy: true,
+    orderDetail: { cancelRequest: { reasonCode: "기타", reasonText: "합성 사유" } },
+    isForceCancelRequired: true, forceRequired: true, selectedReason: "기타", detail: "합성 사유",
+    setLoading: onLoading, setIsProcessingCancelRequest: onLoading,
+    mutate: refresh, mutateOrder: refresh, mutateHistory: refresh,
+    setLocalStatus: () => { calls.completed++; }, setOpen: () => { calls.completed++; },
+    onCancelSuccess: async () => { calls.completed++; },
+    window: { dispatchEvent: () => {} }, Event,
+    showSuccessToast: (message) => calls.success.push(message),
+    showErrorToast: (message) => calls.errors.push(message),
+    console: { error: () => {} },
+  });
+  return { calls, run };
+}
+
+for (const [name, callback] of [
+  ["OrderDetailClient", "handleApproveCancelRequest"],
+  ["AdminCancelOrderDialog", "handleSubmit"],
+]) {
+  for (const [label, response, error] of [
+    ["성공", () => Response.json({ ok: true }), null],
+    ["표준 차단", () => new Response("Forbidden", { status: 403 }), /Forbidden/],
+    ["강제 취소 확인", () => new Response("관리자 강제 취소 확인이 필요합니다.", { status: 409 }), /강제 취소 확인/],
+    ["NICE 조치 안내", () => Response.json({
+      ok: false, errorCode: "NICE_UNSETTLED_AMOUNT_SHORTAGE",
+      adminGuide: { nextActions: ["입금 후 재확인"], diagnostics: { resultCode: "2026" } },
+    }, { status: 409 }), /NICE 미정산금액 부족.*입금 후/],
+    ["구조화 오류", () => Response.json({ errorCode: "FIXTURE", detail: "상세 정보" }, { status: 409 }), /상세 정보/],
+    ["업무 실패", () => Response.json({ ok: false, message: "합성 취소 실패" }), /합성 취소 실패/],
+  ]) {
+    test(`${name} 취소 승인 요청·응답 계약: ${label}`, async () => {
+      const { calls, run } = cancelApprovalClientFixture(name, callback, response);
+      await run();
+      assert.equal(calls.request, 1);
+      assert.deepEqual(calls.loading, [true, false]);
+      if (error) {
+        assert.equal(calls.errors.length, 1);
+        assert.match(calls.errors[0], error);
+        assert.equal(calls.success.length, 0);
+        assert.equal(calls.refresh, 0);
+        assert.equal(calls.completed, 0);
+      } else {
+        assert.equal(calls.success.length, 1);
+        assert.equal(calls.errors.length, 0);
+        assert.equal(calls.refresh, name === "OrderDetailClient" ? 2 : 4);
+        assert.equal(calls.completed, name === "OrderDetailClient" ? 1 : 2);
+      }
+    });
+  }
+}

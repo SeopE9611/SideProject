@@ -64,7 +64,7 @@ import {
   normalizeAdminCancelRequestStatus,
 } from "@/lib/cancel-request/admin-cancel-request-view";
 import { stringColorLabel } from "@/lib/constants";
-import { adminMutator } from "@/lib/admin/adminFetcher";
+import { AdminFetchError, adminMutator, ensureAdminMutationSucceeded } from "@/lib/admin/adminFetcher";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import {
   trackingSWRFetcher,
@@ -403,19 +403,22 @@ interface Props {
 
 type CancelRequestConfirmAction = "approveCancel" | "rejectCancel";
 
-async function parseCancelApproveError(res: Response): Promise<string> {
-  const text = await res.text().catch(() => "");
-  if (!text) return "취소 승인 실패";
-
-  try {
-    const json = JSON.parse(text);
-    if (json?.errorCode === "NICE_UNSETTLED_AMOUNT_SHORTAGE") {
-      return "NICE 미정산금액 부족으로 자동 카드취소가 불가합니다. 입금 후 취소 절차를 진행해 주세요.";
+function getCancelApproveErrorMessage(error: unknown): string {
+  if (error instanceof AdminFetchError) {
+    const payload = error.payload;
+    if (typeof payload === "string" && payload.trim()) return payload;
+    if (payload && typeof payload === "object") {
+      if ("errorCode" in payload && payload.errorCode === "NICE_UNSETTLED_AMOUNT_SHORTAGE") {
+        return "NICE 미정산금액 부족으로 자동 카드취소가 불가합니다. 입금 후 취소 절차를 진행해 주세요.";
+      }
+      const message = "message" in payload ? payload.message : undefined;
+      const detail = "error" in payload ? payload.error : undefined;
+      if (typeof message === "string" && message.trim()) return message;
+      if (typeof detail === "string" && detail.trim()) return detail;
+      return JSON.stringify(payload);
     }
-    return json?.message || json?.error || text;
-  } catch {
-    return text;
   }
+  return error instanceof Error && error.message ? error.message : "취소 승인 처리 중 오류가 발생했습니다.";
 }
 
 export default function OrderDetailClient({ orderId, readOnly = false }: Props) {
@@ -1004,7 +1007,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
     try {
       const existingReq: any = (orderDetail as any).cancelRequest ?? {};
 
-      const res = await fetch(`/api/orders/${orderId}/cancel-approve`, {
+      const payload = await adminMutator(`/api/orders/${orderId}/cancel-approve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
@@ -1016,10 +1019,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
         }),
       });
 
-      if (!res.ok) {
-        const msg = await parseCancelApproveError(res);
-        throw new Error(msg || "취소 승인 실패");
-      }
+      ensureAdminMutationSucceeded(payload);
 
       // 서버에서 주문/신청/패키지 복원 처리 후 최신 상태로 갱신
       await mutateOrder();
@@ -1028,7 +1028,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
       showSuccessToast("주문 취소 요청을 승인했습니다.");
     } catch (err: any) {
       console.error(err);
-      showErrorToast(err?.message || "취소 승인 처리 중 오류가 발생했습니다.");
+      showErrorToast(getCancelApproveErrorMessage(err));
     } finally {
       setIsProcessingCancelRequest(false);
     }

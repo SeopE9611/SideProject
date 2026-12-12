@@ -459,6 +459,7 @@ for (const representation of ["ObjectId", "string"]) {
           "next/headers": { cookies: async () => ({ get: () => ({ value: "synthetic" }) }) },
           "@/lib/mongodb": { default: Promise.resolve(m.db.client) },
           "@/lib/auth.utils": { verifyAccessToken: () => ({ sub: String(userId), role: "admin" }) },
+          "@/lib/admin/verifyAdminCsrf": { verifyAdminCsrf: () => ({ ok: true }) },
           "@/lib/admin/portfolio-demo-readonly.server": { getPortfolioDemoAdminMutationBlock: () => null },
           "@/lib/orders/cancel-write-guard": guard,
           "@/lib/orders/cancel-finalization": finalization,
