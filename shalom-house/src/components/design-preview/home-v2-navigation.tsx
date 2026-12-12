@@ -85,7 +85,7 @@ export function HomeV2Navigation({ admission, previewQuery = "" }: { admission: 
         >
           <ul className={styles.navGroups}>
             {siteConfig.mainNavigation.map((item, index) => {
-              const isAdmission = item.href === "/#admission";
+              const isAdmission = item.href === "/admission";
               const href = isAdmission ? `/design-preview/home-v2/admission${previewQuery}` : item.href;
               const expanded = openGroup === item.href;
               return (

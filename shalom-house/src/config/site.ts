@@ -60,8 +60,8 @@ export const siteConfig = {
     },
     {
       label: "입소·이용",
-      description: "입소·이용 관련 일반 연락 안내",
-      href: "/#admission",
+      description: "입소 상담, 시설 이용과 방문 안내",
+      href: "/admission",
       emphasis: false,
       children: [],
     },
@@ -102,6 +102,10 @@ export const siteConfig = {
     },
   ],
   footerNavigation: [
+    {
+      label: "입소·이용 안내",
+      href: "/admission",
+    },
     {
       label: "공지사항",
       href: "/news/notices",

@@ -90,14 +90,18 @@ export function PublicHomeV2({ overview, contact, notices, activities, programs,
               className={styles.admissionCard}
             >
               <div>
-                <strong id="home-v2-admission-heading">입소·이용 문의</strong>
-                <span>대표 연락 경로를 확인합니다</span>
+                <strong id="home-v2-admission-heading">
+                  <Link href="/admission" className="institution-link">
+                    입소·이용 안내 <HomeLinkIcon />
+                  </Link>
+                </strong>
+                <span>입소 상담과 시설 이용 안내</span>
               </div>
               <div className={styles.admissionActions}>
                 <a className={buttonClassName({ className: actionMotion })} href={createTelephoneHref(contact.phone)}>
                   전화 문의
                 </a>
-                <Link className={buttonClassName({ variant: "secondary", className: actionMotion })} href="/support/contact?kind=general">
+                <Link className={buttonClassName({ variant: "secondary", className: actionMotion })} href="/support/contact?kind=general#inquiry-form">
                   온라인 문의
                 </Link>
               </div>
