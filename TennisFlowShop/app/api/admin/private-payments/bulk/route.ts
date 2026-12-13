@@ -67,7 +67,7 @@ export async function POST(req: Request) {
   }
 
   if (action === "delete_pending") {
-    const result = await col.deleteMany({ _id: { $in: objectIds }, paymentStatus: "결제대기" });
+    const result = await col.deleteMany({ _id: { $in: objectIds }, paymentStatus: "결제대기", approvalClaim: { $exists: false } });
     await appendAdminAudit(
       guard.db,
       {

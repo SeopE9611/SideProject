@@ -95,11 +95,16 @@ const returnRecoveryModule = load("lib/payments/nice/order-return-recovery.ts", 
   "@/lib/payments/nice/session-evidence": evidence,
 });
 const checkoutRecoveryImports = {
+  "@/lib/payments/nice/private-payment-approval": load("lib/payments/nice/private-payment-approval.ts"),
   "@/app/features/orders/api/order-recovery": recoveryModule,
   "@/lib/payments/nice/order-return-recovery": returnRecoveryModule,
   "@/lib/payments/nice/stringing-attempt": {
     verifyStringingNiceSignature: (signature, material) =>
       createHash("sha256").update(material).digest("hex") === signature,
+    verifiedStringingNiceResult: (raw, expected) =>
+      raw.tid === expected.tid && raw.orderId === expected.orderId && Number(raw.amount) === expected.amount
+        ? { code: raw.resultCode, status: "paid", paidAt: new Date(raw.paidAt), balance: raw.amount }
+        : null,
   },
 };
 const fixtureSignature = (amount) => createHash("sha256")
@@ -119,7 +124,7 @@ async function exercise(collection, path, flowType, scenario) {
   };
   await collection.insertOne({
     _id, ...marker, niceOrderId: orderId, provider: "nicepay", flowType, amount: 12000,
-    status: "ready", userId: null, expiresAt: scenario === "expired" ? mode.expired : mode.active,
+    status: "ready", userId: null, ...(flowType === "private_payment" ? { privatePaymentId: String(_id) } : {}), expiresAt: scenario === "expired" ? mode.expired : mode.active,
     nicePrepared: { orderId, clientId: testClient }, createdAt: new Date(), updatedAt: new Date(),
   });
   let approvalCalls = 0;
@@ -142,7 +147,9 @@ async function exercise(collection, path, flowType, scenario) {
     "@/lib/public-visibility-viewer": { getVisibilityViewerFromUserId: rejectSideEffect },
     "@/app/features/packages/api/db": { getPackagePricingInfo: rejectSideEffect },
     "@/lib/package-orders/mark-paid": { markPackageOrderPaid: rejectSideEffect },
-    "@/lib/private-payments": { privatePayments: rejectSideEffect },
+    "@/lib/private-payments": { privatePayments: flowType === "private_payment"
+      ? () => ({ updateOne: async () => ({ acknowledged: true, matchedCount: 1 }), findOne: async () => null })
+      : rejectSideEffect },
     "@/lib/admin-alerts/sendAdminOperationalAlert": { sendAdminOperationalAlert: rejectSideEffect },
     "@/lib/payments/toss/session": {
       ensureTossPaymentSessionIndexes: async () => {},
@@ -228,7 +235,8 @@ async function exerciseFinalization(db, path, flowType, scenario) {
   const cancelOk = scenario === "cancel-success";
   const cancelUnknown = scenario === "cancel-unknown";
   const cashCode = cancelOk ? "0000" : cancelUnknown ? "AUTO_CANCEL_REQUEST_ERROR" : "9999";
-  const noCancel = ["package-insert-failure", "private-recheck-failure", "order-write-conflict"].includes(scenario);
+  const noCancel = (flowType === "private_payment" && !success) ||
+    ["package-insert-failure", "order-write-conflict"].includes(scenario);
   const names = {
     checkout_order: "orders", racket_order: "orders", rental_order: "rental_orders",
     package_order: "packageOrders", private_payment: "privatePayments",
@@ -244,7 +252,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
     findOne: (filter, options) => collection.findOne(owned(id, filter), options),
     findOneAndUpdate: (filter, update, options) =>
       collection.findOneAndUpdate(owned(id, filter), update, options),
-    updateOne: (filter, update) => collection.updateOne(owned(id, filter), update),
+    updateOne: (filter, update, options) => collection.updateOne(owned(id, filter), update, options),
   });
   const session = scope(sessionCollection, sessionId);
   let record = scope(recordCollection, recordId);
@@ -254,7 +262,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
   await sessionCollection.insertOne({
     _id: sessionId, ...marker, provider: "nicepay", flowType, niceOrderId: orderId, amount,
     status: "ready", expiresAt: new Date(Date.now() + 30 * 60 * 1000),
-    nicePrepared: { orderId, clientId: testClient }, userId: String(userId),
+    nicePrepared: { orderId, clientId: testClient }, userId: flowType === "private_payment" ? null : String(userId),
     checkoutPayload: {},
     racketPayload: { racketId: String(recordId), items: [], shippingInfo: {}, totalPrice: amount },
     rentalPayload: { racketId: String(recordId), days: 7 },
@@ -365,6 +373,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
       },
     },
     "@/lib/private-payments": { privatePayments: () => ({
+      updateOne: (filter, update, options) => record.updateOne(filter, update, options),
       async findOneAndUpdate(filter, update, options) {
         await beforeInternal();
         if (scenario === "private-recheck-failure") throw new Error("합성 개인결제 반영 결과 유실");
@@ -456,6 +465,107 @@ async function exerciseFinalization(db, path, flowType, scenario) {
   assert.ok(!JSON.stringify(business).includes(rawMarker), "업무 문서에 PG 응답 원본이 남았습니다.");
 }
 
+async function exercisePrivateApprovalRace(db, loseApproval) {
+  const payments = db.collection("privatePayments");
+  const sessions = db.collection("toss_payment_sessions");
+  const paymentId = new ObjectId();
+  const amount = 12000;
+  track(payments.collectionName, paymentId);
+  const rows = ["first", "second"].map((suffix) => {
+    const _id = new ObjectId();
+    const orderId = `fixture-${_id}-${suffix}`;
+    track(sessions.collectionName, _id);
+    return {
+      ...marker, _id, privatePaymentId: String(paymentId), provider: "nicepay", flowType: "private_payment",
+      userId: null, status: "ready", amount, niceOrderId: orderId, expiresAt: new Date(Date.now() + 60000),
+      nicePrepared: { clientId: testClient, orderId }, createdAt: new Date(), updatedAt: new Date(),
+    };
+  });
+  await payments.insertOne({ ...marker, _id: paymentId, title: "경쟁 테스트", status: "active", paymentStatus: "결제대기", amount });
+  await sessions.insertMany(rows);
+  const paymentFilter = (filter) => ({ $and: [marker, { _id: paymentId }, filter] });
+  const sessionFilter = (filter) => ({ $and: [marker, { _id: { $in: rows.map((row) => row._id) } }, filter] });
+  let approvals = 0;
+  let completed = 0;
+  let claimAttempts = 0;
+
+  const { GET } = load("app/api/payments/nice/private-payment/return/route.ts", {
+    ...checkoutRecoveryImports,
+    mongodb: { ObjectId },
+    "next/server": { NextResponse: { redirect: (url, { status }) => Response.redirect(url, status) } },
+    "@/lib/mongodb": { default: Promise.resolve({ db: () => ({}) }) },
+    "@/lib/payments/nice/session-evidence": evidence,
+    "@/lib/payments/toss/session": {
+      ensureTossPaymentSessionIndexes: async () => {},
+      tossPaymentSessions: () => ({
+        findOne: (filter, options) => sessions.findOne(sessionFilter(filter), options),
+        findOneAndUpdate: (filter, update, options) => sessions.findOneAndUpdate(sessionFilter(filter), update, options),
+        updateOne: (filter, update, options) => sessions.updateOne(sessionFilter(filter), update, options),
+      }),
+    },
+    "@/lib/private-payments": { privatePayments: () => ({
+      findOne: (filter) => payments.findOne(paymentFilter(filter)),
+      updateOne: async (filter, update, options) => {
+        if (update.$set?.approvalClaim) {
+          assert.equal(options?.writeConcern?.w, "majority");
+          claimAttempts++;
+          if (claimAttempts === 1) await bothClaims;
+          else releaseFirstClaim();
+        }
+        return payments.updateOne(paymentFilter(filter), update, options);
+      },
+      findOneAndUpdate: async (filter, update, options) => {
+        const result = await payments.findOneAndUpdate(paymentFilter(filter), update, options);
+        if (result) completed++;
+        return result;
+      },
+    }) },
+    "@/lib/admin-alerts/sendAdminOperationalAlert": { sendAdminOperationalAlert: async () => {} },
+    "@/lib/payments/nice/server": {
+      approveNicePaymentByTid: async ({ tid }) => {
+        approvals++;
+        if (loseApproval) throw Error("합성 승인 응답 유실");
+        return { resultCode: "0000", tid, orderId: tid.slice(4), amount: String(amount), paidAt: "2026-01-01T00:00:00Z" };
+      },
+      cancelNicePaymentByTid: denied, extractNiceCardInfo: () => null, extractNiceEasyPayProvider: () => null,
+    },
+  });
+  let releaseFirstClaim;
+  const bothClaims = new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(Error("두 선점 요청이 도달하지 않았습니다.")), 10000);
+    releaseFirstClaim = () => { clearTimeout(timeout); resolve(); };
+  });
+  void bothClaims.catch(() => {});
+  const callback = (row) => GET(new Request(`https://example.invalid/return?${new URLSearchParams({
+    orderId: row.niceOrderId, tid: `tid-${row.niceOrderId}`, clientId: testClient, amount: String(amount),
+    authResultCode: "0000", authToken: "fixture-token", signature: fixtureSignature(amount),
+  })}`));
+  const outcomes = await Promise.all(rows.map(callback));
+  assert.equal(claimAttempts, 2);
+  assert.equal(approvals, 1);
+  assert.equal(completed, Number(!loseApproval));
+  const stored = await payments.findOne(paymentFilter({}));
+  const reloaded = await sessions.find(sessionFilter({})).toArray();
+  const nominated = reloaded.find((row) => row.paymentKey);
+  assert.ok(nominated);
+  const loser = rows.find((row) => !row._id.equals(nominated._id));
+  const duplicate = await callback(loser);
+  assert.equal(new URL(duplicate.headers.get("location")).searchParams.get("code"), "PAYMENT_PROCESSING_FAILED");
+  assert.equal(approvals, 1);
+  if (loseApproval) {
+    assert.equal(stored.paymentStatus, "결제대기");
+    assert.ok(stored.approvalClaim.sessionId.equals(nominated._id));
+    assert.equal(nominated.status, "processing");
+    assert.ok(outcomes.every((response) => new URL(response.headers.get("location")).searchParams.get("code") === "PAYMENT_PROCESSING_FAILED"));
+  } else {
+    assert.equal(stored.paymentStatus, "결제완료");
+    assert.equal(stored.approvalClaim, undefined);
+    assert.equal(nominated.status, "approved");
+    assert.equal(stored.history.filter((entry) => entry.status === "결제완료").length, 1);
+    assert.equal(outcomes.filter((response) => new URL(response.headers.get("location")).pathname.endsWith("/success")).length, 1);
+  }
+}
+
 async function main() {
   assert.ok(!args.length || finalize, "지원하지 않는 실행 옵션");
   const client = new MongoClient(uriForDemo(), { tls: true, readPreference: "primary",
@@ -488,6 +598,13 @@ async function main() {
           if (!finalize) throw error;
           reportFailure(error);
         }
+      }
+    }
+    if (finalize) {
+      for (const loseApproval of [false, true]) {
+        phase = loseApproval ? "개인결제 선점 경쟁 / 승인 응답 유실" : "개인결제 선점 경쟁 / 정상 완료";
+        await exercisePrivateApprovalRace(db, loseApproval);
+        console.log(`통과: ${phase}`);
       }
     }
   } finally {
