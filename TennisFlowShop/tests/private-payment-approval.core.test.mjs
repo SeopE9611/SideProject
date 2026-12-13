@@ -58,6 +58,8 @@ function fixture(mode = "success") {
   const documents = [first, second];
   const sessions = [];
   const calls = { approve: 0, applied: 0, alert: 0 };
+  let cancelCalls = 0;
+  let cleanupFailed = false;
   const activeUntil = () => new Date(Date.now() + 100000);
   const add = (doc, key) => {
     const row = {
@@ -80,16 +82,21 @@ function fixture(mode = "success") {
       const doc = documents.find((item) => matches(item, filter));
       if (!doc) return { acknowledged: true, matchedCount: 0 };
       if (update.$set?.approvalClaim && mode === "claim-failed") throw Error("claim failed");
+      if (update.$unset?.approvalClaim && !cleanupFailed && mode === "cleanup-failed") {
+        cleanupFailed = true;
+        throw Error("cleanup failed");
+      }
       apply(doc, update);
+      if (update.$unset?.approvalClaim && mode === "cleanup-lost") throw Error("cleanup response lost");
       if (update.$set?.approvalClaim && mode === "claim-lost") throw Error("claim lost");
-      return { acknowledged: true, matchedCount: 1 };
+      return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
     },
     findOneAndUpdate: async (filter, update) => {
       const doc = documents.find((item) => matches(item, filter));
       if (!doc) return null;
       if (mode === "apply-failed") throw Error("payment update failed");
       apply(doc, update);
-      calls.applied++;
+      if (update.$set.paymentStatus === "결제완료") calls.applied++;
       if (mode === "apply-lost") throw Error("payment update lost");
       return doc;
     },
@@ -108,7 +115,13 @@ function fixture(mode = "success") {
       if (!row) return { acknowledged: true, matchedCount: 0 };
       if (mode === "evidence-failed" && update.$set?.niceApprovalEvidence) throw Error("evidence failed");
       if (mode === "final-failed" && update.$set?.status === "approved") throw Error("final update failed");
+      if (mode === "cancel-race" && update.$set?.status === "approved") {
+        assert.equal(first.paymentStatus, "결제완료");
+        assert.equal((await adminCancel()).status, 409);
+        assert.equal(cancelCalls, 0);
+      }
       apply(row, update);
+      if (mode === "final-lost" && update.$set?.status === "approved") throw Error("final response lost");
       return { acknowledged: true, matchedCount: 1 };
     },
   };
@@ -156,6 +169,19 @@ function fixture(mode = "success") {
     "@/lib/admin/appendAdminAudit": { appendAdminAudit: () => assert.fail("차단된 관리자 변경을 기록했습니다.") },
     "@/lib/private-payments": { ...privatePaymentModule, privatePayments: () => payments },
   });
+  const cancel = compileTsModule("app/api/admin/private-payments/[id]/cancel/route.ts", {
+    ...stubs,
+    "@/lib/admin.guard": { requireAdmin: async () => ({ ok: true, db: {}, admin: { _id: new ObjectId() } }) },
+    "@/lib/admin/verifyAdminCsrf": { verifyAdminCsrf: () => ({ ok: true }) },
+    "@/lib/admin/appendAdminAudit": { appendAdminAudit: async () => {} },
+    "@/lib/admin-alerts/sendAdminOperationalAlert": { sendAdminOperationalAlert: async () => {} },
+    "@/lib/payments/nice/server": { cancelNicePaymentByTid: async () => {
+      cancelCalls++;
+      return { resultCode: "0000" };
+    } },
+  });
+  const adminCancel = () => cancel.POST(new Request("https://example.invalid/cancel", { method: "POST" }),
+    { params: Promise.resolve({ id: String(first._id) }) });
   const { GET } = compileTsModule("app/api/payments/nice/private-payment/return/route.ts", stubs);
   const { POST } = compileTsModule("app/api/payments/nice/private-payment/prepare/route.ts", stubs);
   const prepare = (doc) => POST(new Request("https://example.invalid/prepare", {
@@ -167,7 +193,7 @@ function fixture(mode = "success") {
       orderId: row.niceOrderId, tid: "tid-" + row.niceOrderId, clientId: clientKey, authToken: "fixture-token",
       authResultCode: "0000", signature, amount: String(amount),
     })))).headers.get("location"));
-  return { first, second, sessions, add, calls, callback, prepare };
+  return { first, second, sessions, add, calls, callback, prepare, adminCancel, get cancelCalls() { return cancelCalls; } };
 }
 
 test("개인결제 의도 선점과 실패 처리를 실제 Return 및 Prepare로 검증한다", async () => {
@@ -209,6 +235,36 @@ test("개인결제 의도 선점과 실패 처리를 실제 Return 및 Prepare�
         assert.equal(Object.hasOwn(serializePrivatePayment(flow.first), "approvalClaim"), false);
       }
     }
+
+    for (const mode of ["cleanup-lost", "final-lost", "cancel-race"]) {
+      const flow = fixture(mode);
+      const row = flow.add(flow.first, "one");
+      assert.equal((await flow.callback(row)).pathname, "/private-payments/success");
+      assert.equal(flow.first.approvalClaim, undefined);
+      assert.equal((await flow.callback(row)).pathname, "/private-payments/success");
+      assert.deepEqual(flow.calls, { approve: 1, applied: 1, alert: 1 });
+    }
+
+    const cleanup = fixture("cleanup-failed");
+    const cleanupSession = cleanup.add(cleanup.first, "one");
+    assert.equal((await cleanup.callback(cleanupSession)).searchParams.get("code"), "PAYMENT_PROCESSING_FAILED");
+    const claim = cleanup.first.approvalClaim;
+    assert.ok(claim);
+    assert.equal((await cleanup.adminCancel()).status, 409);
+    assert.equal(cleanup.cancelCalls, 0);
+    cleanup.first.approvalClaim = { ...claim, sessionId: new ObjectId() };
+    assert.equal((await cleanup.callback(cleanupSession)).searchParams.get("code"), "PAYMENT_PROCESSING_FAILED");
+    assert.notEqual(String(cleanup.first.approvalClaim.sessionId), String(claim.sessionId));
+    cleanup.first.approvalClaim = claim;
+    cleanupSession.niceApprovalEvidence = undefined;
+    assert.equal((await cleanup.callback(cleanupSession)).searchParams.get("code"), "PAYMENT_PROCESSING_FAILED");
+    assert.deepEqual(cleanup.first.approvalClaim, claim);
+    cleanupSession.niceApprovalEvidence = { resultCode: "0000" };
+    assert.equal((await cleanup.callback(cleanupSession)).pathname, "/private-payments/success");
+    assert.equal(cleanup.first.approvalClaim, undefined);
+    assert.deepEqual(cleanup.calls, { approve: 1, applied: 1, alert: 0 });
+    assert.equal((await cleanup.adminCancel()).status, 200);
+    assert.equal(cleanup.cancelCalls, 1);
 
     const adminRace = fixture("admin-race");
     assert.equal((await adminRace.callback(adminRace.add(adminRace.first, "admin-race"))).pathname, "/private-payments/success");

@@ -106,7 +106,7 @@ export async function POST(req: Request, ctx: Ctx) {
 
   const now = new Date();
   const claimed = await col.findOneAndUpdate(
-    { _id, paymentStatus: "결제완료", "cancellationInfo.status": { $ne: "processing" } },
+    { _id, paymentStatus: "결제완료", approvalClaim: { $exists: false }, "cancellationInfo.status": { $ne: "processing" } },
     {
       $set: {
         updatedAt: now,

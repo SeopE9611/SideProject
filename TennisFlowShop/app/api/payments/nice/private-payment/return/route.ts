@@ -109,9 +109,59 @@ async function handle(req: Request) {
   });
   const success = () => redirect303(req, `/private-payments/success?paymentId=${privatePaymentId}`);
 
+  const finishStoredApproval = async (saved: NonNullable<typeof session>) => {
+    const tid = saved.paymentKey;
+    if (!tid || !saved._id || !hasNiceSessionApprovalEvidence(saved) || saved.niceAutoCancel) return false;
+    const { amount: total, _id: sessionId } = saved;
+    const paidFilter = {
+      _id: privatePaymentId, amount: total, paymentStatus: "결제완료" as const, canceledAt: { $exists: false },
+      "cancellationInfo.status": null, "paymentInfo.provider": "nicepay", "paymentInfo.status": "paid",
+      "paymentInfo.tid": tid, "paymentInfo.niceOrderId": orderId, "paymentInfo.total": total,
+      "paymentInfo.rawSummary.orderId": orderId, "paymentInfo.rawSummary.totalAmount": total,
+      "paymentInfo.rawSummary.resultCode": "0000",
+    };
+    const claimFilter = {
+      "approvalClaim.sessionId": sessionId, "approvalClaim.orderId": orderId,
+      "approvalClaim.tid": tid, "approvalClaim.amount": total,
+    };
+    const stored = await payments.findOne(paidFilter);
+    if (!stored) return false;
+    const claim = stored.approvalClaim;
+    if (claim && (!sessionId.equals(claim.sessionId) || claim.orderId !== orderId ||
+      claim.tid !== tid || claim.amount !== total)) return false;
+    if (saved.status === "processing") {
+      if (!claim || saved.niceApprovalEvidence?.resultCode !== "0000" || !stored.paidAt) return false;
+      const sessionIdentity = {
+        _id: sessionId, provider: "nicepay" as const, flowType: "private_payment" as const,
+        privatePaymentId: paymentId, niceOrderId: orderId, paymentKey: tid, amount: total,
+        "niceApprovalEvidence.resultCode": "0000", niceAutoCancel: { $exists: false },
+      };
+      const finalized = await col.updateOne({ ...sessionIdentity, status: "processing" }, {
+        $set: {
+          status: "approved", mongoOrderId: paymentId, updatedAt: new Date(),
+          confirmedPaymentSummary: {
+            orderId, method: String(stored.paymentInfo?.method ?? "card"), totalAmount: total, approvedAt: stored.paidAt,
+          },
+        },
+      }).catch(() => null);
+      if ((!finalized?.acknowledged || finalized.matchedCount !== 1) &&
+          !await col.findOne({ ...sessionIdentity, status: "approved", mongoOrderId: paymentId })) return false;
+    }
+    if (!claim) return true;
+    if (saved.niceApprovalEvidence?.resultCode !== "0000") return false;
+    const released = await payments.updateOne({ ...paidFilter, ...claimFilter },
+      { $unset: { approvalClaim: "" } }, { writeConcern: { w: "majority" } }).catch(() => null);
+    return Boolean((released?.acknowledged && released.matchedCount === 1) ||
+      await payments.findOne({ ...paidFilter, approvalClaim: { $exists: false } }));
+  };
+
   if (session.status === "approved" || session.status === "processing") {
-    if (session.paymentKey && (session.status === "approved" || hasNiceSessionApprovalEvidence(session))) {
-      if (await samePaidTransaction(session.paymentKey, session.amount)) return success();
+    if (await finishStoredApproval(session)) return success();
+    // 기존 완료 세션은 선점이 없는 기존 결제 기록으로 복귀할 수 있다.
+    if (session.status === "approved" && session.paymentKey && !session.niceAutoCancel &&
+        (!session.niceApprovalEvidence || session.niceApprovalEvidence.resultCode === "0000")) {
+      const stored = await samePaidTransaction(session.paymentKey, session.amount);
+      if (stored && !stored.approvalClaim && !stored.cancellationInfo?.status && !stored.canceledAt) return success();
     }
     return checkPayment();
   }
@@ -295,26 +345,7 @@ async function handle(req: Request) {
   }
   if (!updated) return checkPayment();
 
-  const finalized = await col.updateOne(
-    sessionFilter,
-    {
-      $set: {
-        status: "approved",
-        privatePaymentId: String(updated._id),
-        mongoOrderId: String(updated._id),
-        niceApprovalEvidence: niceSessionApprovalEvidence(approved),
-        confirmedPaymentSummary: {
-          orderId,
-          method: payMethod,
-          totalAmount: amount,
-          approvedAt: now,
-        },
-        updatedAt: now,
-      },
-    },
-  );
-  if (!finalized.acknowledged || finalized.matchedCount !== 1) return checkPayment();
-  await payments.updateOne({ ...owned, paymentStatus: "결제완료" }, { $unset: { approvalClaim: "" } });
+  if (!await finishStoredApproval({ ...session, paymentKey: tid, niceApprovalEvidence: evidence })) return checkPayment();
 
   try {
     await sendAdminOperationalAlert({
