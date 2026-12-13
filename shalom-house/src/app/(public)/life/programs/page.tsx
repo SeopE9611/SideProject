@@ -59,7 +59,7 @@ export default async function ProgramsPage() {
                     <p className="text-small font-bold text-accent">{program.category}</p>
                     <h3 className="mt-1 text-xl leading-snug font-bold tracking-tight sm:text-2xl">
                       <Link
-                        className="text-safe-wrap underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                        className="text-safe-wrap rounded-control text-primary hover:bg-primary-soft hover:text-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                         href={"/life/programs/" + program.slug}
                       >
                         {program.title}

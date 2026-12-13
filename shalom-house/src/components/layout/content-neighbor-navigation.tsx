@@ -25,7 +25,7 @@ export function ContentNeighborNavigation({ neighbors, hrefForSlug, backHref, ba
           <li key={label}>
             {neighbor.status === "found" ? (
               <Link href={hrefForSlug(neighbor.item.slug)} prefetch={false}
-                className={`${row} ${focus} underline-offset-4 hover:text-primary hover:underline`}>
+                className={`${row} ${focus} hover:bg-primary-soft hover:text-primary-hover`}>
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-small font-semibold">
                   <LineIcon name="arrow-right" size={16} className={previous ? "shrink-0 rotate-180" : "order-last shrink-0"} />
                   {label}
