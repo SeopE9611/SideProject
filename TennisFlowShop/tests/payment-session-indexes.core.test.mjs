@@ -190,6 +190,9 @@ test("상품 Return은 승인 근거·소유자·거래가 일치할 때만 복�
     });
     const { GET } = compileTsModule("app/api/payments/nice/return/route.ts", {
       [`@/${recoveryPath}`]: recoveryModule,
+      "@/lib/payments/nice/purchase-intent": {
+        completeNicePurchase: async (_db, _session, _tid, _id, response) => response,
+      },
       "@/lib/payments/nice/order-return-recovery": returnModule,
       "@/lib/payments/nice/stringing-attempt": {},
       "@/lib/payments/nice/session-evidence": evidenceModule,

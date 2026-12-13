@@ -1,10 +1,11 @@
+import { NICE_PURCHASE_CHECK_MESSAGE, nicePurchaseReceiptCookie, prepareNicePurchase } from "@/lib/payments/nice/purchase-intent";
 import { racketVisibilityFilterFor } from "@/lib/public-visibility";
 import { getVisibilityViewerFromCookies } from "@/lib/public-visibility-viewer";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import clientPromise from "@/lib/mongodb";
 import { buildNiceOrderName, createNiceOrderId } from "@/lib/payments/nice/server";
 import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
-import { ensureTossPaymentSessionIndexes, tossPaymentSessions } from "@/lib/payments/toss/session";
+import { ensureTossPaymentSessionIndexes, tossPaymentSessions, type TossPaymentSession } from "@/lib/payments/toss/session";
 import { normalizeItemShippingFee } from "@/lib/shipping-fee";
 import { getBaseUrl } from "@/lib/getBaseUrl";
 import { ObjectId } from "mongodb";
@@ -149,6 +150,35 @@ export async function POST(req: Request) {
     const returnUrl = `${resolveAppUrl()}/api/payments/nice/racket/return`;
     const now = new Date();
 
+    const racketPayload = {
+      racketId,
+      items: [{ productId: racketId, quantity: 1, kind: "racket" }],
+      shippingInfo: {
+        name,
+        phone,
+        address,
+        addressDetail,
+        postalCode,
+        depositor: name,
+        deliveryRequest,
+        shippingMethod,
+      },
+      servicePickupMethod: shippingMethod,
+      shippingFee,
+      totalPrice,
+      paymentInfo: {},
+      guestInfo: body?.guestInfo ?? null,
+    } satisfies NonNullable<TossPaymentSession["racketPayload"]>;
+    const nicePurchaseIntent = await prepareNicePurchase(db, {
+      flow: "racket_order", userId, amount: totalPrice, payload: racketPayload,
+      guestProof: req.headers.get("Nice-Purchase-Proof"),
+      completionReceipt: cookieStore.get(nicePurchaseReceiptCookie("racket_order"))?.value,
+      previousRevision: req.headers.get("Nice-Purchase-Revision"),
+    }).catch(() => null);
+    if (!nicePurchaseIntent) return NextResponse.json({
+      success: false, code: "PAYMENT_PROCESSING_FAILED", error: NICE_PURCHASE_CHECK_MESSAGE,
+    }, { status: 409 });
+
     await ensureTossPaymentSessionIndexes(db);
     await tossPaymentSessions(db).insertOne({
       provider: "nicepay",
@@ -156,25 +186,8 @@ export async function POST(req: Request) {
       amount: totalPrice,
       status: "ready",
       flowType: "racket_order",
-      racketPayload: {
-        racketId,
-        items: [{ productId: racketId, quantity: 1, kind: "racket" }],
-        shippingInfo: {
-          name,
-          phone,
-          address,
-          addressDetail,
-          postalCode,
-          depositor: name,
-          deliveryRequest,
-          shippingMethod,
-        },
-        servicePickupMethod: shippingMethod,
-        shippingFee,
-        totalPrice,
-        paymentInfo: {},
-        guestInfo: body?.guestInfo ?? null,
-      },
+      racketPayload,
+      nicePurchaseIntent,
       userId,
       guestInfo: body?.guestInfo ?? null,
       nicePrepared: {
@@ -190,6 +203,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
+      purchaseRevision: nicePurchaseIntent.revision,
       nice: {
         clientId,
         orderId: niceOrderId,

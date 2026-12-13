@@ -1,3 +1,4 @@
+import { ClearNicePurchaseOnSuccess } from "@/lib/payments/nice/purchase-browser-proof";
 import SelectStringClient from "@/app/racket-orders/[orderId]/select-string/SelectStringClient";
 import clientPromise from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
@@ -56,7 +57,7 @@ export default async function SelectStringPage({ params }: PageProps) {
     .collection("orders")
     .findOne(
       { _id: new ObjectId(orderId) },
-      { projection: { items: 1, userId: 1, guest: 1 } },
+      { projection: { items: 1, userId: 1, guest: 1, "paymentInfo.provider": 1, "paymentInfo.rawSummary.orderId": 1 } },
     );
 
   if (!order) notFound();
@@ -134,6 +135,8 @@ export default async function SelectStringPage({ params }: PageProps) {
         </section>
       </div>
       <SelectStringClient orderId={orderId} />
+      <ClearNicePurchaseOnSuccess flow="racket_order" orderId={order.paymentInfo?.provider === "nicepay"
+          ? order.paymentInfo.rawSummary?.orderId : undefined} />
     </SiteContainer>
   );
 }

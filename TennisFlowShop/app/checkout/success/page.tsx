@@ -1,3 +1,4 @@
+import { ClearNicePurchaseOnSuccess } from "@/lib/payments/nice/purchase-browser-proof";
 import ContinueShoppingButton from "@/app/checkout/_components/ContinueShoppingButton";
 import BackButtonGuard from "@/app/checkout/success/_components/BackButtonGuard";
 import ClearCartOnMount from "@/app/checkout/success/_components/ClearCartOnMount";
@@ -648,6 +649,8 @@ export default async function CheckoutSuccessPage({
       <>
         <BackButtonGuard />
         <ClearCartOnMount />
+        <ClearNicePurchaseOnSuccess flow="checkout_order" orderId={order.paymentInfo?.provider === "nicepay"
+          ? order.paymentInfo.rawSummary?.orderId : undefined} />
         <SetGuestOrderToken orderId={order._id.toString()} isGuest={isGuest} />
         <div className="min-h-full bg-background text-foreground">
           <SiteContainer variant="wide" className="py-6 bp-sm:py-8">

@@ -1,3 +1,4 @@
+import { NICE_PURCHASE_CHECK_MESSAGE, nicePurchaseReceiptCookie, prepareNicePurchase } from "@/lib/payments/nice/purchase-intent";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import clientPromise from "@/lib/mongodb";
 import { buildNiceOrderName, createNiceOrderId } from "@/lib/payments/nice/server";
@@ -117,6 +118,16 @@ export async function POST(req: Request) {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 1000 * 60 * 30);
 
+    const nicePurchaseIntent = await prepareNicePurchase(db, {
+      flow: "checkout_order", userId, amount, payload: body,
+      guestProof: req.headers.get("Nice-Purchase-Proof"),
+      completionReceipt: cookieStore.get(nicePurchaseReceiptCookie("checkout_order"))?.value,
+      previousRevision: req.headers.get("Nice-Purchase-Revision"),
+    }).catch(() => null);
+    if (!nicePurchaseIntent) return NextResponse.json({
+      success: false, code: "PAYMENT_PROCESSING_FAILED", error: NICE_PURCHASE_CHECK_MESSAGE,
+    }, { status: 409 });
+
     await col.insertOne({
       provider: "nicepay",
       niceOrderId: orderId,
@@ -124,6 +135,7 @@ export async function POST(req: Request) {
       status: "ready",
       flowType: "checkout_order",
       checkoutPayload: body,
+      nicePurchaseIntent,
       userId,
       guestInfo: body?.guestInfo ?? null,
       nicePrepared: {
@@ -139,6 +151,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
+      purchaseRevision: nicePurchaseIntent.revision,
       nice: {
         clientId,
         orderId,

@@ -274,7 +274,7 @@ test("NICE 승인 금액을 저장해 재진입을 복구하고 충돌·처리 �
         const col = {
           findOne: async () => ({ ...session }),
           findOneAndUpdate: async (_filter, { $set }) => Object.assign(session, $set),
-          updateOne: async (_filter, { $set }) => { Object.assign(session, $set); return { matchedCount: 1 }; },
+          updateOne: async (_filter, { $set }) => { Object.assign(session, $set); return { acknowledged: true, matchedCount: 1 }; },
         };
         const order = {
           _id: new ObjectId(), guestInfo: body.guestInfo, totalPrice: 15000,
@@ -295,6 +295,10 @@ test("NICE 승인 금액을 저장해 재진입을 복구하고 충돌·처리 �
         const { GET } = compileTsModule(`app/api/payments/nice/${path}return/route.ts`, {
           [`@/${recoveryPath.slice(0, -3)}`]: recovery,
           [`@/${returnPath}`]: returns,
+          "@/lib/payments/nice/purchase-intent": {
+            claimNicePurchase: async () => true,
+            completeNicePurchase: async (_db, _session, _tid, _id, response) => response,
+          },
           [`@/${evidencePath}`]: evidence,
           "@/lib/payments/nice/stringing-attempt": { verifyStringingNiceSignature: () => true },
           "@/lib/payments/nice/order-write-guard": writeGuard,
