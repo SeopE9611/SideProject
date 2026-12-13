@@ -21,6 +21,7 @@ import { AdminWorkflowPanel } from "@/components/admin/admin-workflow-panel";
 import { HomeJournal } from "@/components/home/home-journal";
 import { AdminFeedbackPreview } from "@/components/design-preview/admin-feedback-preview";
 import { AdminPreviewForm } from "@/components/design-preview/admin-preview-form";
+import { ContentDetailV2 } from "@/components/design-preview/content-detail-v2";
 import { HomeV2Preview } from "@/components/design-preview/home-v2-preview";
 import { ContentDetailHeader } from "@/components/layout/content-detail-header";
 import {
@@ -82,6 +83,9 @@ export default async function DesignPreview({
   // Separate presentation-only route. No auth service, repository, storage or mutation API is used.
   if (process.env.VERCEL_ENV !== "preview" && process.env.NODE_ENV !== "development") notFound();
   const screen = (await params).screen ?? [];
+  if (screen[0] === "content-detail-v2") {
+    return <ContentDetailV2 screen={screen.slice(1)} />;
+  }
   const query = await searchParams;
   if (screen[0] === "home-v2") {
     return <HomeV2Preview screen={screen.slice(1)} photo={query.photo !== "none"} empty={query.data === "empty"} realistic={query.content === "realistic"} />;
