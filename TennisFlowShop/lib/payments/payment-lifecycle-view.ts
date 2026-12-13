@@ -88,16 +88,18 @@ function reversal(record: Document, kind: TransactionKind) {
   const partial = statuses.some((status) =>
     ["부분취소", "partialcanceled", "partialcancelled", "partial_canceled", "partial_cancelled"].includes(status));
   const refunded = statuses.some((status) => status !== "결제취소" && isOrderRefundedStatus(status));
+  // 주문과 대여는 PG 취소와 내부 업무 종료를 별도로 저장한다.
+  const requiresBusinessFinalization = flows[kind] === "checkout_order" || kind === "rental";
   const domainFinal = isCancelFinalizedOrderStatus(text(record.status)) ||
     isOrderCanceledStatus(record.status) || isOrderRefundedStatus(record.status) ||
-    [record.paymentStatus, record.paymentInfo?.status].some(isOrderRefundedStatus) ||
+    (!requiresBusinessFinalization && [record.paymentStatus, record.paymentInfo?.status].some(isOrderRefundedStatus)) ||
     (kind === "private_payment" && record.cancellationInfo?.status === "completed" &&
       Boolean(parsePaymentEventDate(record.canceledAt ?? record.cancellationInfo?.canceledAt)));
   const external = isExternallyCanceledPayment(record) || statuses.some(isOrderCanceledStatus);
   const full = refunded || domainFinal || external;
   const status: Reversal = partial && full ? null
     : refunded ? "refunded" : full ? "canceled" : partial ? "partial_cancel" : null;
-  return { status, conflict: partial && full, pending: external && !domainFinal };
+  return { status, conflict: partial && full, pending: (external || (requiresBusinessFinalization && refunded)) && !domainFinal };
 }
 
 function matchesSession(

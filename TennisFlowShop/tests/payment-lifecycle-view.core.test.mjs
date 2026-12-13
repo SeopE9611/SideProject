@@ -114,11 +114,13 @@ test("무통장 입금과 취소·환불 상태를 각각 보존한다", () => {
     assert.equal(read({ kind: "product_order", record: { ...record, paymentStatus,
       paymentInfo: { method: "무통장 입금", total: 15000 } } }).paymentState, expected);
   }
-  for (const [paymentStatus, expected] of [["결제취소", "canceled"], ["부분취소", "partial_cancel"], ["환불완료", "refunded"]]) {
-    const view = read({ kind: "product_order", record: { ...record, paymentStatus } });
+  for (const [status, paymentStatus, expected] of [
+    ["취소완료", "결제취소", "canceled"], ["대기중", "부분취소", "partial_cancel"], ["환불완료", "환불완료", "refunded"],
+  ]) {
+    const view = read({ kind: "product_order", record: { ...record, status, paymentStatus } });
     assert.equal(view.paymentState, expected);
     assert.equal(view.refundStatus, expected);
-    assert.equal(view.businessStatus, record.status);
+    assert.equal(view.businessStatus, status);
   }
 });
 
@@ -143,6 +145,31 @@ test("개인결제는 사용자 필드 없이 실제 문서와 세션 및 승인
   ]) assert.equal(read({ ...input, session: { ...linked, ...patch } }).paymentState, "checking");
   assert.equal(read({ ...input, record: { ...personal, paymentInfo: { ...personal.paymentInfo, niceOrderId: "other-order" } } }).paymentState, "checking");
   assert.equal(read({ ...input, record: { ...personal, cancellationInfo: { status: "processing" } } }).paymentState, "checking");
+});
+
+test("PG 동기화의 결제 취소는 업무 취소 완료까지 확인 필요로 표시한다", () => {
+  const synced = {
+    ...record, paymentStatus: "결제취소",
+    paymentInfo: { ...record.paymentInfo, status: "canceled", niceSync: { pgStatus: "canceled" } },
+  };
+  for (const [kind, completedStatus] of [
+    ["product_order", "취소완료"], ["product_stringing_order", "취소완료"],
+    ["racket_stringing_order", "취소완료"], ["rental", "canceled"],
+  ]) {
+    for (const status of [record.status, "취소처리중"]) {
+      const view = read({ kind, record: { ...synced, status } });
+      assert.deepEqual([view.paymentState, view.needsPaymentCheck, view.adminCategory, view.businessStatus, view.refundStatus],
+        ["checking", true, "review", status, "canceled"]);
+    }
+    const done = read({ kind, record: { ...synced, status: completedStatus } });
+    assert.deepEqual([done.paymentState, done.needsPaymentCheck, done.adminCategory, done.businessStatus, done.refundStatus],
+      ["canceled", false, "ended", completedStatus, "canceled"]);
+  }
+  const privateCanceled = read({ kind: "private_payment", record: {
+    status: "active", amount: 15000, paymentStatus: "결제취소", paymentInfo: synced.paymentInfo,
+    cancellationInfo: { status: "completed", canceledAt: "2026-12-13T02:30:00Z" },
+  } });
+  assert.deepEqual([privateCanceled.paymentState, privateCanceled.businessStatus], ["canceled", "active"]);
 });
 
 test("취소 대사 상태와 확정된 취소 이력을 구분한다", () => {
