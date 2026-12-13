@@ -1,9 +1,12 @@
-import { isTransparencyCategory } from "./transparency.types";
+import { isTransparencyCategory, type TransparencyCategory } from "./transparency.types";
 
 export type TransparencySearchParams = { category?: string | string[]; period?: string | string[] };
 const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
 
-export function getTransparencyFilters(raw: TransparencySearchParams) {
+export function getTransparencyFilters(raw: TransparencySearchParams): {
+  category: TransparencyCategory | "";
+  period: string;
+} {
   const category = first(raw.category);
   return {
     category: isTransparencyCategory(category) ? category : "",
