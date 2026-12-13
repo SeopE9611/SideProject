@@ -1,6 +1,6 @@
 "use client";
 
-import { getNicePurchaseBrowserProof, getNicePurchaseRevision, rememberNicePurchase } from "@/lib/payments/nice/purchase-browser-proof";
+import { getNicePurchaseBrowserProof, getNicePurchaseAttemptHeaders, rememberNicePurchase } from "@/lib/payments/nice/purchase-browser-proof";
 import { Button } from "@/components/ui/button";
 import { requestNicePayWithRootScrollGuard } from "@/lib/payments/nice/client-scroll-lock";
 import { Loader2 } from "lucide-react";
@@ -19,6 +19,7 @@ const NICEPAY_SCRIPT_SRC = "https://pay.nicepay.co.kr/v1/js/";
 type NicePrepareResponse = {
   success: boolean;
   purchaseRevision?: string;
+  purchaseScope?: string;
   nice?: {
     clientId: string;
     orderId: string;
@@ -134,7 +135,7 @@ export default function RacketNiceCheckoutButton({
         headers: {
           "Content-Type": "application/json",
           "Nice-Purchase-Proof": await getNicePurchaseBrowserProof(),
-          "Nice-Purchase-Revision": getNicePurchaseRevision("racket_order"),
+          ...getNicePurchaseAttemptHeaders("racket_order"),
         },
         body: JSON.stringify(payload),
       });
@@ -145,7 +146,7 @@ export default function RacketNiceCheckoutButton({
         throw new Error(prepJson?.error || "카드/간편결제 준비에 실패했습니다.");
       }
 
-      rememberNicePurchase("racket_order", prepJson.nice.orderId, prepJson.purchaseRevision);
+      rememberNicePurchase("racket_order", prepJson.purchaseScope, prepJson.purchaseRevision);
 
       if (typeof window.AUTHNICE?.requestPay !== "function") {
         onSuccessNavigationAbort?.();

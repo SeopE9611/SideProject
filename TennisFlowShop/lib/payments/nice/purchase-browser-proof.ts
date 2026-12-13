@@ -24,28 +24,32 @@ export async function getNicePurchaseBrowserProof() {
 type Flow = "checkout_order" | "racket_order";
 const attemptKey = (flow: Flow) => `nice.purchase-attempt.v1.${flow}`;
 
-function readAttempt(flow: Flow): { orderId: string; revision: string } | null {
+function readAttempt(flow: Flow): { scope?: string; revision: string } | null {
   const raw = window.sessionStorage.getItem(attemptKey(flow));
   return raw ? JSON.parse(raw) : null;
 }
 
-export function getNicePurchaseRevision(flow: Flow) {
-  return readAttempt(flow)?.revision ?? "";
+export function getNicePurchaseAttemptHeaders(flow: Flow) {
+  const current = readAttempt(flow);
+  return { "Nice-Purchase-Start": "1", "Nice-Purchase-Revision": current?.revision ?? "", "Nice-Purchase-Scope": current?.scope ?? "" };
 }
 
-export function rememberNicePurchase(flow: Flow, orderId: string, revision: string | undefined) {
-  if (!revision) throw new Error("결제 준비 정보를 확인할 수 없습니다. 다시 결제하기 전에 주문 내역을 확인해주세요.");
-  window.sessionStorage.setItem(attemptKey(flow), JSON.stringify({ orderId, revision }));
+export function rememberNicePurchase(flow: Flow, scope?: string, revision?: string) {
+  if (!scope || !revision) throw new Error("결제 준비 정보를 확인할 수 없습니다. 다시 결제하기 전에 주문 내역을 확인해주세요.");
+  window.sessionStorage.setItem(attemptKey(flow), JSON.stringify({ scope, revision }));
 }
 
-export function ClearNicePurchaseOnSuccess({ flow, orderId }: { flow: Flow; orderId?: string }) {
+export function ClearNicePurchaseOnSuccess({ flow, intent }: { flow: Flow; intent?: { scope: string; revision: string } }) {
   useEffect(() => {
-    if (!orderId) return;
+    if (!intent) return;
     try {
-      if (readAttempt(flow)?.orderId === orderId) window.sessionStorage.removeItem(attemptKey(flow));
+      const current = readAttempt(flow);
+      if (current?.revision === intent.revision && (!current.scope || current.scope === intent.scope)) {
+        window.sessionStorage.removeItem(attemptKey(flow));
+      }
     } catch {
       // 저장소 오류 시 이전 결제 상태를 임의로 바꾸지 않는다.
     }
-  }, [flow, orderId]);
+  }, [flow, intent]);
   return null;
 }

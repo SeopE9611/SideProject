@@ -1,7 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { ObjectId, type Db } from "mongodb";
 import type { NextResponse } from "next/server";
-import type { TossPaymentSession } from "@/lib/payments/toss/session";
+import { findPaymentOrder, orderPaymentContext } from "@/app/features/orders/api/order-recovery";
+import { hasNiceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
+import { tossPaymentSessions, type TossPaymentSession } from "@/lib/payments/toss/session";
 
 type Flow = "checkout_order" | "racket_order";
 export type NicePurchaseIntent = { scope: string; revision: string };
@@ -53,9 +55,26 @@ function slots(db: Db) {
   return db.collection<Slot>("nice_purchase_intents");
 }
 
+// 호출부가 접근 권한을 확인한 주문에서 완료 세션과 PAY-S02 거래 근거를 대조한다.
+export async function verifiedNicePurchaseForOrder(
+  db: Db, input: { flow: Flow; userId: string | null; orderId: string; pgOrderId: string },
+): Promise<TossPaymentSession | null> {
+  const session = await tossPaymentSessions(db).findOne({
+    provider: "nicepay", flowType: input.flow, userId: input.userId, niceOrderId: input.pgOrderId,
+    mongoOrderId: input.orderId, status: "approved",
+  });
+  if (!session?.nicePurchaseIntent || !hasNiceSessionApprovalEvidence(session) ||
+    session.niceAutoCancel || session.failureCode) return null;
+  const payment = orderPaymentContext(session, "nicepay", session.paymentKey ?? "");
+  if (!payment || session.confirmedPaymentSummary?.orderId !== payment.orderId ||
+    session.confirmedPaymentSummary.totalAmount !== payment.amount) return null;
+  const order = await findPaymentOrder(db, payment, input.orderId);
+  return order.state === "matched" && order.paid ? session : null;
+}
+
 export async function prepareNicePurchase(
   db: Db, input: { flow: Flow; userId: string | null; guestProof: string | null; payload: Record<string, unknown>;
-    amount: number; completionReceipt?: string; previousRevision?: string | null },
+    amount: number; completionReceipt?: string; previousRevision?: string | null; previousScope?: string | null; startNew?: boolean },
 ): Promise<NicePurchaseIntent | null> {
   const { flow, userId, guestProof, amount, payload, completionReceipt } = input;
   if (userId === null && !/^[a-f0-9]{64}$/.test(guestProof ?? "")) return null;
@@ -73,11 +92,28 @@ export async function prepareNicePurchase(
   if (inserted?.upsertedCount === 1) return { scope, revision };
   const current = await collection.findOne({ _id: scope });
   if (!current || current.state === "claimed") return null;
+  const previousRevision = !input.previousScope || input.previousScope === scope ? input.previousRevision : null;
+  if (previousRevision && previousRevision !== current.revision) return null;
   if (current.state === "ready" && current.fingerprint === contents) return { scope, revision: current.revision };
-  if (current.state === "completed" && (input.previousRevision === current.revision || !completionReceipt || !/^[a-f0-9]{64}$/.test(completionReceipt) ||
-      !timingSafeEqual(Buffer.from(receipt(current), "hex"), Buffer.from(completionReceipt, "hex")))) return null;
+  if (current.state === "completed") {
+    if (previousRevision || !input.startNew) return null;
+    const hasReceipt = completionReceipt && /^[a-f0-9]{64}$/.test(completionReceipt) &&
+      timingSafeEqual(Buffer.from(receipt(current), "hex"), Buffer.from(completionReceipt, "hex"));
+    if (userId === null) {
+      if (!hasReceipt) return null;
+    } else {
+      const claim = current.claim;
+      if (!claim || !current.completedOrderId) return null;
+      const completed = await verifiedNicePurchaseForOrder(db, {
+        flow, userId, orderId: current.completedOrderId, pgOrderId: claim.orderId,
+      });
+      if (!completed?._id?.equals(claim.sessionId) || completed.paymentKey !== claim.tid ||
+        completed.nicePurchaseIntent?.scope !== scope || completed.nicePurchaseIntent?.revision !== current.revision ||
+        completed.amount !== current.amount || sessionTerms(completed)?.fingerprint !== current.fingerprint) return null;
+    }
+  }
 
-  // 변경된 장바구니는 승인 선점 전까지만 교체한다. 완료 후에는 성공 응답의 영수증을 요구한다.
+  // 장바구니 교체와 완료 후 새 구매 모두 현재 revision을 선점한 요청만 반영한다.
   const replaced = await collection.updateOne({ _id: scope, revision: current.revision, state: current.state },
     { $set: next, $unset: { claim: "", completedOrderId: "" } }, { writeConcern });
   return replaced.acknowledged && replaced.matchedCount === 1 ? { scope, revision } : null;

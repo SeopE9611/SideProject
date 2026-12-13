@@ -123,6 +123,8 @@ export async function POST(req: Request) {
       guestProof: req.headers.get("Nice-Purchase-Proof"),
       completionReceipt: cookieStore.get(nicePurchaseReceiptCookie("checkout_order"))?.value,
       previousRevision: req.headers.get("Nice-Purchase-Revision"),
+      previousScope: req.headers.get("Nice-Purchase-Scope"),
+      startNew: req.headers.get("Nice-Purchase-Start") === "1",
     }).catch(() => null);
     if (!nicePurchaseIntent) return NextResponse.json({
       success: false, code: "PAYMENT_PROCESSING_FAILED", error: NICE_PURCHASE_CHECK_MESSAGE,
@@ -152,6 +154,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       purchaseRevision: nicePurchaseIntent.revision,
+      purchaseScope: nicePurchaseIntent.scope,
       nice: {
         clientId,
         orderId,

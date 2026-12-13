@@ -1,6 +1,6 @@
 "use client";
 
-import { getNicePurchaseBrowserProof, getNicePurchaseRevision, rememberNicePurchase } from "@/lib/payments/nice/purchase-browser-proof";
+import { getNicePurchaseBrowserProof, getNicePurchaseAttemptHeaders, rememberNicePurchase } from "@/lib/payments/nice/purchase-browser-proof";
 import { Button } from "@/components/ui/button";
 import {
   hasStringingServiceInCheckout,
@@ -27,6 +27,7 @@ const PAYMENT_AMOUNT_CHANGED_MESSAGE =
 type NicePrepareResponse = {
   success: boolean;
   purchaseRevision?: string;
+  purchaseScope?: string;
   nice?: {
     clientId: string;
     orderId: string;
@@ -153,7 +154,7 @@ export default function NiceCheckoutButton({
         headers: {
           "Content-Type": "application/json",
           "Nice-Purchase-Proof": await getNicePurchaseBrowserProof(),
-          "Nice-Purchase-Revision": getNicePurchaseRevision("checkout_order"),
+          ...getNicePurchaseAttemptHeaders("checkout_order"),
         },
         body: JSON.stringify(payload),
       });
@@ -164,7 +165,7 @@ export default function NiceCheckoutButton({
         throw new Error(prepJson?.error || "카드/간편결제 준비에 실패했습니다.");
       }
 
-      rememberNicePurchase("checkout_order", prepJson.nice.orderId, prepJson.purchaseRevision);
+      rememberNicePurchase("checkout_order", prepJson.purchaseScope, prepJson.purchaseRevision);
 
       if (typeof window.AUTHNICE?.requestPay !== "function") {
         onSuccessNavigationAbort?.();
