@@ -22,11 +22,15 @@ export type PublicTransparencyDocumentMedia = {
 };
 interface TransparencyRepository {
   listPublished(): Promise<readonly PublicTransparencyDocument[]>;
+  findPublishedBySlug(slug: string): Promise<PublicTransparencyDocument | null>;
   findMediaBySlug(slug: string): Promise<PublicTransparencyDocumentMedia | null>;
 }
 const empty: TransparencyRepository = {
   async listPublished() {
     return [];
+  },
+  async findPublishedBySlug() {
+    return null;
   },
   async findMediaBySlug() {
     return null;
@@ -39,6 +43,9 @@ function getTransparencyRepository(): TransparencyRepository {
       async listPublished() {
         return visualDocumentFixtures;
       },
+      async findPublishedBySlug(slug) {
+        return visualDocumentFixtures.find((item) => item.slug === slug) ?? null;
+      },
     };
   const configured = process.env.SHALOM_CONTENT_SOURCE;
   const source =
@@ -49,5 +56,7 @@ function getTransparencyRepository(): TransparencyRepository {
   throw new Error(`지원하지 않는 SHALOM_CONTENT_SOURCE 설정입니다: ${source}`);
 }
 export const findPublicTransparencyDocuments = () => getTransparencyRepository().listPublished();
+export const findPublicTransparencyDocumentBySlug = (slug: string) =>
+  getTransparencyRepository().findPublishedBySlug(slug);
 export const findPublicTransparencyDocumentMediaBySlug = (slug: string) =>
   getTransparencyRepository().findMediaBySlug(slug);

@@ -68,14 +68,17 @@ export class MongoTransparencyRepository {
       return item ? [item] : [];
     });
   }
+  async findPublishedBySlug(slug: string): Promise<PublicTransparencyDocument | null> {
+    if (!validSlug(slug)) return null;
+    const now = new Date();
+    const document = await this.findPublicRecord(slug, now);
+    return document ? publicDocument(document, now) : null;
+  }
+
   async findMediaBySlug(slug: string): Promise<PublicTransparencyDocumentMedia | null> {
     if (!validSlug(slug)) return null;
     const now = new Date();
-    const document = await (
-      await getMongoDatabase()
-    )
-      .collection<MongoTransparencyDocument>(TRANSPARENCY_DOCUMENT_COLLECTION_NAME)
-      .findOne({ ...publicFilter(now), slug });
+    const document = await this.findPublicRecord(slug, now);
     if (!document || !publicDocument(document, now)) return null;
     return {
       bucket: document.file.bucket,
@@ -83,5 +86,11 @@ export class MongoTransparencyRepository {
       mimeType: document.file.mimeType,
       byteSize: document.file.byteSize,
     };
+  }
+
+  private async findPublicRecord(slug: string, now: Date) {
+    return (await getMongoDatabase())
+      .collection<MongoTransparencyDocument>(TRANSPARENCY_DOCUMENT_COLLECTION_NAME)
+      .findOne({ ...publicFilter(now), slug });
   }
 }
