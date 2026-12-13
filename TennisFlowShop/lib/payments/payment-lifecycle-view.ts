@@ -1,4 +1,5 @@
 import type { Document } from "mongodb";
+import { isCancelFinalizedOrderStatus, isExternallyCanceledPayment } from "@/lib/orders/cancel-finalization";
 import { parsePaymentEventDate } from "@/lib/date/payment-event-date";
 import { hasNiceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
 import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
@@ -55,6 +56,7 @@ export type PaymentLifecycleView = {
   deadline: { state: "open" | "elapsed" | "unknown"; expiresAt: string | null };
   amount: number | null;
   rentalDeposit: number | null;
+  rentalDepositRefundStatus: "completed" | "checking" | null;
   adminCategory: "work" | "temporary" | "review" | "transfer" | "ended" | null;
   evidence: { approval: Evidence; internalApplication: Evidence };
   failureStage: TossPaymentSession["failureStage"] | null;
@@ -78,16 +80,24 @@ function sameOwner(record: Document, userId: unknown) {
   return id(userId) !== null && id(userId) === id(record.userId);
 }
 
-function reversal(record: Document, businessStatus: unknown): Reversal {
+function reversal(record: Document, kind: TransactionKind) {
   const statuses = [
-    record.paymentStatus, record.paymentInfo?.status, record.paymentInfo?.niceSync?.pgStatus, businessStatus,
-  ];
-  if (statuses.some((status) => ["부분취소", "partialcanceled", "partialcancelled"].includes(normalizeStatusText(status)))) {
-    return "partial_cancel";
-  }
-  if (statuses.some((status) => normalizeStatusText(status) !== "결제취소" && isOrderRefundedStatus(status))) return "refunded";
-  if (statuses.some((status) => normalizeStatusText(status) === "결제취소" || isOrderCanceledStatus(status))) return "canceled";
-  return null;
+    record.paymentStatus, record.paymentInfo?.status, record.paymentInfo?.niceSync?.pgStatus,
+    record.paymentNiceSync?.pgStatus, record.status,
+  ].map(normalizeStatusText);
+  const partial = statuses.some((status) =>
+    ["부분취소", "partialcanceled", "partialcancelled", "partial_canceled", "partial_cancelled"].includes(status));
+  const refunded = statuses.some((status) => status !== "결제취소" && isOrderRefundedStatus(status));
+  const domainFinal = isCancelFinalizedOrderStatus(text(record.status)) ||
+    isOrderCanceledStatus(record.status) || isOrderRefundedStatus(record.status) ||
+    [record.paymentStatus, record.paymentInfo?.status].some(isOrderRefundedStatus) ||
+    (kind === "private_payment" && record.cancellationInfo?.status === "completed" &&
+      Boolean(parsePaymentEventDate(record.canceledAt ?? record.cancellationInfo?.canceledAt)));
+  const external = isExternallyCanceledPayment(record) || statuses.some(isOrderCanceledStatus);
+  const full = refunded || domainFinal || external;
+  const status: Reversal = partial && full ? null
+    : refunded ? "refunded" : full ? "canceled" : partial ? "partial_cancel" : null;
+  return { status, conflict: partial && full, pending: external && !domainFinal };
 }
 
 function matchesSession(
@@ -95,18 +105,22 @@ function matchesSession(
 ) {
   if (session.flowType !== flows[kind] && !(kind === "racket_stringing_order" && session.flowType === "racket_order")) return false;
   if (amount !== null && amount !== session.amount) return false;
+  if (kind === "private_payment" &&
+      (session.provider !== "nicepay" || session.userId !== null || !text(session.niceOrderId) ||
+        !text(session.privatePaymentId) || (session.mongoOrderId != null && session.mongoOrderId !== session.privatePaymentId))) return false;
   if (!record) return true;
   const info = record.paymentInfo;
   const localId = id(record._id);
-  const linkedId = kind === "stringing" ? session.applicationId : session.mongoOrderId ?? session.privatePaymentId;
+  const linkedId = kind === "stringing" ? session.applicationId : kind === "private_payment" ? session.privatePaymentId : session.mongoOrderId;
   const provider = normalizeStatusText(info?.provider);
   const orderId = session.provider === "nicepay" ? session.niceOrderId : session.tossOrderId;
-  return Boolean(localId && sameOwner(record, session.userId) &&
+  return Boolean(localId && (kind === "private_payment" ? linkedId === localId : sameOwner(record, session.userId)) &&
     (!linkedId || linkedId === localId) && (session.status !== "approved" || linkedId === localId) &&
     (!provider || provider === (session.provider === "toss" ? "tosspayments" : session.provider)) &&
     (!info?.tid || info.tid === session.paymentKey) &&
     (!info?.paymentKey || info.paymentKey === session.paymentKey) &&
     (!info?.rawSummary?.orderId || info.rawSummary.orderId === orderId) &&
+    (kind !== "private_payment" || !info?.niceOrderId || info.niceOrderId === orderId) &&
     (!session.confirmedPaymentSummary || (
       session.confirmedPaymentSummary.orderId === orderId && session.confirmedPaymentSummary.totalAmount === session.amount
     )));
@@ -125,7 +139,8 @@ function resolveSource(input: Source, now: Date): PaymentLifecycleView {
   const info = doc.paymentInfo;
   const businessStatus = text(doc.status);
   const cancelRequestStatus = text(doc.cancelRequest?.status);
-  const refundStatus = reversal(doc, businessStatus);
+  const cancel = reversal(doc, kind);
+  const refundStatus = cancel.status;
   const method = text(info?.method ?? doc.paymentMethod ?? doc.payment?.method) ??
     (session?.provider || text(info?.provider));
   const bank = ["bank_transfer", "무통장입금", "무통장 입금"].includes(normalizeStatusText(method));
@@ -138,6 +153,17 @@ function resolveSource(input: Source, now: Date): PaymentLifecycleView {
   const statedDeposit = money(doc.amount?.deposit ?? info?.deposit);
   const rentalDeposit = kind === "rental" && amount !== null && statedDeposit !== null && statedDeposit <= amount
     ? statedDeposit : null;
+  const depositRefund = kind === "rental" ? info?.depositRefund : undefined;
+  const depositReturnedAt = kind === "rental" ? parsePaymentEventDate(doc.depositRefundedAt) : null;
+  const depositComplete = Boolean(depositReturnedAt && (
+    !depositRefund || (depositRefund.status === "completed" && rentalDeposit !== null && rentalDeposit > 0 &&
+      depositRefund.amount === rentalDeposit)
+  ));
+  const depositUncertain = Boolean(depositRefund && (
+    ["processing", "needs_reconciliation", "failed"].includes(depositRefund.status) ||
+    (depositRefund.status === "completed" && !depositComplete)
+  ));
+  const rentalDepositRefundStatus = depositComplete ? "completed" : depositUncertain ? "checking" : null;
   const expiry = parsePaymentEventDate(session?.expiresAt);
   const clock = parsePaymentEventDate(now);
   const deadline: PaymentLifecycleView["deadline"] = {
@@ -147,14 +173,33 @@ function resolveSource(input: Source, now: Date): PaymentLifecycleView {
   const sessionApproved = session && (hasNiceSessionApprovalEvidence(session) || session.status === "approved" ||
     Boolean(session.confirmedPaymentSummary));
   const standalone = kind === "stringing" && isStandaloneNiceStringing(doc);
-  const domainPaid = paid(doc.paymentStatus ?? info?.status);
+  const depositOnlyPartial = refundStatus === "partial_cancel" && depositComplete && depositRefund?.provider === "nicepay" &&
+    depositRefund.tid === info?.tid && normalizeStatusText(depositRefund.pgStatus) === "partialcanceled";
+  const domainPaid = paid(doc.paymentStatus ?? info?.status) || depositOnlyPartial;
   const paymentTime = parsePaymentEventDate(info?.approvedAt ?? doc.paidAt ?? doc.payment?.paidAt);
   const provider = normalizeStatusText(info?.provider);
-  const recordedApproval = amount !== null && amount > 0 && Boolean(paymentTime &&
-    text(info?.rawSummary?.orderId) && (
+  const storedOrderId = text(info?.rawSummary?.orderId ?? (kind === "private_payment" ? info?.niceOrderId : null));
+  const checkoutLegacy = provider === "nicepay" && flows[kind] === "checkout_order" && info?.rawSummary?.totalAmount === undefined;
+  const storedAmount = checkoutLegacy
+    ? money(domainAmount) === amount && money(info?.total) === amount
+    : money(info?.rawSummary?.totalAmount === undefined ? info?.total : info.rawSummary.totalAmount) === amount;
+  const recordedApproval = amount !== null && amount > 0 && storedAmount && Boolean(paymentTime &&
+    storedOrderId && (
       (provider === "nicepay" && text(info?.tid)) || (provider === "tosspayments" && text(info?.paymentKey))
     ));
-  const approval = standalone ? !needsStringingNicePaymentCheck(doc) : recordedApproval;
+  const failedCode = (value: unknown) => Boolean(text(value) && text(value) !== "0000");
+  const approvalConflict = provider === "nicepay" && failedCode(info?.rawSummary?.resultCode) ||
+    session?.provider === "nicepay" && (
+      failedCode(session.niceApprovalEvidence?.resultCode) ||
+      (!session.niceApprovalEvidence && failedCode(session.niceApprovedRaw?.resultCode ?? session.niceApprovedRaw?.ResultCode))
+    );
+  const statusConflict = (paid(doc.paymentStatus) && waiting(info?.status)) ||
+    (waiting(doc.paymentStatus) && paid(info?.status)) ||
+    ([doc.paymentStatus, info?.status].some(paid) &&
+      [doc.paymentStatus, info?.status].some((value) => ["failed", "declined", "결제실패"].includes(normalizeStatusText(value))));
+  const privateIdConflict = kind === "private_payment" && text(info?.niceOrderId) &&
+    text(info?.rawSummary?.orderId) && info.niceOrderId !== info.rawSummary.orderId;
+  const approval = !approvalConflict && (standalone ? !needsStringingNicePaymentCheck(doc) : recordedApproval);
   const closed = isOrderConfirmedStatus(businessStatus) || isOrderDeliveredStatus(businessStatus) ||
     (kind === "rental" && isRentalReturnedStatus(businessStatus)) ||
     (kind === "stringing" && (isStringingCompletedStatus(businessStatus) || isStringingCanceledStatus(businessStatus)));
@@ -164,26 +209,33 @@ function resolveSource(input: Source, now: Date): PaymentLifecycleView {
     ((bank || session?.status === "approved") && packageApplied(doc, input.packagePass)));
   const result = (paymentState: PaymentState, reason: Reason): PaymentLifecycleView => ({
     kind, method, paymentState, businessStatus, refundStatus, cancelRequestStatus, reason,
-    needsPaymentCheck: paymentState === "checking", deadline, amount, rentalDeposit, independent: true,
+    needsPaymentCheck: paymentState === "checking", deadline, amount, rentalDeposit, rentalDepositRefundStatus, independent: true,
     adminCategory: paymentState === "checking" ? "review" : paymentState === "transfer" ? "transfer"
       : refundStatus === "canceled" || refundStatus === "refunded" || closed ? "ended"
       : paymentState === "paid" && operational ? "work" : null,
     evidence: {
       approval: bank || paymentState === "not_applicable" ? "not_applicable"
-        : approval && reason !== "session_mismatch" ? "verified" : "unconfirmed",
+        : approval && reason !== "session_mismatch" && reason !== "approval_unverified" ? "verified" : "unconfirmed",
       internalApplication: paymentState === "not_applicable" ? "not_applicable"
-        : application && reason !== "session_mismatch" && reason !== "processing" ? "verified" : "unconfirmed",
+        : application && reason !== "session_mismatch" && reason !== "processing" && reason !== "approval_unverified" ? "verified" : "unconfirmed",
     },
     failureStage: session?.failureStage ?? null,
   });
 
   if (input.lookupFailed || stringingCheckout?.reason === "session_unavailable") return result("checking", "lookup_failed");
-  if (amountConflict || (bank && Boolean(session?.provider || provider === "nicepay" || provider === "tosspayments")) || (session && !matchesSession(kind, record, session, amount)) ||
+  if (cancel.conflict || statusConflict || privateIdConflict || amountConflict || (bank && Boolean(session?.provider || provider === "nicepay" || provider === "tosspayments")) || (session && !matchesSession(kind, record, session, amount)) ||
       stringingCheckout?.reason === "session_mismatch") return result("checking", "session_mismatch");
-  if (session && (uncertain.has(session.status) || session.niceAutoCancel?.status === "failed")) {
+  if (approvalConflict && (domainPaid || sessionApproved)) return result("checking", "approval_unverified");
+  if ((refundStatus === "canceled" || refundStatus === "refunded") && !cancel.pending) return result(refundStatus, "reversal");
+  const pendingCancel = ["취소처리중", "cancel_processing", "cancelprocessing"].includes(normalizeStatusText(businessStatus)) ||
+    ["processing", "needs_reconciliation", "pg_canceled"].includes(normalizeStatusText(doc.cancelRequest?.pgCancelClaim?.status)) ||
+    ["approved_pending_pg_cancel", "approved_pending_finalization"].includes(normalizeStatusText(cancelRequestStatus)) ||
+    (kind === "private_payment" && doc.cancellationInfo?.status === "processing");
+  if (cancel.pending || pendingCancel || depositUncertain ||
+      (session && (uncertain.has(session.status) || session.niceAutoCancel?.status === "failed"))) {
     return result("checking", "processing");
   }
-  if (refundStatus) return result(refundStatus, "reversal");
+  if (refundStatus === "partial_cancel" && !depositOnlyPartial) return result(refundStatus, "reversal");
   if (session?.status === "approve_succeeded_auto_cancel_succeeded" && session.niceAutoCancel?.status === "succeeded") {
     return { ...result("canceled", "reversal"), refundStatus: "canceled", adminCategory: "ended" };
   }
@@ -193,10 +245,6 @@ function resolveSource(input: Source, now: Date): PaymentLifecycleView {
   }
   if (kind === "stringing" && businessStatus === "draft" && !session && !approval && !domainPaid) {
     return { ...result("not_applicable", "insufficient_evidence"), independent: false };
-  }
-  if (["processing", "needs_reconciliation"].includes(normalizeStatusText(doc.cancelRequest?.pgCancelClaim?.status)) ||
-      ["approved_pending_pg_cancel", "approved_pending_finalization"].includes(normalizeStatusText(cancelRequestStatus))) {
-    return result("checking", "processing");
   }
   if (session?.failureStage?.endsWith("after_approve") || session?.failureStage === "save_package_approval" ||
       session?.failureStage === "finalize_package_session") return result("checking", "application_unverified");

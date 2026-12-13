@@ -5,6 +5,7 @@ import { compileTsModule } from "./helpers/compile-ts-module.mjs";
 const date = compileTsModule("lib/date/payment-event-date.ts");
 const { resolvePaymentLifecycle: resolve } = compileTsModule("lib/payments/payment-lifecycle-view.ts", {
   "@/lib/date/payment-event-date": date,
+  "@/lib/orders/cancel-finalization": compileTsModule("lib/orders/cancel-finalization.ts"),
   "@/lib/status/flow-status": compileTsModule("lib/status/flow-status.ts"),
   "@/lib/payments/nice/session-evidence": compileTsModule("lib/payments/nice/session-evidence.ts", {
     "@/lib/date/payment-event-date": date,
@@ -27,7 +28,7 @@ const session = {
 const read = (input) => resolve(input, now);
 
 test("결제 완료와 업무 완료를 별도로 표시한다", () => {
-  for (const kind of ["product_order", "product_stringing_order", "racket_stringing_order", "private_payment"]) {
+  for (const kind of ["product_order", "product_stringing_order", "racket_stringing_order"]) {
     const view = read({ kind, record: { ...record, amount: 15000 } });
     assert.equal(view.paymentState, "paid");
     assert.equal(view.businessStatus, "대기중");
@@ -119,4 +120,81 @@ test("무통장 입금과 취소·환불 상태를 각각 보존한다", () => {
     assert.equal(view.refundStatus, expected);
     assert.equal(view.businessStatus, record.status);
   }
+});
+
+test("개인결제는 사용자 필드 없이 실제 문서와 세션 및 승인 거래를 연결한다", () => {
+  const _id = "66b111111111111111111111";
+  const personal = {
+    _id, status: "active", paymentStatus: "결제완료", amount: 15000,
+    paidAt: record.paymentInfo.approvedAt,
+    paymentInfo: { ...record.paymentInfo, niceOrderId: "fixture-pg", total: 15000 },
+  };
+  const linked = { ...session, userId: null, flowType: "private_payment", privatePaymentId: _id, mongoOrderId: _id };
+  const input = { kind: "private_payment", record: personal, session: linked };
+  assert.equal(read(input).paymentState, "paid");
+  assert.equal(read({ ...input,
+    record: { ...personal, paymentStatus: "결제대기", paymentInfo: undefined, paidAt: undefined },
+    session: { ...linked, status: "ready", mongoOrderId: undefined, paymentKey: undefined, niceApprovalEvidence: undefined },
+  }).paymentState, "waiting");
+  for (const patch of [
+    { privatePaymentId: undefined }, { privatePaymentId: "66b222222222222222222222" },
+    { mongoOrderId: "66b222222222222222222222" }, { flowType: "checkout_order" },
+    { paymentKey: "other-tid" }, { niceOrderId: "other-order" }, { amount: 15001 }, { provider: "toss" },
+  ]) assert.equal(read({ ...input, session: { ...linked, ...patch } }).paymentState, "checking");
+  assert.equal(read({ ...input, record: { ...personal, paymentInfo: { ...personal.paymentInfo, niceOrderId: "other-order" } } }).paymentState, "checking");
+  assert.equal(read({ ...input, record: { ...personal, cancellationInfo: { status: "processing" } } }).paymentState, "checking");
+});
+
+test("취소 대사 상태와 확정된 취소 이력을 구분한다", () => {
+  for (const patch of [
+    { status: "취소처리중" },
+    { cancelRequest: { status: "approved_pending_finalization", pgCancelClaim: { status: "pg_canceled" } } },
+    { paymentNiceSync: { pgStatus: "canceled" } },
+  ]) {
+    const view = read({ kind: "product_order", record: { ...record, ...patch } });
+    assert.deepEqual([view.paymentState, view.adminCategory], ["checking", "review"]);
+  }
+  for (const status of ["partial_canceled", "partial_cancelled", "PARTIALCANCELLED"]) {
+    assert.equal(read({ kind: "product_order", record: { ...record, paymentStatus: status } }).paymentState, "partial_cancel");
+  }
+  const canceled = { ...record, status: "취소완료", paymentStatus: "결제취소",
+    cancelRequest: { pgCancelClaim: { status: "pg_canceled" } } };
+  assert.equal(read({ kind: "product_order", record: canceled }).paymentState, "canceled");
+  assert.equal(read({ kind: "product_order", record: { ...canceled, paymentStatus: "환불완료" } }).paymentState, "refunded");
+  assert.equal(read({ kind: "product_order", record: {
+    ...canceled, paymentInfo: { ...canceled.paymentInfo, status: "partialCanceled" },
+  } }).paymentState, "checking");
+});
+
+test("보증금 부분취소는 대여 결제 및 반납 이력과 별도로 표시한다", () => {
+  const rental = { ...record, status: "returned", paymentStatus: "부분취소", amount: { total: 15000, deposit: 5000 } };
+  const refund = { provider: "nicepay", status: "completed", amount: 5000, tid: "fixture-tid", pgStatus: "partialcanceled" };
+  const done = read({ kind: "rental", record: { ...rental, depositRefundedAt: "2026-12-13T02:30:00Z",
+    paymentInfo: { ...record.paymentInfo, status: "partialCanceled", depositRefund: refund } } });
+  assert.deepEqual([done.paymentState, done.businessStatus, done.refundStatus, done.rentalDepositRefundStatus],
+    ["paid", "returned", "partial_cancel", "completed"]);
+  for (const status of ["processing", "needs_reconciliation"]) {
+    const pending = read({ kind: "rental", record: { ...rental, paymentStatus: "결제완료",
+      paymentInfo: { ...record.paymentInfo, depositRefund: { ...refund, status } } } });
+    assert.deepEqual([pending.paymentState, pending.businessStatus, pending.rentalDepositRefundStatus], ["checking", "returned", "checking"]);
+  }
+});
+
+test("승인 거절과 상태 충돌은 검증 완료 근거로 노출하지 않는다", () => {
+  const input = { kind: "product_order", record, session };
+  assert.equal(read(input).paymentState, "paid");
+  for (const patch of [
+    { record: { ...record, paymentInfo: { ...record.paymentInfo,
+      rawSummary: { ...record.paymentInfo.rawSummary, resultCode: "9999" } } } },
+    { session: { ...session, niceApprovalEvidence: { resultCode: "9999" } } },
+    { record: { ...record, paymentInfo: { ...record.paymentInfo, status: "pending" } } },
+  ]) {
+    const view = read({ ...input, ...patch });
+    assert.deepEqual([view.paymentState, view.needsPaymentCheck, view.evidence.approval, view.evidence.internalApplication],
+      ["checking", true, "unconfirmed", "unconfirmed"]);
+  }
+  const legacy = { ...record, paymentInfo: { ...record.paymentInfo, total: 15000, rawSummary: { orderId: "fixture-pg" } } };
+  assert.equal(read({ ...input, record: legacy }).paymentState, "paid");
+  assert.equal(read({ ...input, record: { ...legacy, totalPrice: undefined } }).paymentState, "checking");
+  assert.equal(read({ ...input, record: { ...legacy, paymentInfo: { ...legacy.paymentInfo, total: 15001 } } }).paymentState, "checking");
 });
