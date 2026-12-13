@@ -233,7 +233,7 @@ function resolveSource(input: Source, now: Date): PaymentLifecycleView {
     ["processing", "needs_reconciliation", "pg_canceled"].includes(normalizeStatusText(doc.cancelRequest?.pgCancelClaim?.status)) ||
     ["approved_pending_pg_cancel", "approved_pending_finalization"].includes(normalizeStatusText(cancelRequestStatus)) ||
     (kind === "private_payment" && doc.cancellationInfo?.status === "processing");
-  if (cancel.pending || pendingCancel || depositUncertain ||
+  if ((kind === "private_payment" && doc.approvalClaim != null) || cancel.pending || pendingCancel || depositUncertain ||
       (session && (uncertain.has(session.status) || session.niceAutoCancel?.status === "failed"))) {
     return result("checking", "processing");
   }

@@ -6,6 +6,7 @@ const testsDirectory = resolve(process.cwd(), "tests");
 export const coreContractFiles = [
   "stringing-package-atomicity.core.test.mjs",
   "payment-session-indexes.core.test.mjs",
+  "private-payment-approval.core.test.mjs",
   "payment-lifecycle-view.core.test.mjs",
   "order-idempotency-recovery.core.test.mjs",
   "payment-event-reporting.core.test.mjs",

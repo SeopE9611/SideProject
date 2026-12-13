@@ -105,7 +105,12 @@ test("NICE Return은 원본을 쓰지 않으며 상품 복구는 기존 주문�
   for (const flow of ["", "package/", "racket/", "rental/", "stringing/", "private-payment/"]) {
     const source = sourceFile(`app/api/payments/nice/${flow}return/route.ts`).text;
     assert.doesNotMatch(source, /nice(?:Auth|Approved)Raw\s*:/);
-    if (flow !== "stringing/") {
+    if (flow === "private-payment/") {
+      assert.match(source, /status: "processing", failureCode: PRIVATE_APPROVAL_PRECLAIM/);
+      assert.match(source, /paymentKey: tid/);
+      assert.match(source, /const evidence = niceSessionApprovalEvidence\(approved\)/);
+      assert.match(source, /niceApprovalEvidence: evidence/);
+    } else if (flow !== "stringing/") {
       assert.match(source, /status: "processing"[^\n]*\n[^\n]*paymentKey: tid/);
       assert.match(source, /niceApprovalEvidence: niceSessionApprovalEvidence/);
     }

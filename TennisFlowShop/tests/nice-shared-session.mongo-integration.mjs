@@ -95,11 +95,16 @@ const returnRecoveryModule = load("lib/payments/nice/order-return-recovery.ts", 
   "@/lib/payments/nice/session-evidence": evidence,
 });
 const checkoutRecoveryImports = {
+  "@/lib/payments/nice/private-payment-approval": load("lib/payments/nice/private-payment-approval.ts"),
   "@/app/features/orders/api/order-recovery": recoveryModule,
   "@/lib/payments/nice/order-return-recovery": returnRecoveryModule,
   "@/lib/payments/nice/stringing-attempt": {
     verifyStringingNiceSignature: (signature, material) =>
       createHash("sha256").update(material).digest("hex") === signature,
+    verifiedStringingNiceResult: (raw, expected) =>
+      raw.tid === expected.tid && raw.orderId === expected.orderId && Number(raw.amount) === expected.amount
+        ? { code: raw.resultCode, status: "paid", paidAt: new Date(raw.paidAt), balance: raw.amount }
+        : null,
   },
 };
 const fixtureSignature = (amount) => createHash("sha256")
@@ -119,7 +124,7 @@ async function exercise(collection, path, flowType, scenario) {
   };
   await collection.insertOne({
     _id, ...marker, niceOrderId: orderId, provider: "nicepay", flowType, amount: 12000,
-    status: "ready", userId: null, expiresAt: scenario === "expired" ? mode.expired : mode.active,
+    status: "ready", userId: null, ...(flowType === "private_payment" ? { privatePaymentId: String(_id) } : {}), expiresAt: scenario === "expired" ? mode.expired : mode.active,
     nicePrepared: { orderId, clientId: testClient }, createdAt: new Date(), updatedAt: new Date(),
   });
   let approvalCalls = 0;
@@ -142,7 +147,9 @@ async function exercise(collection, path, flowType, scenario) {
     "@/lib/public-visibility-viewer": { getVisibilityViewerFromUserId: rejectSideEffect },
     "@/app/features/packages/api/db": { getPackagePricingInfo: rejectSideEffect },
     "@/lib/package-orders/mark-paid": { markPackageOrderPaid: rejectSideEffect },
-    "@/lib/private-payments": { privatePayments: rejectSideEffect },
+    "@/lib/private-payments": { privatePayments: flowType === "private_payment"
+      ? () => ({ updateOne: async () => ({ acknowledged: true, matchedCount: 1 }), findOne: async () => null })
+      : rejectSideEffect },
     "@/lib/admin-alerts/sendAdminOperationalAlert": { sendAdminOperationalAlert: rejectSideEffect },
     "@/lib/payments/toss/session": {
       ensureTossPaymentSessionIndexes: async () => {},
@@ -228,7 +235,8 @@ async function exerciseFinalization(db, path, flowType, scenario) {
   const cancelOk = scenario === "cancel-success";
   const cancelUnknown = scenario === "cancel-unknown";
   const cashCode = cancelOk ? "0000" : cancelUnknown ? "AUTO_CANCEL_REQUEST_ERROR" : "9999";
-  const noCancel = ["package-insert-failure", "private-recheck-failure", "order-write-conflict"].includes(scenario);
+  const noCancel = (flowType === "private_payment" && !success) ||
+    ["package-insert-failure", "order-write-conflict"].includes(scenario);
   const names = {
     checkout_order: "orders", racket_order: "orders", rental_order: "rental_orders",
     package_order: "packageOrders", private_payment: "privatePayments",
@@ -254,7 +262,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
   await sessionCollection.insertOne({
     _id: sessionId, ...marker, provider: "nicepay", flowType, niceOrderId: orderId, amount,
     status: "ready", expiresAt: new Date(Date.now() + 30 * 60 * 1000),
-    nicePrepared: { orderId, clientId: testClient }, userId: String(userId),
+    nicePrepared: { orderId, clientId: testClient }, userId: flowType === "private_payment" ? null : String(userId),
     checkoutPayload: {},
     racketPayload: { racketId: String(recordId), items: [], shippingInfo: {}, totalPrice: amount },
     rentalPayload: { racketId: String(recordId), days: 7 },
@@ -365,6 +373,7 @@ async function exerciseFinalization(db, path, flowType, scenario) {
       },
     },
     "@/lib/private-payments": { privatePayments: () => ({
+      updateOne: (filter, update) => record.updateOne(filter, update),
       async findOneAndUpdate(filter, update, options) {
         await beforeInternal();
         if (scenario === "private-recheck-failure") throw new Error("합성 개인결제 반영 결과 유실");

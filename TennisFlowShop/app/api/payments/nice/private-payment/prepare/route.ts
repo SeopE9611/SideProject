@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
 import clientPromise from "@/lib/mongodb";
 import { getBaseUrl } from "@/lib/getBaseUrl";
+import { unresolvedPrivateApproval } from "@/lib/payments/nice/private-payment-approval";
 import { privatePayments } from "@/lib/private-payments";
 import { createNiceOrderId } from "@/lib/payments/nice/server";
 import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
@@ -41,7 +42,7 @@ export async function POST(req: Request) {
         { status: 500 },
       );
     const body = await req.json().catch(() => ({}));
-    const privatePaymentId = String(body?.privatePaymentId ?? "").trim();
+    const privatePaymentId = String(body?.privatePaymentId ?? "").trim().toLowerCase();
     if (!ObjectId.isValid(privatePaymentId))
       return NextResponse.json(
         { success: false, error: "잘못된 결제 링크입니다." },
@@ -60,10 +61,20 @@ export async function POST(req: Request) {
       );
     const client = await clientPromise;
     const db = client.db();
-    const doc = await privatePayments(db).findOne({ _id: new ObjectId(privatePaymentId) });
+    const id = new ObjectId(privatePaymentId);
+    const doc = await privatePayments(db).findOne({ _id: id });
+    if (doc?.approvalClaim || (doc?.paymentStatus === "결제대기" && (
+      doc.paidAt || doc.paymentInfo?.tid || doc.cancellationInfo?.status ||
+      await tossPaymentSessions(db).findOne(unresolvedPrivateApproval(id), { projection: { _id: 1 } })
+    ))) {
+      return NextResponse.json({
+        success: false, code: "PAYMENT_PROCESSING_FAILED",
+        error: "다시 결제하지 말고 결제 상태 또는 고객센터에서 먼저 확인해주세요.",
+      }, { status: 409 });
+    }
     if (
       !doc ||
-      doc.status !== "active" ||
+      doc.status !== "active" || doc.archivedAt ||
       doc.paymentStatus !== "결제대기" ||
       !Number.isInteger(doc.amount) ||
       doc.amount < 1000
@@ -115,9 +126,10 @@ export async function POST(req: Request) {
         buyerEmail: buyerInfo.email,
       },
     });
-  } catch (error: unknown) {
-    const message =
-      error instanceof Error ? error.message : "개인결제 준비 중 오류가 발생했습니다.";
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+  } catch {
+    return NextResponse.json({
+      success: false, code: "PAYMENT_PROCESSING_FAILED",
+      error: "결제 상태를 확인하지 못했습니다. 다시 결제하지 말고 고객센터에 문의해주세요.",
+    }, { status: 503 });
   }
 }

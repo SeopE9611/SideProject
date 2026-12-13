@@ -118,12 +118,15 @@ export async function PATCH(req: Request, ctx: Ctx) {
       );
     set.status = String(body.status) as PrivatePayment["status"];
   }
-  await col.updateOne(
-    { _id: current._id },
+  const updated = await col.updateOne(
+    { _id: current._id, paymentStatus: "결제대기", approvalClaim: { $exists: false } },
     {
       $set: set,
       $push: { history: { status: "updated", date: new Date(), description: "관리자 정보 수정" } },
     },
+  );
+  if (!updated.matchedCount) return NextResponse.json(
+    { ok: false, message: "결제 처리 중이거나 상태가 변경되어 수정할 수 없습니다." }, { status: 409 },
   );
   await appendAdminAudit(
     guard.db,
@@ -161,7 +164,12 @@ export async function DELETE(req: Request, ctx: Ctx) {
       { status: 400 },
     );
   }
-  await col.deleteOne({ _id: current._id, paymentStatus: "결제대기" });
+  const deleted = await col.deleteOne({
+    _id: current._id, paymentStatus: "결제대기", approvalClaim: { $exists: false },
+  });
+  if (!deleted.deletedCount) return NextResponse.json(
+    { ok: false, message: "결제 처리 중이거나 상태가 변경되어 삭제할 수 없습니다." }, { status: 409 },
+  );
   await appendAdminAudit(
     guard.db,
     {

@@ -23,6 +23,7 @@ export type PrivatePayment = {
   status: PrivatePaymentStatus;
   paymentStatus: PrivatePaymentPaymentStatus;
   paymentInfo?: Record<string, unknown>;
+  approvalClaim?: { sessionId: ObjectId; orderId: string; tid: string; amount: number; claimedAt: Date };
   expiresAt?: Date | null;
   archivedAt?: Date | null;
   archivedBy?: ObjectId | null;
@@ -58,6 +59,7 @@ export type PrivatePaymentDocument = PrivatePayment & {
 export type SerializedPrivatePayment = Omit<
   PrivatePayment,
   | "_id"
+  | "approvalClaim"
   | "createdBy"
   | "archivedBy"
   | "createdAt"
@@ -127,10 +129,12 @@ export function privatePayments(db: Db) {
 }
 
 export function serializePrivatePayment(doc: PrivatePaymentDocument): SerializedPrivatePayment {
+  const { approvalClaim, ...publicFields } = doc;
+  void approvalClaim;
   const id = doc._id.toString();
 
   return {
-    ...doc,
+    ...publicFields,
     _id: id,
     id,
     createdBy: doc.createdBy?.toString(),
