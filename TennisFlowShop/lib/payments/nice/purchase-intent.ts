@@ -84,11 +84,13 @@ function hasFinalizedNiceReversal(order: import("mongodb").Document, payment: Or
   if (pgStatus !== "canceled" || !["결제취소", "환불완료"].includes(order.paymentStatus) ||
     !isCancelFinalizedOrderStatus(order.status)) return false;
   if (verifiedNiceCancelEvents(sync.cancelHistory, payment.amount, pgStatus)) return true;
-  // 관리자 전체 취소는 앞서 보존된 부분취소 이력과 마지막 취소액을 함께 저장할 수 있다.
+  // 관리자 전체 취소는 이전 PG 조회 이력과 마지막 취소액을 함께 저장할 수 있다.
   if (order.cancelRequest?.status !== "approved" || !parsePaymentEventDate(order.cancelRequest.processedAt) ||
     sync.originalOrderId !== payment.orderId || !parsePaymentEventDate(sync.canceledAt) || !sync.cancelOrderId ||
     !Number.isSafeInteger(sync.cancelAmount) || sync.cancelAmount <= 0) return false;
   if (!sync.cancelHistory) return sync.cancelAmount === payment.amount;
+  const paidHistory = verifiedNiceCancelEvents(sync.cancelHistory, payment.amount, "paid");
+  if (paidHistory?.length === 0) return sync.cancelAmount === payment.amount;
   const earlier = verifiedNiceCancelEvents(sync.cancelHistory, payment.amount, "partialcanceled");
   return Boolean(earlier && earlier.reduce((sum, event) => sum + event.amount, sync.cancelAmount) === payment.amount);
 }

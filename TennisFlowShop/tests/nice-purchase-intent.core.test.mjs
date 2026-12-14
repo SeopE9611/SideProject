@@ -162,6 +162,8 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
       ["", "normal"], ["racket/", "normal"], ["", "decline"], ["", "mismatch"],
       ["racket/", "pg-lost"], ["", "completion-before"], ["racket/", "completion-after"],
       ["", "partial-cancel"], ["racket/", "full-refund"], ["", "full-cancel"], ["", "pending-cancel"], ["", "wrong-cancel"],
+      ["", "admin-paid-cancel"], ["", "admin-partial-cancel"], ["", "admin-unverified-cancel"],
+      ["", "admin-invalid-balance-cancel"], ["", "admin-wrong-amount-cancel"], ["", "admin-pending-cancel"],
     ]) {
       const userId = "66b222222222222222222222";
       let currentUser = userId;
@@ -338,14 +340,33 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
             events: [{ id: "ab".repeat(32), amount: partial ? 5000 : 15000, canceledAt }],
           },
         };
-        if (mode === "full-cancel") {
-          delete order.paymentInfo.niceSync.cancelHistory;
-          Object.assign(order.paymentInfo.niceSync, { canceledAt, cancelAmount: 15000, cancelOrderId: "fixture-cancel-order" });
+        if (mode === "full-cancel" || mode.startsWith("admin-")) {
+          const sync = order.paymentInfo.niceSync;
+          const earlierPartial = mode === "admin-partial-cancel";
+          if (mode === "full-cancel") delete sync.cancelHistory;
+          else {
+            sync.cancelHistory = {
+              version: 1, verified: mode !== "admin-unverified-cancel", originalAmount: 15000,
+              balanceAmount: earlierPartial ? 10000 : mode === "admin-invalid-balance-cancel" ? 14000 : 15000,
+              events: earlierPartial ? [{ id: "ab".repeat(32), amount: 5000, canceledAt: "2026-12-13T03:00:00Z" }] : [],
+            };
+          }
+          Object.assign(sync, {
+            canceledAt, cancelAmount: earlierPartial || mode === "admin-wrong-amount-cancel" ? 10000 : 15000,
+            cancelOrderId: "fixture-cancel-order",
+          });
           order.cancelRequest = { status: "approved", processedAt: canceledAt, pgCancelClaim: { status: "pg_canceled" } };
+          if (mode === "admin-pending-cancel") {
+            order.status = "취소처리중";
+            order.cancelRequest.status = "approved_pending_finalization";
+          }
         }
-        if (["pending-cancel", "wrong-cancel"].includes(mode)) {
+        if (["pending-cancel", "wrong-cancel", "admin-unverified-cancel", "admin-invalid-balance-cancel",
+          "admin-wrong-amount-cancel", "admin-pending-cancel"].includes(mode)) {
           assert.equal((await prepare()).status, 409);
           assert.equal(store.rows.get(left.purchaseScope).revision, left.purchaseRevision);
+          assert.equal(applications, 1);
+          assert.equal(approvals, 1);
           continue;
         }
       }
