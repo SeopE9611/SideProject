@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { MongoServerError, ObjectId, type ClientSession, type Db, type Filter } from "mongodb";
+import { MongoServerError, ObjectId, type ClientSession, type Db, type Filter, type UpdateFilter } from "mongodb";
 
 import { publicGalleryFilter, toPublicGalleryItem } from "@/features/gallery/gallery.mongo-repository";
 import { GALLERY_ITEM_COLLECTION_NAME, type MongoGalleryItemDocument } from "@/features/gallery/gallery.mongo-schema";
@@ -14,6 +14,7 @@ import { getMongoClient, getMongoDatabase } from "@/lib/mongodb";
 import { CONTENT_VIEW_WINDOW_MS, isContentViewVisitor, parseContentViewTarget, type ContentViewTarget } from "./content-views.contract";
 
 const DEDUP_COLLECTION = "content_view_dedup";
+const increment = { $inc: { viewCount: 1 } } as const;
 type DedupRecord = {
   _id: string;
   contentType: ContentViewTarget["contentType"];
@@ -28,27 +29,35 @@ class DedupInsertRace extends Error {}
 function getPublicPolicy(contentType: ContentViewTarget["contentType"], now: Date) {
   switch (contentType) {
     case "news":
-      return policy<MongoNewsPostDocument>(NEWS_COLLECTION_NAME, createPublicFilter(now), toPublicDetailSummary);
+      return policy<MongoNewsPostDocument>(NEWS_COLLECTION_NAME, createPublicFilter(now), increment, toPublicDetailSummary);
     case "program":
-      return policy<MongoProgramDocument>(PROGRAM_COLLECTION_NAME, programFilter(now),
+      return policy<MongoProgramDocument>(PROGRAM_COLLECTION_NAME, programFilter(now), increment,
         (document) => isValidPublishedProgramDocument(document, { requireBody: true, now }));
     case "gallery":
-      return policy<MongoGalleryItemDocument>(GALLERY_ITEM_COLLECTION_NAME, publicGalleryFilter(now), toPublicGalleryItem);
+      return policy<MongoGalleryItemDocument>(GALLERY_ITEM_COLLECTION_NAME, publicGalleryFilter(now), increment, toPublicGalleryItem);
     case "transparency":
-      return policy<MongoTransparencyDocument>(TRANSPARENCY_DOCUMENT_COLLECTION_NAME, transparencyFilter(now),
+      return policy<MongoTransparencyDocument>(TRANSPARENCY_DOCUMENT_COLLECTION_NAME, transparencyFilter(now), increment,
         (document) => publicDocument(document, now));
   }
 }
 
 function policy<T extends CountedDocument>(
-  name: string, publicFilter: Filter<CountedDocument>, validate: (document: T) => unknown,
+  name: string, publicFilter: Filter<T>, update: UpdateFilter<T>, validate: (document: T) => unknown,
 ) {
   return {
-    name,
-    publicFilter,
-    async find(database: Db, filter: Filter<CountedDocument>, session: ClientSession): Promise<CountedDocument | null> {
-      const document = await database.collection<CountedDocument>(name).findOne<T>(filter, { session });
-      return document && validate(document) ? document : null;
+    forTarget(database: Db, session: ClientSession, contentId: ObjectId, slug: string) {
+      const collection = database.collection<T>(name);
+      const filter = Object.assign({}, publicFilter, { _id: contentId, slug });
+      return {
+        async find(): Promise<CountedDocument | null> {
+          const document = await collection.findOne<T>(filter, { session });
+          return document && validate(document) ? document : null;
+        },
+        increment(existingCount: number | undefined) {
+          const viewCount = existingCount === undefined ? { $exists: false } : existingCount;
+          return collection.updateOne(Object.assign({}, filter, { viewCount }), update, { session });
+        },
+      };
     },
   };
 }
@@ -94,9 +103,8 @@ export async function countPublicContentView(
 
   async function countInTransaction(): Promise<CountResult> {
     const now = new Date();
-    const targetPolicy = getPublicPolicy(contentType, now);
-    const filter = { ...targetPolicy.publicFilter, _id: contentId, slug };
-    const document = await targetPolicy.find(database, filter, session);
+    const targetPolicy = getPublicPolicy(contentType, now).forTarget(database, session, contentId, slug);
+    const document = await targetPolicy.find();
     if (!document) return "not_found";
 
     const existingCount = document.viewCount;
@@ -110,11 +118,7 @@ export async function countPublicContentView(
     });
     if (!claimed) return "duplicate";
 
-    const result = await database.collection<CountedDocument>(targetPolicy.name).updateOne(
-      { ...filter, viewCount: existingCount === undefined ? { $exists: false } : existingCount },
-      { $inc: { viewCount: 1 } },
-      { session },
-    );
+    const result = await targetPolicy.increment(existingCount);
     if (result.matchedCount !== 1 || result.modifiedCount !== 1) {
       throw new Error("공개 콘텐츠 조회수 갱신에 실패했습니다.");
     }

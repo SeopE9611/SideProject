@@ -30,6 +30,7 @@ function load(path) {
   const entry = { exports: {} };
   loaded.set(file, entry);
   const localRequire = (name) => Object.hasOwn(mocks, name) ? mocks[name]
+    : name.endsWith(".json") ? require(resolve(dirname(file), name))
     : name.startsWith("@/") ? load(resolve(root, name.slice(2)))
     : name.startsWith(".") ? load(resolve(dirname(file), name)) : require(name);
   const code = ts.transpileModule(readFileSync(file, "utf8"), {
