@@ -1,14 +1,19 @@
+import { cookies } from "next/headers";
+import { verifyAccessToken } from "@/lib/auth.utils";
+import type { TossPaymentSession } from "@/lib/payments/toss/session";
+import { claimNicePurchase, completeNicePurchase, releaseDeclinedNicePurchase, verifiedNiceServiceOrder } from "@/lib/payments/nice/purchase-intent";
+import { matchesNiceOrderApproval, niceOrderReturnProof } from "@/lib/payments/nice/order-return-recovery";
+import { verifiedStringingNiceResult, verifyStringingNiceSignature } from "@/lib/payments/nice/stringing-attempt";
 import { niceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
 import {
   createRentalOrderCore,
   type RentalCreatePayload,
 } from "@/app/features/rentals/api/create-rental-order-core";
-import { setGuestRentalAccessCookie } from "@/lib/auth/guest-resource-access.server";
+import { hasGuestRentalCookieAccess, setGuestRentalAccessCookie } from "@/lib/auth/guest-resource-access.server";
 import clientPromise from "@/lib/mongodb";
 import { getVisibilityViewerFromUserId } from "@/lib/public-visibility-viewer";
 import {
   approveNicePaymentByTid,
-  cancelNicePaymentByTid,
   extractNiceCardInfo,
   extractNiceEasyPayProvider,
 } from "@/lib/payments/nice/server";
@@ -32,8 +37,7 @@ function pick(raw: Record<string, string>, ...keys: string[]) {
 }
 
 function toAmount(value: string) {
-  const amount = Math.floor(Number(value || 0));
-  return Number.isFinite(amount) ? amount : 0;
+  return /^[0-9]+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
 }
 
 function toFailUrl(code: string, message?: string, options?: { racketId?: string }) {
@@ -130,9 +134,34 @@ export async function POST(req: Request) {
         toFailUrl("SESSION_NOT_FOUND", "라켓 대여 Nice 결제 세션이 아닙니다.", failOptions),
       );
     }
-    if (session.status === "approved" && session.mongoOrderId) {
-      return redirectToRentalSuccess(req, String(session.mongoOrderId), !session.userId);
-    }
+    const returnProof = niceOrderReturnProof({ tid, orderId, amount, clientId, authToken, signature });
+    const checkPayment = () => redirect303(req, toFailUrl(
+      "PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요.", failOptions,
+    ));
+    const completedRental = async (saved: TossPaymentSession) => {
+      if (!saved.paymentKey) return checkPayment();
+      const rentalId = await verifiedNiceServiceOrder(db, saved, saved.mongoOrderId);
+      if (!rentalId) return checkPayment();
+      const cookieStore = await cookies();
+      const token = cookieStore.get("accessToken")?.value;
+      if (saved.userId === null) {
+        const sameReturn = !token && saved.expiresAt instanceof Date && saved.expiresAt.getTime() > Date.now() &&
+          Boolean(returnProof && saved.niceOrderReturnProof === returnProof);
+        if (!sameReturn && (token || !hasGuestRentalCookieAccess(cookieStore, rentalId))) return checkPayment();
+      } else if (!token || verifyAccessToken(token)?.sub !== saved.userId) {
+        return checkPayment();
+      }
+      if (saved.status === "processing") {
+        await col.updateOne(
+          { _id: saved._id, status: "processing", paymentKey: saved.paymentKey },
+          { $set: { status: "approved", mongoOrderId: rentalId, updatedAt: new Date() } },
+          { writeConcern: { w: "majority" } },
+        ).catch(() => null);
+      }
+      return completeNicePurchase(db, saved, saved.paymentKey, rentalId,
+        redirectToRentalSuccess(req, rentalId, saved.userId === null));
+    };
+    if (session.status === "approved") return completedRental(session).catch(checkPayment);
 
     if (session.status === "failed") {
       return redirect303(
@@ -178,14 +207,18 @@ export async function POST(req: Request) {
       );
     }
 
+    if (session.status === "ready" && (session.paymentKey || session.niceApprovalEvidence?.resultCode === "0000")) return checkPayment();
     const now = new Date();
     if (session.status === "processing") {
+      if (session.nicePurchaseIntent && session.niceApprovalEvidence?.resultCode === "0000") {
+        return completedRental(session).catch(checkPayment);
+      }
       await new Promise((resolve) => setTimeout(resolve, 1200));
 
       const latest = await col.findOne({ niceOrderId: orderId });
 
       if (latest?.status === "approved" && latest.mongoOrderId) {
-        return redirectToRentalSuccess(req, String(latest.mongoOrderId), !latest.userId);
+        return completedRental(latest).catch(checkPayment);
       }
 
       if (
@@ -263,7 +296,7 @@ export async function POST(req: Request) {
       const latest = await col.findOne({ niceOrderId: orderId });
 
       if (latest?.status === "approved" && latest.mongoOrderId) {
-        return redirectToRentalSuccess(req, String(latest.mongoOrderId), !latest.userId);
+        return completedRental(latest).catch(checkPayment);
       }
 
       if (
@@ -354,7 +387,7 @@ export async function POST(req: Request) {
 
     const { clientKey, secretKey } = getApproveCredentials();
     const approveApiBase = getApproveApiBase();
-    if (!clientKey || !secretKey) {
+    if (!clientKey || !secretKey || (session.userId !== null && !ObjectId.isValid(session.userId))) {
       await markFailure("approve_payment", "APPROVE_FAILED", "결제 승인 설정이 올바르지 않습니다.");
       return redirect303(
         req,
@@ -362,11 +395,16 @@ export async function POST(req: Request) {
       );
     }
 
+    if (clientId !== clientKey || !returnProof ||
+      !verifyStringingNiceSignature(signature, authToken + clientId + String(amount) + secretKey)) return checkPayment();
+    if (!await claimNicePurchase(db, session, tid).catch(() => false)) return checkPayment();
+
     const approvalClaim = await col.updateOne(
-      { _id: session._id, status: "processing" },
+      { _id: session._id, status: "processing", paymentKey: { $exists: false } },
       { $set: { paymentKey: tid, updatedAt: new Date() } },
+      { writeConcern: { w: "majority" } },
     );
-    if (!approvalClaim.matchedCount) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
+    if (!approvalClaim.acknowledged || approvalClaim.matchedCount !== 1) return checkPayment();
     let approvedRaw: Record<string, string>;
     try {
       approvedRaw = await approveNicePaymentByTid({
@@ -386,102 +424,34 @@ export async function POST(req: Request) {
 
     const approveResultCode = pick(approvedRaw, "resultCode", "ResultCode");
     if (approveResultCode !== "0000") {
-      const message = pick(approvedRaw, "resultMsg", "ResultMsg") || "승인 처리에 실패했습니다.";
-      await markFailure("approve_payment", "APPROVE_FAILED", message, approvedRaw);
-      return redirect303(req, toFailUrl("APPROVE_FAILED", message, failOptions));
+      const decline = verifiedStringingNiceResult(approvedRaw, { tid, orderId, amount }, secretKey);
+      if (!decline || decline.code === "0000" || decline.status !== "failed" || !decline.failedAt) return checkPayment();
+      const saved = await col.updateOne({ _id: session._id, status: "processing", paymentKey: tid }, {
+        $set: { status: "failed", failureStage: "approve_payment", failureCode: "APPROVE_FAILED",
+          niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw), updatedAt: new Date() },
+      }, { writeConcern: { w: "majority" } }).catch(() => null);
+      if (!saved?.acknowledged || saved.matchedCount !== 1 ||
+        !await releaseDeclinedNicePurchase(db, session, tid).catch(() => false)) return checkPayment();
+      return redirect303(req, toFailUrl("APPROVE_FAILED", "결제사에서 승인을 거절했습니다."));
     }
 
+
+    const approvalEvidence = niceSessionApprovalEvidence(approvedRaw);
+    if (!matchesNiceOrderApproval(approvedRaw, tid, orderId, amount)) return checkPayment();
+    const confirmedPaymentSummary = {
+      orderId, totalAmount: amount, method: pick(approvedRaw, "payMethod", "PayMethod") || "card",
+      approvedAt: approvalEvidence.approvedAt ?? new Date(),
+    };
     const savedApproval = await col.updateOne(
       { _id: session._id, status: "processing", paymentKey: tid },
-      { $set: { niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw), updatedAt: new Date() } },
+      { $set: { niceApprovalEvidence: approvalEvidence, confirmedPaymentSummary, niceOrderReturnProof: returnProof, updatedAt: new Date() } },
+      { writeConcern: { w: "majority" } },
     ).catch(() => null);
-    if (!savedApproval?.matchedCount) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
-
-    const tryAutoCancelAfterApprove = async (failureMessage: string) => {
-      try {
-        const canceled = await cancelNicePaymentByTid({
-          tid,
-          orderId,
-          reason: "승인 후 내부 주문 생성 실패로 자동 취소",
-          clientKey,
-          secretKey,
-          apiBaseUrl: approveApiBase,
-        });
-        const cancelCode = pick(canceled, "resultCode", "ResultCode");
-        const cancelMsg = pick(canceled, "resultMsg", "ResultMsg");
-        const canceledOk = cancelCode === "0000";
-        await col.updateOne(
-          { _id: session._id },
-          {
-            $set: {
-              status: canceledOk
-                ? "approve_succeeded_auto_cancel_succeeded"
-                : "approve_succeeded_auto_cancel_failed",
-              failureStage: "create_order_after_approve",
-              failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-              failureMessage,
-              niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-              updatedAt: new Date(),
-              niceAutoCancel: {
-                attemptedAt: new Date(),
-                resultCode: cancelCode || "UNKNOWN",
-                resultMsg: cancelMsg || undefined,
-                status: canceledOk ? "succeeded" : "failed",
-              },
-            },
-          },
-        );
-      } catch (cancelError: any) {
-        await col.updateOne(
-          { _id: session._id },
-          {
-            $set: {
-              status: "approve_succeeded_auto_cancel_failed",
-              failureStage: "create_order_after_approve",
-              failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-              failureMessage,
-              niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-              updatedAt: new Date(),
-              niceAutoCancel: {
-                attemptedAt: new Date(),
-                resultCode: String(
-                  cancelError?.resultCode || cancelError?.code || "AUTO_CANCEL_REQUEST_ERROR",
-                ),
-                resultMsg: cancelError?.message || "자동 취소 중 오류가 발생했습니다.",
-                status: "failed",
-              },
-            },
-          },
-        );
-      }
-    };
+    if (!savedApproval?.acknowledged || savedApproval.matchedCount !== 1) return checkPayment();
 
     const rentalPayload = session.rentalPayload as RentalCreatePayload | undefined;
-    if (!rentalPayload?.racketId || !rentalPayload?.days) {
-      const failureMessage = "결제 승인 후 대여 데이터를 복원하지 못했습니다.";
-      await col.updateOne(
-        { _id: session._id },
-        {
-          $set: {
-            status: "approve_succeeded_order_failed",
-            failureStage: "create_order_after_approve",
-            failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-            failureMessage,
-            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-            updatedAt: new Date(),
-          },
-        },
-      );
-      await tryAutoCancelAfterApprove(failureMessage);
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          "결제 승인 후 주문 처리에 실패했습니다.",
-          failOptions,
-        ),
-      );
-    }
+    if (!rentalPayload?.racketId || !rentalPayload?.days) return checkPayment();
+    const approvedSession = { ...session, status: "processing" as const, paymentKey: tid, niceApprovalEvidence: approvalEvidence, confirmedPaymentSummary };
 
     try {
       const card = extractNiceCardInfo(approvedRaw);
@@ -533,28 +503,19 @@ export async function POST(req: Request) {
         },
       });
 
+      if (await verifiedNiceServiceOrder(db, approvedSession, rental.id) !== rental.id) return checkPayment();
       await col.updateOne(
-        { _id: session._id },
-        {
-          $set: {
-            status: "approved",
-            mongoOrderId: rental.id,
-            paymentKey: tid,
-            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-            updatedAt: new Date(),
-          },
-        },
-      );
-
-      return redirectToRentalSuccess(req, rental.id, !session.userId);
-    } catch (orderError: any) {
-      const failureMessage = orderError?.message || "결제 승인 후 주문 생성에 실패했습니다.";
-      await tryAutoCancelAfterApprove(failureMessage);
-      return redirect303(
-        req,
-        toFailUrl("ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE", failureMessage, failOptions),
-      );
+        { _id: session._id, status: "processing", paymentKey: tid },
+        { $set: { status: "approved", mongoOrderId: rental.id, updatedAt: new Date() } },
+        { writeConcern: { w: "majority" } },
+      ).catch(() => null);
+      if (session.userId === null && (await cookies()).has("accessToken")) return checkPayment();
+      return completeNicePurchase(db, approvedSession, tid, rental.id,
+        redirectToRentalSuccess(req, rental.id, session.userId === null));
+    } catch {
+      return checkPayment();
     }
+
   } catch (error: any) {
     return redirect303(
       req,

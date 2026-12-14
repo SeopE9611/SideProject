@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import type { NicePurchaseFlow as Flow } from "@/lib/payments/nice/purchase-intent";
 
 const STORAGE_KEY = "nice.purchase-browser-proof.v1";
 
@@ -21,7 +22,6 @@ export async function getNicePurchaseBrowserProof() {
   }
 }
 
-type Flow = "checkout_order" | "racket_order";
 const attemptKey = (flow: Flow) => `nice.purchase-attempt.v1.${flow}`;
 
 function readAttempt(flow: Flow): { scope?: string; revision: string } | null {

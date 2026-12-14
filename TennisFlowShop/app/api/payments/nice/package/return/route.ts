@@ -1,3 +1,7 @@
+import { findBlockingPackageOrderByUserId } from "@/lib/package-order-ownership";
+import { claimNicePurchase, completeNicePurchase, releaseDeclinedNicePurchase, verifiedNiceServiceOrder } from "@/lib/payments/nice/purchase-intent";
+import { matchesNiceOrderApproval, niceOrderReturnProof } from "@/lib/payments/nice/order-return-recovery";
+import { verifiedStringingNiceResult, verifyStringingNiceSignature } from "@/lib/payments/nice/stringing-attempt";
 import { niceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
 import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
@@ -39,8 +43,7 @@ function redirect303(req: Request, path: string) {
 }
 
 function toAmount(value: string) {
-  const amount = Math.floor(Number(value || 0));
-  return Number.isFinite(amount) ? amount : 0;
+  return /^[0-9]+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
 }
 
 async function parseRequestPayload(req: Request): Promise<Record<string, string>> {
@@ -128,6 +131,11 @@ async function handleNicePackageReturn(req: Request) {
     }
 
     const completedPackage = async (saved: TossPaymentSession) => {
+      if (saved.nicePurchaseIntent) {
+        if (!saved.mongoOrderId || !saved.paymentKey ||
+          !await verifiedNiceServiceOrder(db, saved, saved.mongoOrderId)) return null;
+        return redirect303(req, `/services/packages/success?packageOrderId=${saved.mongoOrderId}`);
+      }
       if (!saved.mongoOrderId || !ObjectId.isValid(saved.mongoOrderId) || !saved.userId ||
         !ObjectId.isValid(saved.userId) || !saved.paymentKey) return null;
       const packageOrderId = new ObjectId(saved.mongoOrderId);
@@ -152,7 +160,13 @@ async function handleNicePackageReturn(req: Request) {
     const settledResponse = (saved: TossPaymentSession) =>
       saved.status === "approve_succeeded_auto_cancel_succeeded" ? canceledResponse() : checkPayment();
 
-    if (session.status === "approved") return (await completedPackage(session).catch(() => null)) ?? checkPayment();
+    const recoveredPackage = async (saved: TossPaymentSession) => {
+      const response = await completedPackage(saved);
+      return response && saved.mongoOrderId && saved.paymentKey
+        ? completeNicePurchase(db, saved, saved.paymentKey, saved.mongoOrderId, response)
+        : response;
+    };
+    if (session.status === "approved") return (await recoveredPackage(session).catch(() => null)) ?? checkPayment();
 
     if (session.status === "failed" && session.niceApprovalEvidence?.resultCode === "0000") return checkPayment();
     if (session.status === "failed") {
@@ -176,7 +190,7 @@ async function handleNicePackageReturn(req: Request) {
 
       const latest = await col.findOne({ niceOrderId: orderId }).catch(() => null);
 
-      if (latest?.status === "approved") return (await completedPackage(latest).catch(() => null)) ?? checkPayment();
+      if (latest?.status === "approved") return (await recoveredPackage(latest).catch(() => null)) ?? checkPayment();
 
       if (
         latest?.status === "approve_succeeded_order_failed" ||
@@ -237,7 +251,7 @@ async function handleNicePackageReturn(req: Request) {
     if (!claimedSession) {
       const latest = await col.findOne({ niceOrderId: orderId }).catch(() => null);
 
-      if (latest?.status === "approved") return (await completedPackage(latest).catch(() => null)) ?? checkPayment();
+      if (latest?.status === "approved") return (await recoveredPackage(latest).catch(() => null)) ?? checkPayment();
 
       if (
         latest?.status === "approve_succeeded_order_failed" ||
@@ -289,6 +303,7 @@ async function handleNicePackageReturn(req: Request) {
       );
     }
 
+    const returnProof = niceOrderReturnProof({ tid, orderId, amount, clientId, authToken, signature });
     const prepared = session.nicePrepared || { clientId: "", orderId: "" };
     if (
       !tid ||
@@ -322,7 +337,7 @@ async function handleNicePackageReturn(req: Request) {
 
     const { clientKey, secretKey } = getApproveCredentials();
     const approveApiBase = getApproveApiBase();
-    if (!clientKey || !secretKey) {
+    if (!clientKey || !secretKey || !session.userId || !ObjectId.isValid(session.userId)) {
       await markFailure({
         stage: "approve_payment",
         code: "APPROVE_FAILED",
@@ -331,11 +346,17 @@ async function handleNicePackageReturn(req: Request) {
       return redirect303(req, toFailUrl("APPROVE_FAILED", "결제 승인 설정이 올바르지 않습니다."));
     }
 
+    if (clientId !== clientKey || !returnProof ||
+      !verifyStringingNiceSignature(signature, authToken + clientId + String(amount) + secretKey)) return checkPayment();
+    if (await findBlockingPackageOrderByUserId(session.userId).catch(() => true)) return checkPayment();
+    if (!await claimNicePurchase(db, session, tid).catch(() => false)) return checkPayment();
+
     const approvalClaim = await col.updateOne(
-      { _id: session._id, status: "processing" },
+      { _id: session._id, status: "processing", paymentKey: { $exists: false } },
       { $set: { paymentKey: tid, updatedAt: new Date() } },
+      { writeConcern: { w: "majority" } },
     );
-    if (!approvalClaim.matchedCount) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
+    if (!approvalClaim.acknowledged || approvalClaim.matchedCount !== 1) return checkPayment();
     let failureStage: TossPaymentFailureStage = "approve_payment";
     let packageOrderId: string | undefined;
     const insertCandidate = new ObjectId();
@@ -359,20 +380,20 @@ async function handleNicePackageReturn(req: Request) {
     const approveResultCode = pick(approvedRaw, "resultCode", "ResultCode");
     if (!/^[a-z0-9_-]{1,32}$/i.test(approveResultCode)) throw new Error("PACKAGE_APPROVAL_RESULT_UNKNOWN");
     if (approveResultCode !== "0000") {
-      const message = pick(approvedRaw, "resultMsg", "ResultMsg") || "승인 처리에 실패했습니다.";
-      recordUncertain = undefined;
-      await markFailure({
-        stage: "approve_payment", code: "APPROVE_FAILED", message, includeApproveRaw: approvedRaw,
-      });
-      return redirect303(req, toFailUrl("APPROVE_FAILED", message));
+      const decline = verifiedStringingNiceResult(approvedRaw, { tid, orderId, amount }, secretKey);
+      if (!decline || decline.code === "0000" || decline.status !== "failed" || !decline.failedAt) return checkPayment();
+      const saved = await col.updateOne({ _id: session._id, status: "processing", paymentKey: tid }, {
+        $set: { status: "failed", failureStage: "approve_payment", failureCode: "APPROVE_FAILED",
+          niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw), updatedAt: new Date() },
+      }, { writeConcern: { w: "majority" } }).catch(() => null);
+      if (!saved?.acknowledged || saved.matchedCount !== 1 ||
+        !await releaseDeclinedNicePurchase(db, session, tid).catch(() => false)) return checkPayment();
+      return redirect303(req, toFailUrl("APPROVE_FAILED", "결제사에서 승인을 거절했습니다."));
     }
 
     failureStage = "save_package_approval";
     const approvalEvidence = niceSessionApprovalEvidence(approvedRaw);
-    const sameTransaction =
-      pick(approvedRaw, "tid", "Tid", "TID") === tid &&
-      pick(approvedRaw, "orderId", "OrderId", "MOID") === orderId &&
-      Number(pick(approvedRaw, "amount", "Amount", "Amt")) === amount;
+    const sameTransaction = matchesNiceOrderApproval(approvedRaw, tid, orderId, amount);
     const confirmedPaymentSummary = {
       orderId, method: pick(approvedRaw, "payMethod", "PayMethod") || "card",
       totalAmount: amount, approvedAt: approvalEvidence.approvedAt ?? new Date(),
@@ -384,8 +405,9 @@ async function handleNicePackageReturn(req: Request) {
         ...(sameTransaction ? { confirmedPaymentSummary } : {}),
         updatedAt: new Date(),
       } },
+      { writeConcern: { w: "majority" } },
     );
-    if (!savedApproval.matchedCount || !sameTransaction) throw new Error("PACKAGE_APPROVAL_UNCONFIRMED");
+    if (!savedApproval.acknowledged || savedApproval.matchedCount !== 1 || !sameTransaction) throw new Error("PACKAGE_APPROVAL_UNCONFIRMED");
 
     failureStage = "load_package_after_approve";
     const packagePayload = session.packagePayload;
@@ -627,7 +649,7 @@ async function handleNicePackageReturn(req: Request) {
       },
     });
 
-    const completed = await completedPackage({ ...session, paymentKey: tid, mongoOrderId: packageOrderId });
+    const completed = await completedPackage({ ...session, paymentKey: tid, niceApprovalEvidence: approvalEvidence, confirmedPaymentSummary, mongoOrderId: packageOrderId });
     if (!completed) {
       throw new Error("PACKAGE_ORDER_OR_PASS_UNCONFIRMED");
     }
@@ -638,9 +660,10 @@ async function handleNicePackageReturn(req: Request) {
         $set: { status: "approved", updatedAt: new Date() },
         $unset: { failureStage: "", failureCode: "", failureMessage: "" },
       },
+      { writeConcern: { w: "majority" } },
     );
-    if (!finalized.matchedCount) throw new Error("PACKAGE_SESSION_FINALIZE_UNCONFIRMED");
-    return completed;
+    if (!finalized.acknowledged || finalized.matchedCount !== 1) throw new Error("PACKAGE_SESSION_FINALIZE_UNCONFIRMED");
+    return completeNicePurchase(db, session, tid, packageOrderId, completed);
   } catch {
     if (recordUncertain) {
       await recordUncertain().catch(() => null);

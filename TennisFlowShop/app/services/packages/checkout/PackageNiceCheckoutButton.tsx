@@ -1,5 +1,7 @@
 "use client";
 
+import { getNicePurchaseAttemptHeaders, rememberNicePurchase } from "@/lib/payments/nice/purchase-browser-proof";
+
 import { Button } from "@/components/ui/button";
 import { requestNicePayWithRootScrollGuard } from "@/lib/payments/nice/client-scroll-lock";
 import { CreditCard, Loader2 } from "lucide-react";
@@ -16,6 +18,8 @@ declare global {
 const NICEPAY_SCRIPT_SRC = "https://pay.nicepay.co.kr/v1/js/";
 
 type NicePrepareResponse = {
+  purchaseScope?: string;
+  purchaseRevision?: string;
   success: boolean;
   nice?: {
     clientId: string;
@@ -141,7 +145,10 @@ export default function PackageNiceCheckoutButton({
     try {
       const prepRes = await fetch("/api/payments/nice/package/prepare", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...getNicePurchaseAttemptHeaders("package_order"),
+        },
         body: JSON.stringify({
           packageId,
           serviceInfo: {
@@ -158,6 +165,7 @@ export default function PackageNiceCheckoutButton({
         onSuccessNavigationAbort?.();
         throw new Error(prepJson?.error || "카드/간편결제 준비에 실패했습니다.");
       }
+      rememberNicePurchase("package_order", prepJson.purchaseScope, prepJson.purchaseRevision);
 
       if (typeof window.AUTHNICE?.requestPay !== "function") {
         onSuccessNavigationAbort?.();

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server.js";
@@ -31,6 +32,9 @@ function fixture() {
   function match(row, filter) {
     return row && Object.entries(filter).every(([path, expected]) => {
       const actual = path.split(".").reduce((value, field) => value?.[field], row);
+      if (expected && typeof expected === "object" && "$exists" in expected) {
+        return (actual !== undefined) === expected.$exists;
+      }
       return expected instanceof ObjectId ? expected.equals(actual) : actual === expected;
     });
   }
@@ -422,4 +426,237 @@ test("성공 화면은 같은 의도 revision의 탭 기록만 정리한다", (t
   assert.equal(browser.getNicePurchaseAttemptHeaders(flow)["Nice-Purchase-Revision"], "r2");
   browser.ClearNicePurchaseOnSuccess({ flow, intent: { scope: "scope", revision: "r2" } });
   assert.equal(data.has(key), false);
+});
+
+test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 반영하고 완료 기록을 복구한다", async (t) => {
+  const keys = {
+    ORDER_ACCESS_TOKEN_SECRET: "fixture-intent-secret", NICEPAY_CLIENT_KEY: "fixture-client",
+    NICEPAY_SECRET_KEY: "fixture-pg-secret", GUEST_ORDER_MODE: "on",
+  };
+  const previous = Object.fromEntries(Object.keys(keys).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, keys);
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  const signing = compileTsModule("lib/payments/nice/stringing-attempt.ts", {
+    "@/app/features/stringing-applications/lib/collection": {},
+    "@/app/features/stringing-applications/lib/visitReservationGuard": {},
+    "@/lib/date/payment-event-date": date,
+    "@/lib/payments/toss/session": {},
+  });
+  const signature = (material) => createHash("sha256").update(material).digest("hex");
+  const member = new ObjectId();
+  const racket = new ObjectId();
+  const config = { id: "fixture", name: "패키지", sessions: 3, price: 15000, isActive: true };
+
+  for (const flow of ["rental", "package"]) {
+    for (const mode of ["normal", "decline", "unsigned-decline", "pg-lost", "mismatch", "claim-lost",
+      "internal-lost", "completion-lost", "session-lost", "reversal", "legacy-ready", "bad-signature"]) {
+      const context = flow + "/" + mode;
+      const { db, extra, match, rows, loseClaimResponse, setCompleteError } = fixture();
+      let user = member;
+      let order;
+      let pass;
+      let blocking = null;
+      let approvals = 0;
+      let orderWrites = 0;
+      let passWrites = 0;
+      const sessions = [];
+      extra.toss_payment_sessions = {
+        insertOne: async (row) => sessions.push({ ...row, _id: new ObjectId() }),
+        findOne: async (filter) => sessions.find((row) => match(row, filter)) ?? null,
+        findOneAndUpdate: async (filter, update) => {
+          const row = sessions.find((item) => match(item, filter));
+          return row ? { ...Object.assign(row, update.$set) } : null;
+        },
+        updateOne: async (filter, update) => {
+          const row = sessions.find((item) => match(item, filter));
+          if (!row) return { acknowledged: true, matchedCount: 0 };
+          if (mode === "session-lost" && update.$set.status === "approved") throw Error("세션 저장 실패");
+          Object.assign(row, update.$set);
+          for (const key of Object.keys(update.$unset ?? {})) delete row[key];
+          return { acknowledged: true, matchedCount: 1 };
+        },
+      };
+      extra.used_rackets = { findOne: async () => ({ quantity: 1, rental: { fee: { d7: 10000 }, deposit: 5000 } }) };
+      const findOrder = async (filter) => match(order, filter) ? order : null;
+      extra.rental_orders = { findOne: findOrder, countDocuments: async () => 0 };
+      extra.packageOrders = {
+        findOne: findOrder, insertOne: async (doc) => {
+          orderWrites++;
+          order = doc;
+          return { acknowledged: true, insertedId: doc._id };
+        },
+      };
+      extra.service_passes = { findOne: async (filter) => match(pass, filter) ? pass : null };
+      const cookieStore = { get: (name) => name === "accessToken" && user ? { value: String(user) } : undefined,
+        has: (name) => name === "accessToken" && Boolean(user) };
+      const auth = { verifyAccessToken: (token) => ({ sub: token }) };
+      const dependencies = {
+        "next/server": { NextResponse },
+        "next/headers": { cookies: async () => cookieStore },
+        "@/lib/auth.utils": auth,
+        "@/lib/auth/guest-resource-access.server": {
+          hasGuestRentalCookieAccess: () => false,
+          setGuestRentalAccessCookie: (response, id) => response.cookies.set("fixtureGuestRental", id),
+        },
+        "@/lib/mongodb": { __esModule: true, default: Promise.resolve({ db: () => db }) },
+        "@/lib/getBaseUrl": { getBaseUrl: () => "https://example.invalid" },
+        "@/lib/cancel-request/refund-account": { RefundAccountSchema: compileTsModule(
+          "lib/cancel-request/refund-account.ts", {
+            "../refund-bank-catalog": { getRefundBankCatalogLabel: () => "테스트 은행", isRefundBankCode: () => true },
+          }).RefundAccountSchema },
+        "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
+        "@/lib/public-visibility": { racketVisibilityFilterFor: () => ({}) },
+        "@/lib/public-visibility-viewer": {
+          getVisibilityViewerFromCookies: async () => ({}), getVisibilityViewerFromUserId: async () => ({}),
+        },
+        "@/lib/points.service": {},
+        "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => extra.toss_payment_sessions },
+        "@/lib/payments/nice/purchase-intent": intent,
+        "@/lib/payments/nice/session-evidence": evidence,
+        "@/lib/payments/nice/stringing-attempt": signing,
+        "@/lib/payments/nice/order-return-recovery": compileTsModule("lib/payments/nice/order-return-recovery.ts", {
+          "next/headers": { cookies: async () => cookieStore },
+          "@/lib/auth.utils": auth, "@/lib/auth/guest-resource-access.server": {},
+          "@/app/features/orders/api/order-recovery": orderRecovery, "@/lib/payments/nice/session-evidence": evidence,
+        }),
+        "@/lib/payments/nice/server": {
+          createNiceOrderId: () => new ObjectId().toHexString(), buildNiceOrderName: () => "결제",
+          extractNiceCardInfo: () => null, extractNiceEasyPayProvider: () => null,
+          cancelNicePaymentByTid: () => assert.fail("자동 취소"),
+          approveNicePaymentByTid: async ({ tid, amount }) => {
+            approvals++;
+            if (mode === "pg-lost") throw Error("승인 응답 유실");
+            const orderId = tid.slice(4);
+            if (mode.endsWith("decline") && approvals === 1) {
+              const ediDate = "2026-12-14T12:00:00Z";
+              return { resultCode: "9999", status: "failed", tid, orderId, amount: String(amount), ediDate,
+                failedAt: ediDate, signature: mode === "decline" ? signature(tid + amount + ediDate + keys.NICEPAY_SECRET_KEY) : "" };
+            }
+            return { resultCode: "0000", tid, orderId: mode === "mismatch" ? "different" : orderId, amount: String(amount) };
+          },
+        },
+        "@/lib/package-order-ownership": { findBlockingPackageOrderByUserId: async () => blocking },
+        "@/app/features/packages/api/db": { getPackagePricingInfo: async () => ({ configById: { fixture: config, alternate: { ...config, id: "alternate" } } }) },
+        "@/lib/package-orders/mark-paid": { markPackageOrderPaid: async () => {
+          order.status = order.paymentStatus = "결제완료";
+          if (mode === "internal-lost") throw Error("이용권 쓰기 실패");
+          passWrites++;
+          pass = { orderId: order._id, userId: order.userId, orderItemId: "package:fixture:3", status: "active" };
+        } },
+        "@/app/features/rentals/api/create-rental-order-core": {
+          createRentalOrderCore: async ({ userObjectId, idemKey, paidMetadata }) => {
+            orderWrites++;
+            order = { _id: new ObjectId(), userId: userObjectId, idemKey, racketId: racket, days: 7,
+              status: "paid", pointsUsed: 0, amount: { total: 15000, deposit: 5000 }, ...paidMetadata };
+            if (mode === "internal-lost") throw Error("대여 주문 저장 응답 유실");
+            return { id: String(order._id) };
+          },
+        },
+      };
+      const { POST } = compileTsModule(`app/api/payments/nice/${flow}/prepare/route.ts`, dependencies);
+      const { GET } = compileTsModule(`app/api/payments/nice/${flow}/return/route.ts`, dependencies);
+      const prepare = (headers = {}, packageId = "fixture") => POST(new Request("https://example.invalid/prepare", {
+        method: "POST", headers: { "Nice-Purchase-Start": "1", "Nice-Purchase-Proof": proof, ...headers },
+        body: JSON.stringify(flow === "rental" ? { racketId: String(racket), days: 7,
+          refundAccount: { bank: "fixture", holder: "예금주", account: "1234567890" } }
+          : { packageId, serviceInfo: { name: "구매자", phone: "01012345678", email: "buyer@example.invalid" } }),
+      }));
+      const callback = async ({ nice }) => {
+        const response = await GET(new Request("https://example.invalid/return?" + new URLSearchParams({
+          authResultCode: "0000", orderId: nice.orderId, tid: "tid-" + nice.orderId, clientId: nice.clientId,
+          amount: String(nice.amount), authToken: "auth",
+          signature: mode === "bad-signature" ? "bad" : signature("auth" + nice.clientId + nice.amount + keys.NICEPAY_SECRET_KEY),
+        })));
+        return { response, url: new URL(response.headers.get("location")) };
+      };
+      if (mode === "normal") {
+        user = null;
+        if (flow === "package") assert.equal((await prepare()).status, 401);
+        else assert.equal((await prepare({ "Nice-Purchase-Proof": "" })).status, 409);
+        user = flow === "rental" ? null : member;
+      }
+      const [left, right] = await Promise.all([prepare(), prepare()].map(async (req) => {
+        const response = await req;
+        const json = await response.json();
+        assert.equal(response.status, 200, context + JSON.stringify(json));
+        return json;
+      }));
+      assert.equal(left.purchaseRevision, right.purchaseRevision, context);
+      assert.notEqual(left.nice.orderId, right.nice.orderId, context);
+
+      if (mode === "claim-lost") loseClaimResponse();
+      if (mode === "completion-lost") setCompleteError("before");
+      if (mode === "legacy-ready") sessions.forEach((session) => delete session.nicePurchaseIntent);
+
+      if (mode === "decline") {
+        assert.equal((await callback(left)).url.searchParams.get("code"), "APPROVE_FAILED", context);
+        assert.equal(rows.get(left.purchaseScope).state, "ready");
+        await callback(right);
+      } else {
+        await Promise.all([callback(left), callback(right)]);
+      }
+      const noApproval = ["bad-signature", "legacy-ready", "claim-lost"].includes(mode);
+      assert.equal(approvals, noApproval ? 0 : mode === "decline" ? 2 : 1, context);
+      const noOrder = noApproval || ["pg-lost", "mismatch", "unsigned-decline"].includes(mode);
+      assert.equal(orderWrites, noOrder ? 0 : 1, context);
+      assert.equal(passWrites, flow === "package" && !noOrder && mode !== "internal-lost" ? 1 : 0, context);
+      if (noOrder || mode === "internal-lost" && flow === "package") {
+        if (!["bad-signature", "legacy-ready"].includes(mode)) {
+          assert.equal(rows.get(left.purchaseScope).state, "claimed", context);
+          assert.equal((await prepare()).status, 409, context);
+          if (flow === "package") assert.equal((await prepare({}, "alternate")).status, 409, context);
+        }
+        continue;
+      }
+
+      const saved = sessions.find((session) => session.niceOrderId === order.paymentInfo.rawSummary.orderId);
+      if (mode === "normal" && flow === "rental") {
+        const payment = saved.niceOrderId === left.nice.orderId ? left : right;
+        assert.equal((await callback(payment)).response.cookies.get("fixtureGuestRental")?.value, String(order._id));
+        user = member;
+        assert.equal((await callback(payment)).response.cookies.has("fixtureGuestRental"), false);
+        continue;
+      }
+      if (mode === "normal") {
+        for (const kind of ["pending_order", "active_pass"]) {
+          blocking = { kind };
+          assert.equal((await prepare()).status, 409, context);
+        }
+        blocking = null;
+      }
+      if (mode === "reversal") {
+        order.status = flow === "rental" ? "canceled" : "취소";
+        order.paymentStatus = "결제취소";
+        order.paymentInfo.status = "canceled";
+        order.paymentInfo.niceSync = { pgStatus: "canceled", originalOrderId: saved.niceOrderId,
+          canceledAt: new Date(), cancelAmount: 15000, cancelOrderId: "reversal" };
+        order.cancelRequest = { status: "approved_pending_finalization" };
+        assert.equal((await prepare()).status, 409, context);
+        order.cancelRequest = { status: "approved", processedAt: new Date() };
+        if (pass) pass.status = "cancelled";
+      } else if (flow === "rental") {
+        order.status = "returned";
+        order.paymentStatus = "부분취소";
+        order.depositRefundedAt = new Date();
+        order.paymentInfo.depositRefund = { status: "completed", provider: "nicepay",
+          tid: saved.paymentKey, pgStatus: "partialcanceled", amount: 5000 };
+      } else {
+        pass.status = "expired";
+        pass.remainingCount = 0;
+      }
+      assert.equal((await prepare({ "Nice-Purchase-Revision": left.purchaseRevision,
+        "Nice-Purchase-Scope": left.purchaseScope })).status, 409, context);
+      setCompleteError(undefined);
+      const next = await prepare();
+      assert.equal(next.status, 200, context + await next.clone().text());
+      assert.notEqual((await next.json()).purchaseRevision, left.purchaseRevision, context);
+      assert.equal(orderWrites, 1, context);
+    }
+  }
 });

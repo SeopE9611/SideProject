@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -229,6 +230,13 @@ function findPackageFixture(doc, filter) {
 }
 
 test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상태를 보존한다", async () => {
+  const signing = compileTsModule("lib/payments/nice/stringing-attempt.ts", {
+    "@/app/features/stringing-applications/lib/collection": {},
+    "@/app/features/stringing-applications/lib/visitReservationGuard": {},
+    "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
+    "@/lib/payments/toss/session": {},
+  });
+  const signature = (material) => createHash("sha256").update(material).digest("hex");
   const evidence = compileTsModule("lib/payments/nice/session-evidence.ts", {
     "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
   });
@@ -261,7 +269,7 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
         },
         findOneAndUpdate: async (_filter, { $set }) => Object.assign(session, $set),
         updateOne: async (filter, { $set, $unset }) => {
-          if (filter.status && filter.status !== session.status) return { matchedCount: 0 };
+          if (filter.status && filter.status !== session.status) return { acknowledged: true, matchedCount: 0 };
           if (!failed && (
             (scenario === "approval-evidence" && $set.niceApprovalEvidence) ||
             (scenario === "final-write" && $set.status === "approved")
@@ -272,7 +280,7 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
           Object.assign(session, $set);
           for (const key of Object.keys($unset ?? {})) delete session[key];
           if (scenario === "final-lost" && $set.status === "approved") throw Error("result lost");
-          return { matchedCount: 1 };
+          return { acknowledged: true, matchedCount: 1 };
         },
       };
       const db = { collection: (name) => name === "service_passes" ? { findOne: async (filter) => findPackageFixture(pass, filter) } : {
@@ -290,6 +298,18 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
           return scenario === "db-error" ? reject(Error("private database error")) : resolve({ db: () => db });
         } } },
         "@/lib/payments/nice/session-evidence": evidence,
+        "@/lib/payments/nice/stringing-attempt": signing,
+        "@/lib/package-order-ownership": { findBlockingPackageOrderByUserId: async () => null },
+        "@/lib/payments/nice/purchase-intent": {
+          claimNicePurchase: async () => true,
+          releaseDeclinedNicePurchase: async () => true,
+          completeNicePurchase: async (_db, _session, _tid, _orderId, response) => response,
+        },
+        "@/lib/payments/nice/order-return-recovery": {
+          niceOrderReturnProof: ({ signature }) => signature,
+          matchesNiceOrderApproval: (result, tid, id, amount) =>
+            result.tid === tid && result.orderId === id && Number(result.amount) === amount,
+        },
         "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {
           if (scenario === "index-error") throw Error("private database error");
         }, tossPaymentSessions: () => col },
@@ -311,7 +331,12 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
           approveNicePaymentByTid: async () => {
             calls.approve++;
             if (scenario === "approval-lost") throw Error("approval response lost");
+            const ediDate = "2026-12-14T12:00:00.000Z";
             return {
+              ...(scenario === "declined" ? {
+                ediDate, failedAt: ediDate, status: "failed",
+                signature: signature("fixture-tid" + "12000" + ediDate + keys.NICEPAY_SECRET_KEY),
+              } : {}),
               resultCode: scenario === "declined" ? "9999" : "0000", tid: "fixture-tid",
               orderId: scenario === "wrong-transaction" ? "other" : "package-fixture", amount: "12000",
             };
@@ -329,7 +354,7 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
         new URLSearchParams({
           authResultCode: scenario === "auth" ? "9999" : "0000", orderId: "package-fixture",
           tid: "fixture-tid", clientId: keys.NICEPAY_CLIENT_KEY, amount: "12000",
-          authToken: "fixture-token", signature: "fixture-signature",
+          authToken: "fixture-token", signature: signature("fixture-token" + keys.NICEPAY_CLIENT_KEY + "12000" + keys.NICEPAY_SECRET_KEY),
         })))).headers.get("location"));
       const first = await callback();
       const snapshot = { ...calls };
