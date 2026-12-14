@@ -1,3 +1,4 @@
+import { hasGuestOrderRecoveryCookieAccess } from "@/lib/auth/guest-resource-access.server";
 import { NICE_PURCHASE_CHECK_MESSAGE, nicePurchaseReceiptCookie, prepareNicePurchase } from "@/lib/payments/nice/purchase-intent";
 import { racketVisibilityFilterFor } from "@/lib/public-visibility";
 import { getVisibilityViewerFromCookies } from "@/lib/public-visibility-viewer";
@@ -176,6 +177,7 @@ export async function POST(req: Request) {
       previousRevision: req.headers.get("Nice-Purchase-Revision"),
       previousScope: req.headers.get("Nice-Purchase-Scope"),
       startNew: req.headers.get("Nice-Purchase-Start") === "1",
+      hasGuestOrderAccess: (orderId) => hasGuestOrderRecoveryCookieAccess(cookieStore, orderId),
     }).catch(() => null);
     if (!nicePurchaseIntent) return NextResponse.json({
       success: false, code: "PAYMENT_PROCESSING_FAILED", error: NICE_PURCHASE_CHECK_MESSAGE,

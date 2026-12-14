@@ -7,8 +7,18 @@ import { compileTsModule } from "./helpers/compile-ts-module.mjs";
 const orderRecovery = compileTsModule("app/features/orders/api/order-recovery.ts");
 const date = compileTsModule("lib/date/payment-event-date.ts");
 const evidence = compileTsModule("lib/payments/nice/session-evidence.ts", { "@/lib/date/payment-event-date": date });
+const finalization = compileTsModule("lib/orders/cancel-finalization.ts");
+const cancelEvents = compileTsModule("lib/payments/nice/cancel-events.ts", { "@/lib/date/payment-event-date": date });
+const writeGuard = compileTsModule("lib/payments/nice/order-write-guard.ts", {
+  "@/lib/orders/cancel-finalization": finalization,
+  "@/lib/status/flow-status": compileTsModule("lib/status/flow-status.ts"),
+});
 const intent = compileTsModule("lib/payments/nice/purchase-intent.ts", {
   "@/app/features/orders/api/order-recovery": orderRecovery,
+  "@/lib/date/payment-event-date": date,
+  "@/lib/orders/cancel-finalization": finalization,
+  "@/lib/payments/nice/cancel-events": cancelEvents,
+  "@/lib/payments/nice/order-write-guard": writeGuard,
   "@/lib/payments/nice/session-evidence": evidence,
   "@/lib/payments/toss/session": { tossPaymentSessions: (db) => db.collection("toss_payment_sessions") },
 });
@@ -71,7 +81,7 @@ test("동시 Prepare 및 두 세션의 승인 선점, 완료 후 재구매를 �
   process.env.ORDER_ACCESS_TOKEN_SECRET = "fixture-secret";
   try {
     for (const purchase of [{ ...input, userId: null, guestProof: proof }, { ...input, userId: null, guestProof: proof, flow: "racket_order" }]) {
-      const { db } = fixture();
+      const { db, extra, match } = fixture();
       const [a, b] = await Promise.all([intent.prepareNicePurchase(db, purchase), intent.prepareNicePurchase(db, purchase)]);
       assert.ok(a);
       assert.deepEqual(a, b);
@@ -83,8 +93,24 @@ test("동시 Prepare 및 두 세션의 승인 선점, 완료 후 재구매를 �
       assert.equal(await intent.releaseDeclinedNicePurchase(db, sessions[loser], "tid-" + loser), false);
       assert.equal(await intent.prepareNicePurchase(db, { ...purchase, amount: 16000 }), null);
       assert.equal(await intent.prepareNicePurchase(db, purchase), null);
+      const stored = sessions[winner];
+      const orderId = new ObjectId().toHexString();
+      const tid = "tid-" + winner;
+      Object.assign(stored, {
+        status: "approved", paymentKey: tid, mongoOrderId: orderId, niceApprovalEvidence: { resultCode: "0000" },
+        confirmedPaymentSummary: { orderId: stored.niceOrderId, totalAmount: stored.amount },
+      });
+      const payment = orderRecovery.orderPaymentContext(stored, "nicepay", tid);
+      const order = {
+        _id: orderId, guestInfo: { name: "구매자" }, totalPrice: stored.amount, paymentStatus: "결제완료",
+        idemKey: orderRecovery.orderPaymentKey(payment),
+        idemRecovery: orderRecovery.createOrderRecovery(orderRecovery.orderPaymentKey(payment), {}, null, payment),
+        paymentInfo: { provider: "nicepay", tid, rawSummary: { orderId: stored.niceOrderId, totalAmount: stored.amount } },
+      };
+      extra.orders = { findOne: async (filter) => match(order, filter) ? order : null };
+      extra.toss_payment_sessions = { findOne: async (filter) => match(stored, filter) ? stored : null };
       let cookie;
-      await intent.completeNicePurchase(db, sessions[winner], "tid-" + winner, "stored-order",
+      await intent.completeNicePurchase(db, stored, tid, orderId,
         { cookies: { set: (_name, value) => { cookie = value; } } });
       assert.ok(cookie);
       assert.equal(await intent.prepareNicePurchase(db, purchase), null);
@@ -135,6 +161,7 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
     for (const [path, mode] of [
       ["", "normal"], ["racket/", "normal"], ["", "decline"], ["", "mismatch"],
       ["racket/", "pg-lost"], ["", "completion-before"], ["racket/", "completion-after"],
+      ["", "partial-cancel"], ["racket/", "full-refund"], ["", "full-cancel"], ["", "pending-cancel"], ["", "wrong-cancel"],
     ]) {
       const userId = "66b222222222222222222222";
       let currentUser = userId;
@@ -183,6 +210,7 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
         "next/server": { NextResponse },
         "next/headers": { cookies: async () => ({ get: () => userId ? { value: "member-token" } : undefined }) },
         "@/lib/auth.utils": { verifyAccessToken: () => ({ sub: currentUser }) },
+        "@/lib/auth/guest-resource-access.server": { hasGuestOrderRecoveryCookieAccess: () => false },
         "@/lib/mongodb": { __esModule: true, default: Promise.resolve({ db: () => db }) },
         "@/lib/getBaseUrl": { getBaseUrl: () => "https://example.invalid" },
         "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
@@ -218,7 +246,8 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
         "@/app/features/orders/api/handlers": { createOrder: async (_req, payment) => {
           applications++;
           const order = { _id: new ObjectId(), idemKey: orderRecovery.orderPaymentKey(payment),
-            userId: payment.userId, paymentStatus: "결제대기", totalPrice: payment.amount };
+            userId: payment.userId, paymentStatus: "결제대기", totalPrice: payment.amount,
+            idemRecovery: orderRecovery.createOrderRecovery(orderRecovery.orderPaymentKey(payment), {}, null, payment) };
           orders.push(order);
           return Response.json({ orderId: String(order._id) });
         } },
@@ -272,8 +301,10 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
         assert.equal((await prepare()).status, 409);
       }
       store.setCompleteError(undefined);
-      await callback(winner);
-      assert.equal(store.rows.get(left.purchaseScope).state, "completed");
+      if (mode !== "completion-before") {
+        await callback(winner);
+        assert.equal(store.rows.get(left.purchaseScope).state, "completed");
+      }
       assert.equal(applications, 1);
       const inspected = await intent.verifiedNicePurchaseForOrder(db, {
         flow: path ? "racket_order" : "checkout_order", userId,
@@ -291,9 +322,46 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
       for (const stale of [left.purchaseRevision, new ObjectId().toHexString()]) {
         assert.equal((await prepare({ "Nice-Purchase-Revision": stale, "Nice-Purchase-Scope": left.purchaseScope })).status, 409);
       }
+      if (mode.endsWith("cancel") || mode === "full-refund") {
+        const order = orders[0];
+        const partial = mode === "partial-cancel";
+        const canceledAt = "2026-12-13T04:00:00Z";
+        order.paymentStatus = partial ? "부분취소" : "결제취소";
+        order.status = mode === "full-refund" ? "환불완료" : mode === "pending-cancel" ? "취소처리중"
+          : partial ? "대기중" : "취소";
+        order.paymentInfo.status = partial ? "partialcanceled" : "canceled";
+        order.paymentInfo.niceSync = {
+          pgStatus: order.paymentInfo.status,
+          originalOrderId: mode === "wrong-cancel" ? "other" : winner.nice.orderId,
+          cancelHistory: {
+            version: 1, verified: true, originalAmount: 15000, balanceAmount: partial ? 10000 : 0,
+            events: [{ id: "ab".repeat(32), amount: partial ? 5000 : 15000, canceledAt }],
+          },
+        };
+        if (mode === "full-cancel") {
+          delete order.paymentInfo.niceSync.cancelHistory;
+          Object.assign(order.paymentInfo.niceSync, { canceledAt, cancelAmount: 15000, cancelOrderId: "fixture-cancel-order" });
+          order.cancelRequest = { status: "approved", processedAt: canceledAt, pgCancelClaim: { status: "pg_canceled" } };
+        }
+        if (["pending-cancel", "wrong-cancel"].includes(mode)) {
+          assert.equal((await prepare()).status, 409);
+          assert.equal(store.rows.get(left.purchaseScope).revision, left.purchaseRevision);
+          continue;
+        }
+      }
+      if (mode === "completion-before") {
+        const slot = store.rows.get(left.purchaseScope);
+        const claim = slot.claim;
+        slot.claim = { ...claim, sessionId: new ObjectId() };
+        assert.equal((await prepare()).status, 409);
+        assert.equal(slot.state, "claimed");
+        slot.claim = claim;
+      }
       const next = await (await prepare()).json();
       assert.notEqual(next.purchaseRevision, left.purchaseRevision);
       assert.equal(store.rows.get(left.purchaseScope).state, "ready");
+      assert.equal(applications, 1);
+      assert.equal(approvals, mode === "decline" ? 2 : 1);
 
     }
   } finally {
