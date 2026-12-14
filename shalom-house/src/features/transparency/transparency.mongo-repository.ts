@@ -8,7 +8,7 @@ import { isTransparencyCategory, isTransparencyReadyForPublication } from "./tra
 
 const validSlug = (value: unknown): value is string =>
   typeof value === "string" && value.length <= 80 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
-function publicFilter(now: Date): Filter<MongoTransparencyDocument> {
+export function publicFilter(now: Date): Filter<MongoTransparencyDocument> {
   return {
     publicationStatus: "published",
     approvalStatus: "approved",
@@ -19,7 +19,7 @@ function publicFilter(now: Date): Filter<MongoTransparencyDocument> {
     deletedAt: null,
   };
 }
-function publicDocument(document: MongoTransparencyDocument, now: Date): PublicTransparencyDocument | null {
+export function publicDocument(document: MongoTransparencyDocument, now: Date): PublicTransparencyDocument | null {
   if (
     !validSlug(document.slug) ||
     typeof document.title !== "string" ||

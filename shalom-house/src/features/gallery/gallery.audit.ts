@@ -15,7 +15,7 @@ export const galleryAuditActions = [
   "restored",
 ] as const;
 export type GalleryAuditAction = (typeof galleryAuditActions)[number];
-export type GalleryAuditSnapshot = Omit<MongoGalleryItemDocument, "_id" | "createdAt" | "updatedAt" | "media"> & {
+export type GalleryAuditSnapshot = Omit<MongoGalleryItemDocument, "_id" | "viewCount" | "createdAt" | "updatedAt" | "media"> & {
   media: Omit<MongoGalleryItemDocument["media"], "originalFileName">;
 };
 export type GalleryAuditActor = {

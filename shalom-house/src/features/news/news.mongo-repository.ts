@@ -77,11 +77,18 @@ function toPublicSummary(document: WithId<Document>, cover?: PublicGalleryCoverR
   };
 }
 
-function toPublicPost(document: WithId<Document>, cover?: PublicGalleryCoverReference | null): PublicNewsPost | null {
+export function toPublicDetailSummary(document: WithId<Document>, cover?: PublicGalleryCoverReference | null): PublicNewsPostSummary | null {
   const summary = toPublicSummary(document, cover);
   if (!summary || !Array.isArray(document.body) || !document.body.every(isNonEmptyString)) {
     return null;
   }
+
+  return summary;
+}
+
+function toPublicPost(document: WithId<Document>, cover?: PublicGalleryCoverReference | null): PublicNewsPost | null {
+  const summary = toPublicDetailSummary(document, cover);
+  if (!summary) return null;
 
   const rich = document.bodyDocument === undefined ? null : parseNewsBodyDocument(document.bodyDocument);
   const validRich = rich && sameNewsBodyText(document.body, newsDocumentToBody(rich));
@@ -89,7 +96,7 @@ function toPublicPost(document: WithId<Document>, cover?: PublicGalleryCoverRefe
   return { ...summary, body: document.body, ...(validRich ? { bodyDocument: rich, ...(document.bodyImages?.length ? { bodyImageSizes: bodyImageSizes(document.bodyImages, rich) } : {}) } : {}) };
 }
 
-function createPublicFilter(now: Date) {
+export function createPublicFilter(now: Date) {
   return {
     publicationStatus: "published",
     approvalStatus: "approved",

@@ -15,6 +15,7 @@ export type MongoProgramAttachment = {
 };
 export type MongoProgramDocument = {
   _id: ObjectId;
+  viewCount?: number;
   slug: string;
   category: string;
   title: string;

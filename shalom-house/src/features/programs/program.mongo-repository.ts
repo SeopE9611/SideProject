@@ -19,7 +19,7 @@ function validAttachment(document: WithId<Document>) {
   return isValidStoredProgramAttachment(value, document.updatedAt, document._id.toHexString()) ? value : false;
 }
 
-function isValidPublishedProgramDocument(
+export function isValidPublishedProgramDocument(
   document: WithId<Document>,
   options: { requireBody: boolean; now: Date },
 ): boolean {
@@ -54,7 +54,7 @@ function summary(document: WithId<Document>, cover?: PublicGalleryCoverReference
     sortOrder: document.sortOrder, publishedAt: document.publishedAt.toISOString(), updatedAt: document.updatedAt.toISOString(),
     coverImage: image(cover), attachment: attachment(document) };
 }
-function publicFilter(now: Date) { return { publicationStatus: "published", approvalStatus: "approved",
+export function publicFilter(now: Date) { return { publicationStatus: "published", approvalStatus: "approved",
   publishedAt: { $ne: null, $lte: now }, $or: [{ deletedAt: { $exists: false } }, { deletedAt: null }] } satisfies Filter<MongoProgramDocument>; }
 const projection = { slug: 1, category: 1, title: 1, summary: 1, purpose: 1, operationStatusLabel: 1, sortOrder: 1,
   publicationStatus: 1, approvalStatus: 1, publishedAt: 1, createdAt: 1, updatedAt: 1, deletedAt: 1,

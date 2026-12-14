@@ -175,6 +175,7 @@ function serialize(d: MongoGalleryItemDocument) {
     id: d._id.toHexString(),
     ...d,
     _id: undefined,
+    viewCount: undefined,
     createdAt: d.createdAt.toISOString(),
     updatedAt: d.updatedAt.toISOString(),
     publishedAt: d.publishedAt?.toISOString() ?? null,
