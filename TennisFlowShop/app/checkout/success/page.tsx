@@ -1,3 +1,5 @@
+import { verifiedNicePurchaseForOrder } from "@/lib/payments/nice/purchase-intent";
+import { ClearNicePurchaseOnSuccess } from "@/lib/payments/nice/purchase-browser-proof";
 import ContinueShoppingButton from "@/app/checkout/_components/ContinueShoppingButton";
 import BackButtonGuard from "@/app/checkout/success/_components/BackButtonGuard";
 import ClearCartOnMount from "@/app/checkout/success/_components/ClearCartOnMount";
@@ -240,6 +242,12 @@ export default async function CheckoutSuccessPage({
     );
     const isGuestOwner = hasGuestOrderAccess(orderAccessPayload, String(order._id));
     if (!isMemberOwner && !isGuestOwner) return notFound();
+    const pgOrderId = order.paymentInfo?.rawSummary?.orderId;
+    const purchase = (isMemberOwner || isGuestOwner) && order.paymentInfo?.provider === "nicepay" && typeof pgOrderId === "string"
+      ? await verifiedNicePurchaseForOrder(db, {
+          flow: "checkout_order", orderId: String(order._id), userId: ownerUserId, pgOrderId,
+        }).catch(() => null)
+      : null;
 
     const appParams = new URLSearchParams({ orderId: order._id.toString() });
     const appHref = `/services/apply?${appParams.toString()}`;
@@ -648,6 +656,7 @@ export default async function CheckoutSuccessPage({
       <>
         <BackButtonGuard />
         <ClearCartOnMount />
+        <ClearNicePurchaseOnSuccess flow="checkout_order" intent={purchase?.nicePurchaseIntent} />
         <SetGuestOrderToken orderId={order._id.toString()} isGuest={isGuest} />
         <div className="min-h-full bg-background text-foreground">
           <SiteContainer variant="wide" className="py-6 bp-sm:py-8">

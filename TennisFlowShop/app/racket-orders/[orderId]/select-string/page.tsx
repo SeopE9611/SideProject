@@ -1,3 +1,5 @@
+import { verifiedNicePurchaseForOrder } from "@/lib/payments/nice/purchase-intent";
+import { ClearNicePurchaseOnSuccess } from "@/lib/payments/nice/purchase-browser-proof";
 import SelectStringClient from "@/app/racket-orders/[orderId]/select-string/SelectStringClient";
 import clientPromise from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
@@ -56,7 +58,7 @@ export default async function SelectStringPage({ params }: PageProps) {
     .collection("orders")
     .findOne(
       { _id: new ObjectId(orderId) },
-      { projection: { items: 1, userId: 1, guest: 1 } },
+      { projection: { items: 1, userId: 1, guest: 1, "paymentInfo.provider": 1, "paymentInfo.rawSummary.orderId": 1 } },
     );
 
   if (!order) notFound();
@@ -73,6 +75,12 @@ export default async function SelectStringPage({ params }: PageProps) {
   );
 
   if (!isOwner && !isAdmin && !hasGuestAccess) notFound();
+  const pgOrderId = order.paymentInfo?.rawSummary?.orderId;
+  const purchase = (isOwner || hasGuestAccess) && order.paymentInfo?.provider === "nicepay" && typeof pgOrderId === "string"
+    ? await verifiedNicePurchaseForOrder(db, {
+        flow: "racket_order", orderId: String(order._id), userId: order.userId ? String(order.userId) : null, pgOrderId,
+      }).catch(() => null)
+    : null;
 
   const hasRacket =
     Array.isArray(order.items) && order.items.some((it: any) => it?.kind === "racket");
@@ -134,6 +142,7 @@ export default async function SelectStringPage({ params }: PageProps) {
         </section>
       </div>
       <SelectStringClient orderId={orderId} />
+      <ClearNicePurchaseOnSuccess flow="racket_order" intent={purchase?.nicePurchaseIntent} />
     </SiteContainer>
   );
 }

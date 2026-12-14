@@ -95,6 +95,10 @@ const returnRecoveryModule = load("lib/payments/nice/order-return-recovery.ts", 
   "@/lib/payments/nice/session-evidence": evidence,
 });
 const checkoutRecoveryImports = {
+  "@/lib/payments/nice/purchase-intent": {
+    claimNicePurchase: async () => true,
+    completeNicePurchase: async (_db, _session, _tid, _id, response) => response,
+  },
   "@/lib/payments/nice/private-payment-approval": load("lib/payments/nice/private-payment-approval.ts"),
   "@/app/features/orders/api/order-recovery": recoveryModule,
   "@/lib/payments/nice/order-return-recovery": returnRecoveryModule,

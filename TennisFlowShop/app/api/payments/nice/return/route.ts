@@ -1,6 +1,7 @@
+import { claimNicePurchase, completeNicePurchase, releaseDeclinedNicePurchase } from "@/lib/payments/nice/purchase-intent";
 import { findPaymentOrder, ORDER_IDEMPOTENCY_CONFLICT, orderPaymentContext } from "@/app/features/orders/api/order-recovery";
 import { matchesNiceOrderApproval, niceOrderReturnProof, recoverApprovedNiceOrder } from "@/lib/payments/nice/order-return-recovery";
-import { verifyStringingNiceSignature } from "@/lib/payments/nice/stringing-attempt";
+import { verifiedStringingNiceResult, verifyStringingNiceSignature } from "@/lib/payments/nice/stringing-attempt";
 import { hasNiceSessionApprovalEvidence, niceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
 import { createOrder } from "@/app/features/orders/api/handlers";
 import clientPromise from "@/lib/mongodb";
@@ -61,7 +62,9 @@ async function redirectApprovedSession(
   if (session.failureCode === PAYMENT_STATE_CONFLICT) return redirectPaymentConflict(req);
   const order = await recoverApprovedNiceOrder(db, session, returnProof).catch(() => null);
   if (!order || niceOrderWriteFilter(order, "paid").$expr) return redirectPaymentConflict(req);
-  return redirectToCheckoutSuccess(req, String(order._id), session.userId === null);
+  const mongoOrderId = String(order._id);
+  const response = redirectToCheckoutSuccess(req, mongoOrderId, session.userId === null);
+  return session.paymentKey ? completeNicePurchase(db, session, session.paymentKey, mongoOrderId, response) : response;
 }
 
 function toAmount(value: string) {
@@ -398,11 +401,12 @@ async function handleNiceReturn(req: Request) {
     }
     const payment = orderPaymentContext(session, "nicepay", tid);
     if (!payment) return redirectPaymentConflict(req);
+    if (!await claimNicePurchase(db, session, tid).catch(() => false)) return redirectPaymentConflict(req);
     const approvalClaim = await col.updateOne(
       { _id: session._id, status: "processing" },
       { $set: { paymentKey: tid, updatedAt: new Date() } },
     );
-    if (!approvalClaim.matchedCount) return redirectPaymentConflict(req);
+    if (!approvalClaim.acknowledged || approvalClaim.matchedCount !== 1) return redirectPaymentConflict(req);
     let approvedRaw = session.niceApprovedRaw;
     if (!approvedRaw || Object.keys(approvedRaw).length === 0) {
       try {
@@ -427,27 +431,17 @@ async function handleNiceReturn(req: Request) {
 
     const resultCode = pick(approvedRaw, "resultCode", "ResultCode");
     if (resultCode !== "0000") {
-      const resultMsg = pick(approvedRaw, "resultMsg", "ResultMsg") || "승인 처리에 실패했습니다.";
-      console.error("[nicepay][approve][failed]", {
-        failureStage: "approve_payment",
-        httpStatus: null,
-        resultCode,
-        resultMsg,
-      });
-      await col.updateOne(
-        { _id: session._id },
-        {
-          $set: {
-            status: "failed",
-            failureStage: "approve_payment",
-            failureCode: "APPROVE_FAILED",
-            failureMessage: resultMsg,
-            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-            updatedAt: new Date(),
-          },
-        },
-      );
-      return redirect303(req, toFailUrl("APPROVE_FAILED", resultMsg));
+      const decline = verifiedStringingNiceResult(approvedRaw, { tid, orderId, amount }, secretKey);
+      if (!decline || decline.code === "0000" || decline.status !== "failed" || !decline.failedAt) {
+        return redirectPaymentConflict(req);
+      }
+      const saved = await col.updateOne({ _id: session._id, status: "processing", paymentKey: tid }, {
+        $set: { status: "failed", failureStage: "approve_payment", failureCode: "APPROVE_FAILED",
+          niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw), updatedAt: new Date() },
+      }).catch(() => null);
+      if (!saved?.acknowledged || saved.matchedCount !== 1 ||
+        !await releaseDeclinedNicePurchase(db, session, tid).catch(() => false)) return redirectPaymentConflict(req);
+      return redirect303(req, toFailUrl("APPROVE_FAILED", "결제사에서 승인을 거절했습니다."));
     }
     console.info("[nicepay][flow]", {
       stage: "approve_success",
@@ -871,7 +865,8 @@ async function handleNiceReturn(req: Request) {
         orderId,
         mongoOrderId,
       });
-      return redirectToCheckoutSuccess(req, mongoOrderId, !session.userId);
+      return completeNicePurchase(db, session, tid, mongoOrderId,
+        redirectToCheckoutSuccess(req, mongoOrderId, !session.userId));
     } catch (downstreamError: any) {
       const failureMessage =
         downstreamError?.message || "승인 이후 내부 주문 후처리에 실패했습니다.";
