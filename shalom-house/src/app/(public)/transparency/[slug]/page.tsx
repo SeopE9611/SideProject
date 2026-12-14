@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 
+import { toContentViewDetails } from "@/features/content-views/content-views.contract";
 import { ContentDetailHeader } from "@/components/layout/content-detail-header";
 import { buttonClassName } from "@/components/ui/button";
 import { LineIcon } from "@/components/ui/line-icon";
@@ -94,6 +95,7 @@ export default async function TransparencyDetailPage({ params, searchParams }: T
       />
       <article className="reading-layout">
         <ContentDetailHeader
+          views={toContentViewDetails("transparency", document)}
           title={document.title}
           summary={document.summary}
           category={categoryLabel}

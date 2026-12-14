@@ -13,6 +13,7 @@ const { renderToStaticMarkup } = require("react-dom/server");
 const loaded = new Map();
 const mocks = {
   "server-only": {},
+  "cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
   "@/lib/mongodb": { getMongoDatabase: async () => ({ collection: () => collection }) },
   "@/features/gallery/gallery.repository": {
     findPublicGalleryCoversByIds: async () => new Map(), findPublicGalleryCoverById: async () => null,

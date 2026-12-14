@@ -45,12 +45,14 @@ function load(path) {
   return entry.exports;
 }
 
+const { ObjectId } = require("mongodb");
 const { MongoTransparencyRepository } = load(resolve(root, "features/transparency/transparency.mongo-repository"));
 const { getTransparencyFilters, getTransparencyQuery } = load(resolve(root, "features/transparency/transparency.public"));
 const repository = new MongoTransparencyRepository();
 const publishedAt = new Date("2025-01-04T00:00:00Z");
 const file = { mimeType: "application/pdf", byteSize: 2048, bucket: "private", objectPath: "private/example.pdf" };
 const valid = {
+  _id: new ObjectId(),
   slug: "public-document",
   title: "공개 자료",
   category: "operations",
@@ -118,6 +120,8 @@ function mockCollection(rows, failure) {
 test("공개 단건은 공개 필드만 반환하고 기존 PDF 계약을 유지한다", async () => {
   collection = mockCollection([valid]);
   assert.deepEqual(await repository.findPublishedBySlug(valid.slug), {
+    id: valid._id.toHexString(),
+    viewCount: 0,
     slug: valid.slug,
     title: valid.title,
     category: valid.category,

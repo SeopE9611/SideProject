@@ -11,7 +11,7 @@ import { PROGRAM_COLLECTION_NAME, type MongoProgramDocument } from "@/features/p
 import { publicDocument, publicFilter as transparencyFilter } from "@/features/transparency/transparency.mongo-repository";
 import { TRANSPARENCY_DOCUMENT_COLLECTION_NAME, type MongoTransparencyDocument } from "@/features/transparency/transparency.mongo-schema";
 import { getMongoClient, getMongoDatabase } from "@/lib/mongodb";
-import { CONTENT_VIEW_WINDOW_MS, isContentViewVisitor, parseContentViewTarget, type ContentViewTarget } from "./content-views.contract";
+import { CONTENT_VIEW_WINDOW_MS, isContentViewVisitor, parseContentViewTarget, readStoredContentViewCount, type ContentViewTarget } from "./content-views.contract";
 
 const DEDUP_COLLECTION = "content_view_dedup";
 const increment = { $inc: { viewCount: 1 } } as const;
@@ -23,7 +23,9 @@ type DedupRecord = {
   expiresAt: Date;
 };
 type CountedDocument = { _id: ObjectId; viewCount?: number };
-type CountResult = "counted" | "duplicate" | "not_found";
+type CountResult =
+  | { result: "counted" | "duplicate"; viewCount: number }
+  | { result: "not_found" };
 class DedupInsertRace extends Error {}
 
 function getPublicPolicy(contentType: ContentViewTarget["contentType"], now: Date) {
@@ -105,24 +107,25 @@ export async function countPublicContentView(
     const now = new Date();
     const targetPolicy = getPublicPolicy(contentType, now).forTarget(database, session, contentId, slug);
     const document = await targetPolicy.find();
-    if (!document) return "not_found";
+    if (!document) return { result: "not_found" };
 
     const existingCount = document.viewCount;
-    if (existingCount !== undefined &&
-      (!Number.isSafeInteger(existingCount) || existingCount < 0 || existingCount >= Number.MAX_SAFE_INTEGER)) {
-      throw new Error("저장된 조회수가 유효한 증가 범위를 벗어났습니다.");
-    }
+    const viewCount = readStoredContentViewCount(existingCount);
+    if (viewCount === null) throw new Error("저장된 조회수가 유효한 증가 범위를 벗어났습니다.");
     const claimed = await claimView(database, session, {
       _id: key, contentType, contentId, countedAt: now,
       expiresAt: new Date(now.getTime() + CONTENT_VIEW_WINDOW_MS),
     });
-    if (!claimed) return "duplicate";
+    if (!claimed) return { result: "duplicate", viewCount };
+    if (viewCount === Number.MAX_SAFE_INTEGER) {
+      throw new Error("저장된 조회수가 유효한 증가 범위를 벗어났습니다.");
+    }
 
     const result = await targetPolicy.increment(existingCount);
     if (result.matchedCount !== 1 || result.modifiedCount !== 1) {
       throw new Error("공개 콘텐츠 조회수 갱신에 실패했습니다.");
     }
-    return "counted";
+    return { result: "counted", viewCount: viewCount + 1 };
   }
 
   const options = { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, timeoutMS: 10_000 } as const;

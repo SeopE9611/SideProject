@@ -32,3 +32,22 @@ export function isContentViewCountingEnabled(env: NodeJS.ProcessEnv = process.en
     env.SHALOM_CONTENT_SOURCE === "mongodb" &&
     env.SHALOM_CONTENT_VIEWS_ENABLED === "1";
 }
+
+export function isValidContentViewCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function readStoredContentViewCount(value: unknown): number | null {
+  if (value === undefined) return 0;
+  return isValidContentViewCount(value) ? value : null;
+}
+
+export function toContentViewDetails(contentType: ContentViewType, document: {
+  id?: string; slug: string; viewCount?: number | null;
+}) {
+  if (!isContentViewCountingEnabled() || !isValidContentViewCount(document.viewCount)) return undefined;
+  return {
+    initialCount: document.viewCount,
+    target: parseContentViewTarget({ contentType, slug: document.slug, contentId: document.id }),
+  };
+}

@@ -14,6 +14,7 @@ export type PublicTransparencyDocument = {
   fileType: "PDF";
   byteSize: number;
 };
+export type PublicTransparencyDetail = PublicTransparencyDocument & { id?: string; viewCount?: number | null };
 export type PublicTransparencyDocumentMedia = {
   bucket: string;
   objectPath: string;
@@ -22,7 +23,7 @@ export type PublicTransparencyDocumentMedia = {
 };
 interface TransparencyRepository {
   listPublished(): Promise<readonly PublicTransparencyDocument[]>;
-  findPublishedBySlug(slug: string): Promise<PublicTransparencyDocument | null>;
+  findPublishedBySlug(slug: string): Promise<PublicTransparencyDetail | null>;
   findMediaBySlug(slug: string): Promise<PublicTransparencyDocumentMedia | null>;
 }
 const empty: TransparencyRepository = {

@@ -6,6 +6,8 @@ import test from "node:test";
 import { MongoServerError, ObjectId } from "mongodb";
 import { NextRequest } from "next/server.js";
 import ts from "typescript";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 const require = createRequire(import.meta.url);
 const root = resolve(import.meta.dirname, "../../src");
@@ -20,6 +22,8 @@ class Clock extends Date {
 }
 const mocks = {
   "server-only": {},
+  "cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
+  "next/link": ({ children, ...props }) => createElement("a", props, children),
   "@/lib/mongodb": { getMongoClient: async () => client, getMongoDatabase: async () => database },
   "@/features/gallery/gallery.repository": {},
 };
@@ -34,7 +38,7 @@ function load(path) {
     : name.startsWith("@/") ? load(resolve(root, name.slice(2)))
     : name.startsWith(".") ? load(resolve(dirname(file), name)) : require(name);
   const code = ts.transpileModule(readFileSync(file, "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
   new Function("require", "module", "exports", "Date", "process", code)(
     localRequire, entry, entry.exports, file.endsWith("content-views.repository.ts") ? Clock : Date, { env },
@@ -43,7 +47,7 @@ function load(path) {
 }
 
 const { countPublicContentView } = load(resolve(root, "features/content-views/content-views.repository"));
-const { CONTENT_VIEW_WINDOW_MS, CONTENT_VIEW_COOKIE, parseContentViewTarget } = load(resolve(root, "features/content-views/content-views.contract"));
+const { CONTENT_VIEW_WINDOW_MS, CONTENT_VIEW_COOKIE, parseContentViewTarget, readStoredContentViewCount, toContentViewDetails } = load(resolve(root, "features/content-views/content-views.contract"));
 const countRoute = load(resolve(root, "app/api/content-views/route"));
 const visitorRoute = load(resolve(root, "app/api/content-views/visitor/route"));
 const time = Date.parse("2026-01-04T01:00:00Z");
@@ -124,8 +128,12 @@ function setup(rows, faults = {}) {
     collection(name) {
       assert.ok(Object.hasOwn(store, name), name);
       return {
-        async findOne(filter, { session }) {
-          return session.snapshot[name].find((document) => matches(document, filter)) ?? null;
+        async findOne(filter, { session, projection } = {}) {
+          const document = (session?.snapshot ?? store)[name].find((item) => matches(item, filter));
+          if (!document) return null;
+          return projection ? Object.fromEntries(Object.entries(document).filter(([key]) =>
+            key === "_id" || projection[key] === 1 || Object.keys(projection).some((field) => field.startsWith(key + ".")),
+          )) : document;
         },
         async insertOne(document, { session }) {
           assert.equal(name, "content_view_dedup");
@@ -165,19 +173,21 @@ function setup(rows, faults = {}) {
   };
 }
 
+const count = (target, visitor) => countPublicContentView(target, visitor).then(({ result }) => result);
+
 test("조회수 누락 문서의 최초 요청과 TTL이 남은 24시간 경계", async () => {
   const document = row();
   const db = setup({ news: [document] });
-  assert.equal(await countPublicContentView(target(document), visitor), "counted");
+  assert.deepEqual(await countPublicContentView(target(document), visitor), { result: "counted", viewCount: 1 });
   assert.deepEqual(db.documents()[0], { ...document, viewCount: 1 });
   const first = db.dedup[0];
   assert.match(first._id, /^[a-f0-9]{64}$/);
   assert.equal(JSON.stringify(first).includes(visitor), false);
   now += CONTENT_VIEW_WINDOW_MS - 1;
-  assert.equal(await countPublicContentView(target(document), visitor), "duplicate");
+  assert.deepEqual(await countPublicContentView(target(document), visitor), { result: "duplicate", viewCount: 1 });
   assert.deepEqual(db.dedup, [first]);
   now++;
-  assert.equal(await countPublicContentView(target(document), visitor), "counted");
+  assert.equal(await count(target(document), visitor), "counted");
   assert.equal(db.documents()[0].viewCount, 2);
   assert.equal(db.dedup[0].expiresAt.getTime(), now + CONTENT_VIEW_WINDOW_MS);
 });
@@ -186,15 +196,15 @@ test("브라우저와 문서를 구분하며 slug 변경과 재사용에 원본 
   const first = row();
   const second = row({ slug: "second" });
   const db = setup({ news: [first, second] });
-  assert.equal(await countPublicContentView(target(first), visitor), "counted");
-  assert.equal(await countPublicContentView(target(first), otherVisitor), "counted");
-  assert.equal(await countPublicContentView(target(second), visitor), "counted");
+  assert.equal(await count(target(first), visitor), "counted");
+  assert.equal(await count(target(first), otherVisitor), "counted");
+  assert.equal(await count(target(second), visitor), "counted");
   const old = target(first);
   db.documents()[0].slug = "renamed";
   db.documents()[1].slug = old.slug;
-  assert.equal(await countPublicContentView(old, visitor), "not_found");
-  assert.equal(await countPublicContentView(target(db.documents()[0]), visitor), "duplicate");
-  assert.equal(await countPublicContentView(target(db.documents()[1]), otherVisitor), "counted");
+  assert.equal(await count(old, visitor), "not_found");
+  assert.equal(await count(target(db.documents()[0]), visitor), "duplicate");
+  assert.equal(await count(target(db.documents()[1]), otherVisitor), "counted");
   assert.equal(db.dedup.length, 4);
 });
 
@@ -204,9 +214,13 @@ test("동시 최초 요청과 동시 만료 갱신에서 한 건만 증가한다
   const concurrent = () => Promise.all([
     countPublicContentView(target(document), visitor), countPublicContentView(target(document), visitor),
   ]);
-  assert.deepEqual((await concurrent()).sort(), ["counted", "duplicate"]);
+  assert.deepEqual((await concurrent()).sort((a, b) => a.result.localeCompare(b.result)), [
+    { result: "counted", viewCount: 1 }, { result: "duplicate", viewCount: 1 },
+  ]);
   now += CONTENT_VIEW_WINDOW_MS;
-  assert.deepEqual((await concurrent()).sort(), ["counted", "duplicate"]);
+  assert.deepEqual((await concurrent()).sort((a, b) => a.result.localeCompare(b.result)), [
+    { result: "counted", viewCount: 2 }, { result: "duplicate", viewCount: 2 },
+  ]);
   assert.equal(db.documents()[0].viewCount, 2);
   assert.equal(db.dedup.length, 1);
 });
@@ -214,10 +228,10 @@ test("동시 최초 요청과 동시 만료 갱신에서 한 건만 증가한다
 test("중복 키는 새 트랜잭션에서 기록을 확인한다", async () => {
   const document = row();
   let db = setup({ news: [document] }, { race: true, concurrentRecord: (record) => record });
-  assert.equal(await countPublicContentView(target(document), visitor), "duplicate");
+  assert.equal(await count(target(document), visitor), "duplicate");
   assert.equal(db.transactions, 2);
   db = setup({ news: [document] }, { race: true });
-  assert.equal(await countPublicContentView(target(document), visitor), "counted");
+  assert.equal(await count(target(document), visitor), "counted");
   assert.equal(db.transactions, 2);
 });
 
@@ -225,17 +239,17 @@ test("중복 기록 저장 실패와 증가 실패에서 두 변경을 함께 �
   const document = row();
   const failure = new Error("저장 실패");
   let db = setup({ news: [document] }, { insert: failure });
-  await assert.rejects(countPublicContentView(target(document), visitor), (error) => error === failure);
+  await assert.rejects(count(target(document), visitor), (error) => error === failure);
   assert.equal(db.documents()[0].viewCount, undefined);
   assert.deepEqual(db.dedup, []);
   const faults = {};
   db = setup({ news: [document] }, faults);
-  await countPublicContentView(target(document), visitor);
+  await count(target(document), visitor);
   const prior = db.dedup[0];
   now += CONTENT_VIEW_WINDOW_MS;
   faults.increment = true;
-  await assert.rejects(countPublicContentView(target(document), visitor), /갱신에 실패/);
-  await assert.rejects(countPublicContentView(target(document), otherVisitor), /갱신에 실패/);
+  await assert.rejects(count(target(document), visitor), /갱신에 실패/);
+  await assert.rejects(count(target(document), otherVisitor), /갱신에 실패/);
   assert.deepEqual(db.dedup, [prior]);
   assert.deepEqual(db.documents()[0], { ...document, viewCount: 1 });
 });
@@ -244,7 +258,7 @@ test("잘못된 카운터와 안전 정수 범위 초과를 거절한다", async
   for (const viewCount of [-1, null, "2", 1.5, Number.MAX_SAFE_INTEGER]) {
     const document = row({ viewCount });
     const db = setup({ news: [document] });
-    await assert.rejects(countPublicContentView(target(document), visitor), /증가 범위/);
+    await assert.rejects(count(target(document), visitor), /증가 범위/);
     assert.equal(db.documents()[0].viewCount, viewCount);
     assert.deepEqual(db.dedup, []);
   }
@@ -263,7 +277,7 @@ test("공개 필터와 콘텐츠별 상세 문서 검증을 함께 적용한다"
     finalDocumentStatus: "final", archivedAt: null, deletedAt: null });
   const db = setup({ news: [news], program: [program], gallery: [gallery], transparency: [transparency] });
   for (const [type, document] of Object.entries({ news, program, gallery, transparency })) {
-    assert.equal(await countPublicContentView(target(document, type), visitor), "counted");
+    assert.equal(await count(target(document, type), visitor), "counted");
   }
   const cases = [
     ["news", { publicationStatus: "draft" }],
@@ -282,15 +296,27 @@ test("공개 필터와 콘텐츠별 상세 문서 검증을 함께 적용한다"
     const document = db.documents(type)[0];
     const restore = { ...document };
     Object.assign(document, patch);
-    assert.equal(await countPublicContentView(target(document, type), otherVisitor), "not_found");
+    assert.equal(await count(target(document, type), otherVisitor), "not_found");
     Object.assign(document, restore);
   }
   assert.equal(db.dedup.length, 4);
+  const repositories = {
+    news: load(resolve(root, "features/news/news.mongo-repository")).MongoNewsRepository,
+    program: load(resolve(root, "features/programs/program.mongo-repository")).MongoProgramRepository,
+    gallery: load(resolve(root, "features/gallery/gallery.mongo-repository")).MongoGalleryRepository,
+    transparency: load(resolve(root, "features/transparency/transparency.mongo-repository")).MongoTransparencyRepository,
+  };
+  for (const [type, Repository] of Object.entries(repositories)) {
+    const detail = await new Repository().findPublishedBySlug(db.documents(type)[0].slug);
+    assert.equal(detail.id, db.documents(type)[0]._id.toHexString());
+    assert.equal(detail.viewCount, 1);
+  }
 });
 
 test("POST는 기본 비활성화와 동일 출처, 크기, 입력 및 식별자 계약을 지킨다", async () => {
   const document = row();
-  const db = setup({ news: [document] });
+  const faults = {};
+  const db = setup({ news: [document] }, faults);
   const origin = "https://shalom-house.vercel.app";
   const request = (body, { cookie, source = origin, path = "" } = {}) => new NextRequest(origin + "/api/content-views" + path, {
     method: "POST",
@@ -328,6 +354,93 @@ test("POST는 기본 비활성화와 동일 출처, 크기, 입력 및 식별자
   const confirmed = visitorRoute.POST(request(undefined, { path: "/visitor", cookie: token }));
   assert.equal(confirmed.cookies.get(CONTENT_VIEW_COOKIE).value, token);
   assert.equal(db.transactions, 0);
-  assert.deepEqual(await (await countRoute.POST(request(json, { cookie: token }))).json(), { result: "counted" });
-  assert.deepEqual(await (await countRoute.POST(request(json, { cookie: token }))).json(), { result: "duplicate" });
+  assert.deepEqual(await (await countRoute.POST(request(json, { cookie: token }))).json(), { result: "counted", viewCount: 1 });
+  assert.deepEqual(await (await countRoute.POST(request(json, { cookie: token }))).json(), { result: "duplicate", viewCount: 1 });
+  faults.increment = true;
+  const failed = await countRoute.POST(request(json, { cookie: otherVisitor }));
+  assert.equal(failed.status, 503);
+  assert.deepEqual(await failed.json(), { result: "unavailable" });
+  assert.equal(db.dedup.length, 1);
+  db.documents()[0].publicationStatus = "draft";
+  const hidden = await countRoute.POST(request(json, { cookie: token }));
+  assert.equal(hidden.status, 404);
+  assert.deepEqual(await hidden.json(), { result: "not_found" });
+});
+
+test("조회수 표시 계약은 실제 0과 잘못된 값, 비활성 상태를 구분한다", () => {
+  const { ContentDetailHeader } = load(resolve(root, "components/layout/content-detail-header"));
+  const details = { slug: "public-example", id: new ObjectId().toHexString() };
+  const header = (views, isDemo) => renderToStaticMarkup(createElement(ContentDetailHeader, {
+    title: "공개 글", category: "공지", backHref: "/news", backLabel: "목록",
+    metadata: [], views, isDemo,
+  }));
+  assert.equal(readStoredContentViewCount(undefined), 0);
+  for (const invalid of [null, -1, 1.5, "0", Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(readStoredContentViewCount(invalid), null);
+    assert.equal(toContentViewDetails("news", { ...details, viewCount: invalid }), undefined);
+  }
+  env.SHALOM_CONTENT_VIEWS_ENABLED = "0";
+  assert.doesNotMatch(header(toContentViewDetails("news", { ...details, viewCount: 0 })), /조회수/);
+  Object.assign(env, {
+    NODE_ENV: "production", VERCEL_ENV: "production", SHALOM_CONTENT_SOURCE: "mongodb",
+    SHALOM_CONTENT_VIEWS_ENABLED: "1",
+  });
+  assert.equal(toContentViewDetails("news", details), undefined);
+  assert.match(header(toContentViewDetails("news", { ...details, viewCount: 0 })), /조회수<\/dt><dd[^>]*>0</);
+  const views = toContentViewDetails("news", { ...details, viewCount: 1284 });
+  assert.equal(views.target.contentId, details.id);
+  assert.match(header(views), /1,284/);
+  assert.doesNotMatch(header(views, true), /조회수/);
+});
+
+test("브라우저 대역은 잠금과 표시 상태를 확인하고 서버의 정상 값만 수용한다", async () => {
+  const { isVisibleContentView, requestVisibleContentView } =
+    load(resolve(root, "features/content-views/content-views.client"));
+  const controller = new AbortController();
+  const payload = target(row());
+  const events = [];
+  let visible = false;
+  let hideOnVisitor = false;
+  let viewCount = 9;
+  const browser = {
+    isVisible: () => visible,
+    locks: {
+      async request(name, options, work) {
+        assert.equal(name, "shalom-content-view-visitor");
+        assert.equal(options.signal, controller.signal);
+        events.push("lock");
+        const result = await work();
+        events.push("unlock");
+        return result;
+      },
+    },
+    async fetch(path, options) {
+      events.push(path);
+      assert.equal(options.credentials, "same-origin");
+      if (path.endsWith("/visitor")) {
+        if (hideOnVisitor) visible = false;
+        return Response.json({ result: "visitor_ready" });
+      }
+      assert.deepEqual(JSON.parse(options.body), payload);
+      return Response.json({ result: "duplicate", viewCount });
+    },
+  };
+  assert.equal(isVisibleContentView({ visibilityState: "visible", prerendering: true }), false);
+  assert.equal(await requestVisibleContentView(payload, controller.signal, browser), "deferred");
+  assert.deepEqual(events, []);
+  visible = true;
+  hideOnVisitor = true;
+  assert.equal(await requestVisibleContentView(payload, controller.signal, browser), "deferred");
+  assert.deepEqual(events, ["lock", "/api/content-views/visitor", "unlock"]);
+  events.length = 0;
+  visible = true;
+  hideOnVisitor = false;
+  assert.equal(await requestVisibleContentView(payload, controller.signal, browser), 9);
+  assert.deepEqual(events, ["lock", "/api/content-views/visitor", "unlock", "/api/content-views"]);
+  viewCount = -1;
+  assert.equal(await requestVisibleContentView(payload, controller.signal, browser), null);
+  events.length = 0;
+  controller.abort();
+  assert.equal(await requestVisibleContentView(payload, controller.signal, browser), null);
+  assert.deepEqual(events, []);
 });
