@@ -1,3 +1,4 @@
+import { readStoredContentViewCount } from "@/features/content-views/content-views.contract";
 import { ObjectId, type Filter } from "mongodb";
 import { getMongoDatabase } from "@/lib/mongodb";
 import { GALLERY_ITEM_COLLECTION_NAME, type MongoGalleryItemDocument } from "./gallery.mongo-schema";
@@ -20,6 +21,7 @@ import {
 import type {
   GalleryRepository,
   PublicGalleryItem,
+  PublicGalleryDetail,
   PublicGalleryMedia,
   PublicGallerySummary,
   PublicGalleryCoverReference,
@@ -237,7 +239,7 @@ export class MongoGalleryRepository implements GalleryRepository {
     });
   }
 
-  async findPublishedBySlug(slug: string) {
+  async findPublishedBySlug(slug: string): Promise<PublicGalleryDetail | null> {
     if (!isValidGallerySlug(slug)) {
       return null;
     }
@@ -246,9 +248,15 @@ export class MongoGalleryRepository implements GalleryRepository {
       await getMongoDatabase()
     )
       .collection<MongoGalleryItemDocument>(GALLERY_ITEM_COLLECTION_NAME)
-      .findOne({ ...publicGalleryFilter(), slug }, { projection });
+      .findOne({ ...publicGalleryFilter(), slug }, { projection: { ...projection, viewCount: 1 } });
 
-    return document ? toPublicGalleryItem(document) : null;
+    const item = document ? toPublicGalleryItem(document) : null;
+    if (!item || !document) return null;
+    return {
+      ...item,
+      ...(document._id instanceof ObjectId ? { id: document._id.toHexString() } : {}),
+      viewCount: readStoredContentViewCount(document.viewCount),
+    };
   }
 
   async findMediaBySlug(slug: string): Promise<PublicGalleryMedia | null> {

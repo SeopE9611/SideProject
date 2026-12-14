@@ -17,8 +17,10 @@ export async function POST(request: NextRequest) {
   if (!isContentViewVisitor(visitor)) return viewResponse(409, "visitor_required");
 
   try {
-    const result = await countPublicContentView(target, visitor);
-    return viewResponse(result === "not_found" ? 404 : 200, result);
+    const outcome = await countPublicContentView(target, visitor);
+    return outcome.result === "not_found"
+      ? viewResponse(404, outcome.result)
+      : viewResponse(200, outcome.result, outcome.viewCount);
   } catch {
     return viewResponse(503, "unavailable");
   }

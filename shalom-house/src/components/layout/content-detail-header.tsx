@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { ContentViewCount } from "@/components/layout/content-view-count";
+import type { ContentViewTarget } from "@/features/content-views/content-views.contract";
 import { buttonClassName } from "@/components/ui/button";
 import { LineIcon } from "@/components/ui/line-icon";
 
@@ -10,6 +12,7 @@ type ContentDetailHeaderProps = {
   backLabel: string;
   metadata: readonly { label: string; value: string; dateTime?: string }[];
   isDemo?: boolean;
+  views?: { initialCount: number; target: ContentViewTarget | null };
 };
 
 export function ContentDetailHeader({
@@ -20,6 +23,7 @@ export function ContentDetailHeader({
   backLabel,
   metadata,
   isDemo,
+  views,
 }: ContentDetailHeaderProps) {
   return (
     <header>
@@ -39,6 +43,13 @@ export function ContentDetailHeader({
               <dd className="text-safe-wrap min-w-0">{item.dateTime ? <time dateTime={item.dateTime}>{item.value}</time> : item.value}</dd>
             </div>
           ))}
+          {!isDemo && views ? (
+            <ContentViewCount
+              key={views.target ? `${views.target.contentType}:${views.target.contentId}:${views.target.slug}` : "read-only"}
+              initialCount={views.initialCount}
+              target={views.target}
+            />
+          ) : null}
         </dl>
       </div>
       {summary?.trim() && summary.trim() !== title.trim() ? (

@@ -31,6 +31,7 @@ export type PublicNewsAttachment = {
 };
 
 export type PublicNewsPost = {
+  viewCount?: number | null;
   id: string;
   slug: string;
   category: NewsCategory;
@@ -46,7 +47,7 @@ export type PublicNewsPost = {
   attachment: PublicNewsAttachment | null;
 };
 
-export type PublicNewsPostSummary = Omit<PublicNewsPost, "body" | "bodyDocument" | "bodyImageSizes">;
+export type PublicNewsPostSummary = Omit<PublicNewsPost, "body" | "bodyDocument" | "bodyImageSizes" | "viewCount">;
 
 export type PublicNewsSearchOptions = {
   q?: string;

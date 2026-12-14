@@ -28,6 +28,8 @@ export type PublicGalleryItem = PublicGallerySummary & {
   publishedAt: string;
 };
 
+export type PublicGalleryDetail = PublicGalleryItem & { id?: string; viewCount?: number | null };
+
 export type PublicGalleryMedia = {
   bucket: string;
   objectPath: string;
@@ -38,7 +40,7 @@ export type PublicGalleryMedia = {
 export interface GalleryRepository {
   listPublishedSitemapEntries(options?: { limit?: number }): Promise<readonly PublicSitemapEntry[]>;
   listPublished(): Promise<readonly PublicGallerySummary[]>;
-  findPublishedBySlug(slug: string): Promise<PublicGalleryItem | null>;
+  findPublishedBySlug(slug: string): Promise<PublicGalleryDetail | null>;
   findMediaBySlug(slug: string): Promise<PublicGalleryMedia | null>;
 }
 

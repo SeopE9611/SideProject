@@ -4,6 +4,7 @@ import { LineIcon } from "@/components/ui/line-icon";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import Image from "next/image";
+import { toContentViewDetails } from "@/features/content-views/content-views.contract";
 import { ContentDetailHeader } from "@/components/layout/content-detail-header";
 import { findPublicGalleryBySlug } from "@/features/gallery/gallery.repository";
 import { JsonLd } from "@/features/seo/json-ld";
@@ -84,6 +85,7 @@ export default async function GalleryDetail({ params }: Props) {
       />
       <article className="reading-layout reading-layout--gallery">
         <ContentDetailHeader
+          views={toContentViewDetails("gallery", item)}
           title={item.title}
           category={item.category}
           backHref="/life/gallery"

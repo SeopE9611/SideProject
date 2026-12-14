@@ -1,3 +1,4 @@
+import { readStoredContentViewCount } from "@/features/content-views/content-views.contract";
 import { NEWS_LIST_ORDER, findMongoContentNeighbors, type NeighborAnchor } from "@/features/content/public-content-neighbors";
 import { bodyImageSizes } from "@/features/news/body-image-assets";
 import { parseNewsBodyDocument, newsDocumentToBody, sameNewsBodyText } from "./news.rich-text";
@@ -211,6 +212,7 @@ export class MongoNewsRepository implements NewsRepository {
       {
         projection: {
           slug: 1,
+          viewCount: 1,
           category: 1,
           title: 1,
           summary: 1,
@@ -227,7 +229,10 @@ export class MongoNewsRepository implements NewsRepository {
 
     if (!document) return null;
     const cover = document.coverGalleryItemId instanceof ObjectId ? await findPublicGalleryCoverById(document.coverGalleryItemId) : null;
-    return toPublicPost(document, cover);
+    const post = toPublicPost(document, cover);
+    return post && document._id instanceof ObjectId
+      ? { ...post, viewCount: readStoredContentViewCount(document.viewCount) }
+      : post;
   }
 }
 

@@ -6,6 +6,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import Image from "next/image";
+import { toContentViewDetails } from "@/features/content-views/content-views.contract";
 import { ContentDetailHeader } from "@/components/layout/content-detail-header";
 import { ContentAttachment } from "@/components/layout/content-attachment";
 import { getProgramRepository } from "@/features/programs/program.repository";
@@ -94,6 +95,7 @@ export default async function ProgramDetailPage({ params }: { params: Promise<{ 
       />
       <article className="reading-layout">
         <ContentDetailHeader
+          views={toContentViewDetails("program", program)}
           title={program.title}
           summary={program.summary}
           category={program.category}

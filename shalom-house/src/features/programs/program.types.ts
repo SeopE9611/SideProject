@@ -18,6 +18,7 @@ export type PublicProgramAttachment = {
   byteSize: number;
 };
 export type PublicProgram = {
+  viewCount?: number | null;
   id: string;
   slug: string;
   category: string;
@@ -34,7 +35,7 @@ export type PublicProgram = {
   coverImage: PublicProgramCoverImage | null;
   attachment: PublicProgramAttachment | null;
 };
-export type PublicProgramSummary = Omit<PublicProgram, "body" | "bodyDocument" | "bodyImageSizes">;
+export type PublicProgramSummary = Omit<PublicProgram, "body" | "bodyDocument" | "bodyImageSizes" | "viewCount">;
 
 const publicationStatusLabels: Record<ProgramPublicationStatus, string> = {
   draft: "작성 중",

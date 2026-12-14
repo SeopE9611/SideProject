@@ -1,9 +1,10 @@
 import "server-only";
-import type { Filter } from "mongodb";
+import { ObjectId, type Filter } from "mongodb";
+import { readStoredContentViewCount } from "@/features/content-views/content-views.contract";
 import { getMongoDatabase } from "@/lib/mongodb";
 import { isCanonicalTransparencyDate } from "./transparency.admin-validation";
 import { TRANSPARENCY_DOCUMENT_COLLECTION_NAME, type MongoTransparencyDocument } from "./transparency.mongo-schema";
-import type { PublicTransparencyDocument, PublicTransparencyDocumentMedia } from "./transparency.repository";
+import type { PublicTransparencyDetail, PublicTransparencyDocument, PublicTransparencyDocumentMedia } from "./transparency.repository";
 import { isTransparencyCategory, isTransparencyReadyForPublication } from "./transparency.types";
 
 const validSlug = (value: unknown): value is string =>
@@ -68,11 +69,17 @@ export class MongoTransparencyRepository {
       return item ? [item] : [];
     });
   }
-  async findPublishedBySlug(slug: string): Promise<PublicTransparencyDocument | null> {
+  async findPublishedBySlug(slug: string): Promise<PublicTransparencyDetail | null> {
     if (!validSlug(slug)) return null;
     const now = new Date();
     const document = await this.findPublicRecord(slug, now);
-    return document ? publicDocument(document, now) : null;
+    const item = document ? publicDocument(document, now) : null;
+    if (!item || !document) return null;
+    return {
+      ...item,
+      ...(document._id instanceof ObjectId ? { id: document._id.toHexString() } : {}),
+      viewCount: readStoredContentViewCount(document.viewCount),
+    };
   }
 
   async findMediaBySlug(slug: string): Promise<PublicTransparencyDocumentMedia | null> {

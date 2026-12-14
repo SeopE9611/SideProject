@@ -3,6 +3,7 @@ import { unavailableContentNeighbors } from "@/features/content/public-content-n
 import { NewsRichBody } from "@/components/news/news-rich-body";
 import type { Metadata } from "next";
 import Image from "next/image";
+import { toContentViewDetails } from "@/features/content-views/content-views.contract";
 import { ContentDetailHeader } from "@/components/layout/content-detail-header";
 import { ContentAttachment } from "@/components/layout/content-attachment";
 import { getPublicNewsNeighborHref, getPublicNewsNeighborScope, getPublicNewsReturnHref } from "@/features/news/news.pagination";
@@ -102,6 +103,7 @@ export default async function NewsPostPage({ params, searchParams }: NewsPostPag
       />
       <article className="reading-layout">
         <ContentDetailHeader
+          views={toContentViewDetails("news", post)}
           title={post.title}
           summary={post.summary}
           category={getNewsCategoryLabel(post.category)}

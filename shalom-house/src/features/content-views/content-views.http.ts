@@ -6,8 +6,8 @@ import { isContentViewCountingEnabled, parseContentViewTarget } from "./content-
 
 const MAX_BODY_BYTES = 512;
 
-export function viewResponse(status: number, result: string) {
-  return NextResponse.json({ result }, { status, headers: { "Cache-Control": "no-store" } });
+export function viewResponse(status: number, result: string, viewCount?: number) {
+  return NextResponse.json({ result, viewCount }, { status, headers: { "Cache-Control": "no-store" } });
 }
 
 export function rejectContentViewRequest(request: Request) {
