@@ -82,7 +82,7 @@ export default async function GalleryDetail({ params }: Props) {
           })),
         }}
       />
-      <article className="reading-layout">
+      <article className="reading-layout reading-layout--gallery">
         <ContentDetailHeader
           title={item.title}
           category={item.category}

@@ -54,6 +54,27 @@ export function TransparencyPageSkeleton() {
   );
 }
 
-export function PublicDetailPageSkeleton() {
-  return <div className="reading-layout" aria-busy="true"><p className="sr-only" role="status">상세 내용을 불러오는 중입니다.</p><article className="py-10" aria-hidden="true"><Skeleton className="h-4 w-32" /><Skeleton className="mt-5 h-10 w-4/5" /><Skeleton className="mt-4 h-5 w-48" /><div className="mt-10 space-y-4"><Skeleton className="aspect-[4/3] w-full max-w-3xl rounded-panel" /><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-5/6" /><Skeleton className="h-4 w-3/4" /></div></article></div>;
+export function PublicDetailPageSkeleton({ variant = "article" }: { variant?: "article" | "gallery" | "document" }) {
+  return (
+    <div className={variant === "gallery" ? "reading-layout reading-layout--gallery" : "reading-layout"} aria-busy="true">
+      <p className="sr-only" role="status">상세 내용을 불러오는 중입니다.</p>
+      <div aria-hidden="true">
+        <div className="border-b border-border pb-5 sm:pb-6">
+          <Skeleton className="h-12 w-36 rounded-control" />
+          <Skeleton className="mt-5 h-5 w-24" />
+          <Skeleton className="mt-2 h-10 w-4/5 sm:h-[3.125rem]" />
+          <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2">
+            <Skeleton className="h-6 w-32" />
+            <Skeleton className="h-6 w-32" />
+          </div>
+        </div>
+        <div className="mt-6 space-y-4 sm:mt-8">
+          {variant === "gallery" ? <Skeleton className="aspect-[4/3] max-h-[75vh] w-full rounded-panel" /> : null}
+          <Skeleton className="h-5 w-full" />
+          <Skeleton className="h-5 w-4/5" />
+          {variant === "document" ? <Skeleton className="h-28 w-full rounded-panel" /> : <Skeleton className="h-5 w-3/4" />}
+        </div>
+      </div>
+    </div>
+  );
 }

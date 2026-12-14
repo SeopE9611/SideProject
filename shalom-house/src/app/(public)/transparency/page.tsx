@@ -14,24 +14,22 @@ import {
 import { createPublicPageMetadata } from "@/features/seo/metadata";
 import { findPublicTransparencyDocuments } from "@/features/transparency/transparency.repository";
 import {
-  isTransparencyCategory,
   transparencyCategories,
   transparencyCategoryLabels,
 } from "@/features/transparency/transparency.types";
+import { formatTransparencyFileSize, getTransparencyFilters, getTransparencyQuery, type TransparencySearchParams } from "@/features/transparency/transparency.public";
 import { formatPublicDate } from "@/lib/format-public-date";
 
 export const metadata = createPublicPageMetadata("/transparency");
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-type SearchParams = { category?: string | string[]; period?: string | string[] };
-const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
 const categoryOptions = [
   { value: "", label: "전체" },
   ...transparencyCategories.map((value) => ({ value, label: transparencyCategoryLabels[value] })),
 ];
 
-export default async function TransparencyPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+export default async function TransparencyPage({ searchParams }: { searchParams: Promise<TransparencySearchParams> }) {
   const [raw, documents] = await Promise.all([
     searchParams,
     findPublicTransparencyDocuments().catch(() => {
@@ -39,9 +37,7 @@ export default async function TransparencyPage({ searchParams }: { searchParams:
       return null;
     }),
   ]);
-  const categoryValue = first(raw.category);
-  const category = isTransparencyCategory(categoryValue) ? categoryValue : "";
-  const period = (first(raw.period) ?? "").trim().slice(0, 100);
+  const { category, period } = getTransparencyFilters(raw);
   const periods = Array.from(new Set((documents ?? []).map((document) => document.periodLabel)));
   const periodOptions = [
     { value: "", label: "전체" },
@@ -52,10 +48,8 @@ export default async function TransparencyPage({ searchParams }: { searchParams:
     (document) => (!category || document.category === category) && (!period || document.periodLabel === period),
   );
   const hasFilter = Boolean(category || period);
-  const retryParams = new URLSearchParams();
-  if (category) retryParams.set("category", category);
-  if (period) retryParams.set("period", period);
-  const retryHref = retryParams.size ? "/transparency?" + retryParams.toString() : "/transparency";
+  const query = getTransparencyQuery({ category, period });
+  const retryHref = "/transparency" + query;
 
   return (
     <div className="section-layout">
@@ -167,7 +161,14 @@ export default async function TransparencyPage({ searchParams }: { searchParams:
                       <p className="text-safe-wrap text-small font-bold text-accent">
                         {transparencyCategoryLabels[document.category]}
                       </p>
-                      <h3 className="text-safe-wrap mt-1 text-[1.2rem] font-bold leading-7">{document.title}</h3>
+                      <h3 className="text-safe-wrap mt-1 text-[1.2rem] font-bold leading-7">
+                        <Link
+                          className="rounded-control text-primary hover:bg-primary-soft hover:text-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                          href={`/transparency/${encodeURIComponent(document.slug)}${query}`}
+                        >
+                          {document.title}
+                        </Link>
+                      </h3>
                       <dl className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-small">
                         <dt className="text-muted-foreground">기준 기간</dt>
                         <dd className="text-safe-wrap min-w-0 font-medium">{document.periodLabel}</dd>
@@ -185,10 +186,7 @@ export default async function TransparencyPage({ searchParams }: { searchParams:
                         <LineIcon name="external-link" size={16} className="shrink-0" />
                       </a>
                       <p className="text-safe-wrap mt-1.5 text-small font-medium text-muted-foreground">
-                        {document.fileType} ·{" "}
-                        {document.byteSize >= 1024 * 1024
-                          ? (document.byteSize / 1024 / 1024).toFixed(1) + " MB"
-                          : Math.ceil(document.byteSize / 1024) + " KB"}
+                        {document.fileType} · {formatTransparencyFileSize(document.byteSize)}
                       </p>
                     </div>
                     <div className="grid min-w-0 gap-2 @2xl:col-span-full">
