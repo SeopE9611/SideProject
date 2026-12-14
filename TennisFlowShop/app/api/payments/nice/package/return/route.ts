@@ -1,5 +1,6 @@
+import { normalizeNiceCancelHistory, verifiedNiceCancelEvents } from "@/lib/payments/nice/cancel-events";
 import { findBlockingPackageOrderByUserId } from "@/lib/package-order-ownership";
-import { claimNicePurchase, completeNicePurchase, releaseDeclinedNicePurchase, verifiedNiceServiceOrder } from "@/lib/payments/nice/purchase-intent";
+import { claimNicePurchase, completeNicePurchase, releaseDeclinedNicePurchase, releaseNicePurchaseClaim, verifiedNiceServiceOrder } from "@/lib/payments/nice/purchase-intent";
 import { matchesNiceOrderApproval, niceOrderReturnProof } from "@/lib/payments/nice/order-return-recovery";
 import { verifiedStringingNiceResult, verifyStringingNiceSignature } from "@/lib/payments/nice/stringing-attempt";
 import { niceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
@@ -414,87 +415,66 @@ async function handleNicePackageReturn(req: Request) {
     const packageId = String(packagePayload?.packageId ?? "");
     const serviceInfo = packagePayload?.serviceInfo;
 
-    const tryAutoCancelAfterApprove = async (
-      failureMessage: string,
-      failureStage: TossPaymentFailureStage,
-    ) => {
-      try {
-        const canceled = await cancelNicePaymentByTid({
-          tid,
-          orderId,
-          reason: "승인 후 내부 패키지 주문 생성 실패로 자동 취소",
-          clientKey,
-          secretKey,
-          apiBaseUrl: approveApiBase,
-        });
-        const cancelCode = pick(canceled, "resultCode", "ResultCode");
-        const cancelMsg = pick(canceled, "resultMsg", "ResultMsg");
-        const canceledOk = cancelCode === "0000";
-        await col.updateOne(
-          { _id: session._id },
-          {
-            $set: {
-              status: canceledOk
-                ? "approve_succeeded_auto_cancel_succeeded"
-                : "approve_succeeded_auto_cancel_failed",
-              failureStage,
-              failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-              failureMessage,
-              niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-              updatedAt: new Date(),
-              niceAutoCancel: {
-                attemptedAt: new Date(),
-                resultCode: cancelCode || "UNKNOWN",
-                resultMsg: cancelMsg || undefined,
-                status: canceledOk ? "succeeded" : "failed",
-              },
-            },
-          },
-        );
-        return canceledOk;
-      } catch (cancelError: any) {
-        await col.updateOne(
-          { _id: session._id },
-          {
-            $set: {
-              status: "approve_succeeded_auto_cancel_failed",
-              failureStage,
-              failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-              failureMessage,
-              niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-              updatedAt: new Date(),
-              niceAutoCancel: {
-                attemptedAt: new Date(),
-                resultCode: String(
-                  cancelError?.resultCode || cancelError?.code || "AUTO_CANCEL_REQUEST_ERROR",
-                ),
-                resultMsg: "자동 취소 결과를 확인하지 못했습니다.",
-                status: "failed",
-              },
-            },
-          },
-        );
-        return false;
+    // 이 경로는 패키지 주문 생성 및 이용권 반영을 시작하기 전에만 호출한다.
+    const cancelBeforePackageInsert = async (failureMessage: string) => {
+      const beforeInsert = {
+        _id: session._id,
+        paymentKey: tid,
+        mongoOrderId: { $exists: false },
+        "confirmedPaymentSummary.orderId": orderId,
+        "confirmedPaymentSummary.totalAmount": amount,
+        "niceApprovalEvidence.resultCode": "0000",
+      };
+      const staged = await col.updateOne({ ...beforeInsert, status: "processing" }, {
+        $set: {
+          status: "approve_succeeded_order_failed",
+          failureStage: "create_order_after_approve",
+          failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
+          failureMessage,
+          updatedAt: new Date(),
+        },
+      }, { writeConcern: { w: "majority" } });
+      if (!staged.acknowledged || staged.matchedCount !== 1) return false;
+
+      const canceled = await cancelNicePaymentByTid({
+        tid,
+        orderId,
+        reason: "승인 후 내부 패키지 주문 생성 실패로 자동 취소",
+        clientKey,
+        secretKey,
+        apiBaseUrl: approveApiBase,
+      }).catch(() => null);
+      const cancelCode = canceled ? pick(canceled, "resultCode", "ResultCode") : "AUTO_CANCEL_REQUEST_ERROR";
+      let confirmed = false;
+      if (canceled && cancelCode === "0000") {
+        try {
+          const { history } = normalizeNiceCancelHistory(canceled, { tid, orderId, amount });
+          confirmed = Boolean(verifiedNiceCancelEvents(history, amount, "canceled")?.length);
+        } catch {
+          // PG 거래가 일치하지 않으면 선점을 유지한다.
+        }
       }
+      const saved = await col.updateOne({
+        ...beforeInsert, status: "approve_succeeded_order_failed", failureStage: "create_order_after_approve",
+      }, {
+        $set: {
+          status: confirmed ? "approve_succeeded_auto_cancel_succeeded" : "approve_succeeded_auto_cancel_failed",
+          updatedAt: new Date(),
+          niceAutoCancel: {
+            attemptedAt: new Date(),
+            resultCode: cancelCode || "UNKNOWN",
+            resultMsg: confirmed ? undefined : "자동 취소 결과를 확인하지 못했습니다.",
+            status: confirmed ? "succeeded" : "failed",
+          },
+        },
+      }, { writeConcern: { w: "majority" } }).catch(() => null);
+      if (!confirmed || !saved?.acknowledged || saved.matchedCount !== 1) return false;
+      return releaseNicePurchaseClaim(db, session, tid).catch(() => false);
     };
 
     if (!packageId || !serviceInfo?.name || !serviceInfo?.email || !serviceInfo?.phone) {
-      await col.updateOne(
-        { _id: session._id },
-        {
-          $set: {
-            status: "approve_succeeded_order_failed",
-            failureStage: "create_order_after_approve",
-            failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-            failureMessage: "결제 승인 후 패키지 주문 데이터를 복원하지 못했습니다.",
-            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-            updatedAt: new Date(),
-          },
-        },
-      );
-      const canceled = await tryAutoCancelAfterApprove(
+      const canceled = await cancelBeforePackageInsert(
         "결제 승인 후 패키지 주문 데이터를 복원하지 못했습니다.",
-        "create_order_after_approve",
       );
       return canceled ? canceledResponse() : checkPayment();
     }
@@ -502,43 +482,15 @@ async function handleNicePackageReturn(req: Request) {
     const { configById } = await getPackagePricingInfo();
     const config = configById[packageId];
     if (!config || !config.isActive || Number(config.price) !== amount) {
-      await col.updateOne(
-        { _id: session._id },
-        {
-          $set: {
-            status: "approve_succeeded_order_failed",
-            failureStage: "create_order_after_approve",
-            failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-            failureMessage: "결제 승인 후 패키지 가격 검증에 실패했습니다.",
-            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-            updatedAt: new Date(),
-          },
-        },
-      );
-      const canceled = await tryAutoCancelAfterApprove(
+      const canceled = await cancelBeforePackageInsert(
         "결제 승인 후 패키지 가격 검증에 실패했습니다.",
-        "create_order_after_approve",
       );
       return canceled ? canceledResponse() : checkPayment();
     }
 
     if (!session.userId || !ObjectId.isValid(String(session.userId))) {
-      await col.updateOne(
-        { _id: session._id },
-        {
-          $set: {
-            status: "approve_succeeded_order_failed",
-            failureStage: "create_order_after_approve",
-            failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-            failureMessage: "결제 승인 후 사용자 정보를 검증하지 못했습니다.",
-            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-            updatedAt: new Date(),
-          },
-        },
-      );
-      const canceled = await tryAutoCancelAfterApprove(
+      const canceled = await cancelBeforePackageInsert(
         "결제 승인 후 사용자 정보를 검증하지 못했습니다.",
-        "create_order_after_approve",
       );
       return canceled ? canceledResponse() : checkPayment();
     }

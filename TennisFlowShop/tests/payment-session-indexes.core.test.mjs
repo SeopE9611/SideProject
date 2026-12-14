@@ -298,11 +298,15 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
           return scenario === "db-error" ? reject(Error("private database error")) : resolve({ db: () => db });
         } } },
         "@/lib/payments/nice/session-evidence": evidence,
+        "@/lib/payments/nice/cancel-events": compileTsModule("lib/payments/nice/cancel-events.ts", {
+          "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
+        }),
         "@/lib/payments/nice/stringing-attempt": signing,
         "@/lib/package-order-ownership": { findBlockingPackageOrderByUserId: async () => null },
         "@/lib/payments/nice/purchase-intent": {
           claimNicePurchase: async () => true,
           releaseDeclinedNicePurchase: async () => true,
+          releaseNicePurchaseClaim: async () => true,
           completeNicePurchase: async (_db, _session, _tid, _orderId, response) => response,
         },
         "@/lib/payments/nice/order-return-recovery": {
@@ -343,7 +347,12 @@ test("패키지 Return은 승인 후 쓰기 결과가 불명확하면 대사 상
           },
           cancelNicePaymentByTid: async () => {
             calls.cancel++;
-            return { resultCode: scenario === "cancel-success" ? "0000" : "9999" };
+            return {
+              resultCode: scenario === "cancel-success" ? "0000" : "9999", tid: "fixture-tid",
+              orderId: "package-fixture", amount: "12000", balanceAmt: "0", status: "canceled",
+              cancels: "[array]", "cancels.0.tid": "fixture-cancel", "cancels.0.amount": "12000",
+              "cancels.0.cancelledAt": "2026-12-14T12:00:00Z",
+            };
           },
           extractNiceCardInfo: () => null,
           extractNiceEasyPayProvider: () => null,

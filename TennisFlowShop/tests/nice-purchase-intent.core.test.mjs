@@ -455,7 +455,9 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
 
   for (const flow of ["rental", "package"]) {
     for (const mode of ["normal", "decline", "unsigned-decline", "pg-lost", "mismatch", "claim-lost",
-      "internal-lost", "completion-lost", "session-lost", "reversal", "legacy-ready", "bad-signature"]) {
+      "internal-lost", "completion-lost", "session-lost", "reversal", "legacy-ready", "bad-signature",
+      ...(flow === "package" ? ["cancel-full", "cancel-lost", "cancel-wrong-order", "cancel-wrong-amount",
+        "cancel-balance", "cancel-no-history", "cancel-save-lost", "cancel-other-claim"] : [])]) {
       const context = flow + "/" + mode;
       const { db, extra, match, rows, loseClaimResponse, setCompleteError } = fixture();
       let user = member;
@@ -463,6 +465,8 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
       let pass;
       let blocking = null;
       let approvals = 0;
+      let cancels = 0;
+      let priceChanged = false;
       let orderWrites = 0;
       let passWrites = 0;
       const sessions = [];
@@ -477,6 +481,7 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
           const row = sessions.find((item) => match(item, filter));
           if (!row) return { acknowledged: true, matchedCount: 0 };
           if (mode === "session-lost" && update.$set.status === "approved") throw Error("세션 저장 실패");
+          if (mode === "cancel-save-lost" && update.$set.niceAutoCancel) throw Error("취소 저장 응답 유실");
           Object.assign(row, update.$set);
           for (const key of Object.keys(update.$unset ?? {})) delete row[key];
           return { acknowledged: true, matchedCount: 1 };
@@ -519,6 +524,7 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
         "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => extra.toss_payment_sessions },
         "@/lib/payments/nice/purchase-intent": intent,
         "@/lib/payments/nice/session-evidence": evidence,
+        "@/lib/payments/nice/cancel-events": cancelEvents,
         "@/lib/payments/nice/stringing-attempt": signing,
         "@/lib/payments/nice/order-return-recovery": compileTsModule("lib/payments/nice/order-return-recovery.ts", {
           "next/headers": { cookies: async () => cookieStore },
@@ -528,7 +534,22 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
         "@/lib/payments/nice/server": {
           createNiceOrderId: () => new ObjectId().toHexString(), buildNiceOrderName: () => "결제",
           extractNiceCardInfo: () => null, extractNiceEasyPayProvider: () => null,
-          cancelNicePaymentByTid: () => assert.fail("자동 취소"),
+          cancelNicePaymentByTid: async ({ tid, orderId }) => {
+            cancels++;
+            assert.ok(mode.startsWith("cancel-"), context);
+            assert.equal(orderWrites + passWrites, 0, context);
+            if (mode === "cancel-lost") throw Error("취소 응답 유실");
+            if (mode === "cancel-other-claim") rows.values().next().value.claim.sessionId = new ObjectId();
+            return {
+              resultCode: "0000", tid, orderId: mode === "cancel-wrong-order" ? "other" : orderId,
+              amount: mode === "cancel-wrong-amount" ? "14000" : "15000",
+              status: "canceled", balanceAmt: mode === "cancel-balance" ? "1000" : "0",
+              ...(mode === "cancel-no-history" ? {} : {
+                cancels: "[array]", "cancels.0.tid": "fixture-cancel", "cancels.0.amount": "15000",
+                "cancels.0.cancelledAt": "2026-12-14T12:00:00Z",
+              }),
+            };
+          },
           approveNicePaymentByTid: async ({ tid, amount }) => {
             approvals++;
             if (mode === "pg-lost") throw Error("승인 응답 유실");
@@ -542,7 +563,7 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
           },
         },
         "@/lib/package-order-ownership": { findBlockingPackageOrderByUserId: async () => blocking },
-        "@/app/features/packages/api/db": { getPackagePricingInfo: async () => ({ configById: { fixture: config, alternate: { ...config, id: "alternate" } } }) },
+        "@/app/features/packages/api/db": { getPackagePricingInfo: async () => ({ configById: { fixture: priceChanged ? { ...config, price: 16000 } : config, alternate: { ...config, id: "alternate" } } }) },
         "@/lib/package-orders/mark-paid": { markPackageOrderPaid: async () => {
           order.status = order.paymentStatus = "결제완료";
           if (mode === "internal-lost") throw Error("이용권 쓰기 실패");
@@ -594,6 +615,28 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
       if (mode === "completion-lost") setCompleteError("before");
       if (mode === "legacy-ready") sessions.forEach((session) => delete session.nicePurchaseIntent);
 
+      if (mode.startsWith("cancel-")) {
+        priceChanged = true;
+        const canceled = await callback(left);
+        const released = mode === "cancel-full";
+        assert.equal(canceled.url.searchParams.get("code"), released
+          ? "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE" : "PAYMENT_PROCESSING_FAILED", context);
+        await callback(left);
+        assert.deepEqual([approvals, cancels, orderWrites, passWrites], [1, 1, 0, 0], context);
+        assert.equal(rows.get(left.purchaseScope).state, released ? "ready" : "claimed", context);
+        const next = await prepare();
+        assert.equal(next.status, released ? 200 : 409, context);
+        if (released) {
+          const purchase = await next.json();
+          assert.notEqual(purchase.purchaseRevision, left.purchaseRevision, context);
+          await callback(right);
+          assert.equal(approvals, 1, context);
+          await callback(purchase);
+          assert.deepEqual([approvals, cancels, orderWrites, passWrites], [2, 1, 1, 1], context);
+        }
+        continue;
+      }
+
       if (mode === "decline") {
         assert.equal((await callback(left)).url.searchParams.get("code"), "APPROVE_FAILED", context);
         assert.equal(rows.get(left.purchaseScope).state, "ready");
@@ -604,6 +647,7 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
       const noApproval = ["bad-signature", "legacy-ready", "claim-lost"].includes(mode);
       assert.equal(approvals, noApproval ? 0 : mode === "decline" ? 2 : 1, context);
       const noOrder = noApproval || ["pg-lost", "mismatch", "unsigned-decline"].includes(mode);
+      assert.equal(cancels, 0, context);
       assert.equal(orderWrites, noOrder ? 0 : 1, context);
       assert.equal(passWrites, flow === "package" && !noOrder && mode !== "internal-lost" ? 1 : 0, context);
       if (noOrder || mode === "internal-lost" && flow === "package") {

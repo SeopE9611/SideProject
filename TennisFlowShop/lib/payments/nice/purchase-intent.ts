@@ -163,7 +163,9 @@ export async function verifiedNiceServiceOrder(
     const depositReturned = order.paymentStatus === "부분취소" && deposit?.status === "completed" &&
       deposit.provider === "nicepay" && deposit.tid === paymentKey && deposit.pgStatus === "partialcanceled" &&
       deposit.amount > 0 && deposit.amount === order.amount?.deposit && parsePaymentEventDate(order.depositRefundedAt);
-    const paid = ["paid", "out", "returned"].includes(order.status) && !isExternallyCanceledPayment(order) && (order.paymentStatus === "결제완료" || depositReturned);
+    const paid = ["paid", "out", "returned"].includes(order.status) && !isExternallyCanceledPayment({
+      paymentStatus: order.paymentStatus, paymentInfo: order.paymentInfo, paymentNiceSync: order.paymentNiceSync,
+    }) && (order.paymentStatus === "결제완료" || depositReturned);
     const reversalOrder = order.status === "canceled" && order.cancelRequest?.status === "approved"
       ? { ...order, status: "취소" } : order;
     if (!paid && !reversed(reversalOrder)) return null;
@@ -179,7 +181,9 @@ export async function verifiedNiceServiceOrder(
     ...filter, "meta.niceOrderId": niceOrderId, "packageInfo.id": session.packagePayload.packageId, totalPrice: amount,
   }, majority);
   if (!order || pending(order) ||
-    (!(order.paymentStatus === "결제완료" && order.status === "결제완료" && !isExternallyCanceledPayment(order)) && !reversed(order))) return null;
+    (!(order.paymentStatus === "결제완료" && order.status === "결제완료" && !isExternallyCanceledPayment({
+      paymentStatus: order.paymentStatus, paymentInfo: order.paymentInfo, paymentNiceSync: order.paymentNiceSync,
+    })) && !reversed(order))) return null;
   const pass = await db.collection("service_passes").findOne({
     orderId: order._id, userId: owner, orderItemId: `package:${order.packageInfo.id}:${order.packageInfo.sessions}`,
   }, majority);
@@ -286,7 +290,11 @@ function claimOwner(session: TossPaymentSession, tid: string) {
   return { ...terms, "claim.sessionId": session._id, "claim.orderId": session.niceOrderId, "claim.tid": tid };
 }
 
-export async function releaseDeclinedNicePurchase(db: Db, session: TossPaymentSession, tid: string) {
+export function releaseDeclinedNicePurchase(db: Db, session: TossPaymentSession, tid: string) {
+  return releaseNicePurchaseClaim(db, session, tid);
+}
+
+export async function releaseNicePurchaseClaim(db: Db, session: TossPaymentSession, tid: string) {
   const owner = claimOwner(session, tid);
   if (!owner) return false;
   const result = await slots(db).updateOne({ ...owner, state: "claimed" },
