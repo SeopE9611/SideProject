@@ -9,6 +9,7 @@ import type {
 export const TRANSPARENCY_DOCUMENT_COLLECTION_NAME = "transparency_documents";
 export type MongoTransparencyDocument = {
   _id: ObjectId;
+  viewCount?: number;
   slug: string;
   title: string;
   category: TransparencyCategory;

@@ -47,6 +47,7 @@ function conflict(error: unknown): "slug_conflict" | "document_duplicate" | null
 const serialize = (document: MongoTransparencyDocument) => ({
   ...document,
   _id: undefined,
+  viewCount: undefined,
   id: document._id.toHexString(),
   createdAt: document.createdAt.toISOString(),
   updatedAt: document.updatedAt.toISOString(),

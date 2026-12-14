@@ -8,6 +8,7 @@ import type {
 export const GALLERY_ITEM_COLLECTION_NAME = "gallery_items";
 export type MongoGalleryItemDocument = {
   _id: ObjectId;
+  viewCount?: number;
   slug: string;
   title: string;
   category: string;

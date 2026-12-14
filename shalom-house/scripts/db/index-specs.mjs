@@ -1,4 +1,7 @@
 export const RUNTIME_INDEX_SPECS = {
+  content_view_dedup: [
+    { name: "content_view_dedup_expires_ttl", keys: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } },
+  ],
   admin_users: [
     { name: "admin_users_normalized_email_unique", keys: { normalizedEmail: 1 }, options: { unique: true } },
     { name: "admin_users_management_list", keys: { status: 1, role: 1, displayName: 1, _id: 1 }, options: {} },
@@ -124,6 +127,7 @@ export const RUNTIME_INDEX_SPECS = {
 };
 
 export const INDEX_COLLECTION_GROUPS = {
+  contentViews: ["content_view_dedup"],
   adminAuth: ["admin_users", "admin_sessions", "admin_login_attempts", "admin_user_audit_events"],
   donation: ["donors", "donations", "donor_audit_events", "donation_audit_events"],
   facilitySpace: ["facility_spaces", "facility_space_audit_events"],
