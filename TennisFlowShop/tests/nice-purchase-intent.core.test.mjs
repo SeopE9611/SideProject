@@ -816,6 +816,7 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
   for (const flow of ["rental", "package"]) {
     for (const mode of ["normal", "decline", "unsigned-decline", "pg-lost", "mismatch", "claim-lost",
       "internal-lost", "completion-lost", "session-lost", "reversal", "legacy-ready", "bad-signature",
+      ...(flow === "rental" ? ["stringing-options"] : []),
       ...(flow === "package" ? ["cancel-full", "cancel-lost", "cancel-wrong-order", "cancel-wrong-amount",
         "cancel-balance", "cancel-no-history", "cancel-save-lost", "cancel-other-claim"] : [])]) {
       const context = flow + "/" + mode;
@@ -863,6 +864,7 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
         has: (name) => name === "accessToken" && Boolean(user) };
       const auth = { verifyAccessToken: (token) => ({ sub: token }) };
       const dependencies = {
+        "@/app/features/rentals/api/rental-stringing-options": compileTsModule("app/features/rentals/api/rental-stringing-options.ts"),
         "next/server": { NextResponse },
         "next/headers": { cookies: async () => cookieStore },
         "@/lib/auth.utils": auth,
@@ -877,7 +879,7 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
             "../refund-bank-catalog": { getRefundBankCatalogLabel: () => "테스트 은행", isRefundBankCode: () => true },
           }).RefundAccountSchema },
         "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
-        "@/lib/public-visibility": { racketVisibilityFilterFor: () => ({}) },
+        "@/lib/public-visibility": { racketVisibilityFilterFor: () => ({}), productVisibilityFilterFor: () => ({}) },
         "@/lib/public-visibility-viewer": {
           getVisibilityViewerFromCookies: async () => ({}), getVisibilityViewerFromUserId: async () => ({}),
         },
@@ -943,9 +945,9 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
       };
       const { POST } = compileTsModule(`app/api/payments/nice/${flow}/prepare/route.ts`, dependencies);
       const { GET } = compileTsModule(`app/api/payments/nice/${flow}/return/route.ts`, dependencies);
-      const prepare = (headers = {}, packageId = "fixture") => POST(new Request("https://example.invalid/prepare", {
+      const prepare = (headers = {}, packageId = "fixture", stringing) => POST(new Request("https://example.invalid/prepare", {
         method: "POST", headers: { "Nice-Purchase-Start": "1", "Nice-Purchase-Proof": proof, ...headers },
-        body: JSON.stringify(flow === "rental" ? { racketId: String(racket), days: 7,
+        body: JSON.stringify(flow === "rental" ? { racketId: String(racket), days: 7, stringing,
           refundAccount: { bank: "fixture", holder: "예금주", account: "1234567890" } }
           : { packageId, serviceInfo: { name: "구매자", phone: "01012345678", email: "buyer@example.invalid" } }),
       }));
@@ -957,6 +959,35 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
         })));
         return { response, url: new URL(response.headers.get("location")) };
       };
+      if (mode === "stringing-options") {
+        const selected = { requested: true, stringId: String(new ObjectId()) };
+        const product = { price: 1000, mountingFee: 1000, inventory: { stock: 5 }, gaugeInventories: [] };
+        extra.products = { findOne: async () => product };
+        const before = await prepare({}, undefined, selected);
+        assert.equal(before.status, 200);
+        const legacy = await before.json();
+        product.gaugeInventories = [{ value: "1.25", stock: 5 }, { value: "1.30", stock: 5 }];
+        assert.equal((await callback(legacy)).url.searchParams.get("code"), "PAYMENT_PROCESSING_FAILED");
+        assert.equal(store.claims, 0);
+        assert.equal(approvals, 0);
+        assert.equal((await prepare({}, undefined, selected)).status, 400);
+        assert.equal((await prepare({}, undefined, { ...selected, selectedGauge: "missing" })).status, 400);
+
+        const first = await prepare({}, undefined, { ...selected, selectedGauge: " 1.25 " });
+        assert.equal(first.status, 200);
+        const left = await first.json();
+        const row = sessions.find((session) => session.niceOrderId === left.nice.orderId);
+        assert.equal(row.rentalPayload.stringing.selectedGauge, "1.25");
+        assert.deepEqual(row.nicePurchaseIntent, { scope: left.purchaseScope, revision: left.purchaseRevision });
+        const oldFingerprint = rows.get(left.purchaseScope).fingerprint;
+        const second = await prepare({}, undefined, { ...selected, selectedGauge: "1.30" });
+        assert.equal(second.status, 200);
+        const right = await second.json();
+        assert.equal(right.purchaseScope, left.purchaseScope);
+        assert.notEqual(right.purchaseRevision, left.purchaseRevision);
+        assert.notEqual(rows.get(right.purchaseScope).fingerprint, oldFingerprint);
+        continue;
+      }
       if (mode === "normal") {
         user = null;
         if (flow === "package") assert.equal((await prepare()).status, 401);

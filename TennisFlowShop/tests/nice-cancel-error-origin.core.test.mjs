@@ -21,7 +21,7 @@ function fixture(t, route, scenario = {}) {
   }
   const document = {
     _id: new ObjectId(id), orderId: "mock-order", status: route === "deposit" ? "returned" : "pending",
-    paymentStatus: "결제완료", paymentInfo: { provider: "nicepay", tid: "mock-tid", total: 10000 },
+    paymentStatus: "결제완료", paymentInfo: { provider: "nicepay", tid: "mock-tid", total: 10000, rawSummary: { orderId: "mock-order", totalAmount: 10000 } },
     amount: { deposit: 5000 }, cancelRequest: { status: "requested" }, items: [],
   };
   if (scenario.localPaymentStatus) document.paymentInfo.status = scenario.localPaymentStatus;
@@ -50,8 +50,9 @@ function fixture(t, route, scenario = {}) {
       }
       updates.push(structuredClone(update));
       for (const [key, value] of Object.entries(update.$set ?? {})) setPath(key, value);
+      if (update.$unset?.["cancelRequest.pgCancelClaim.requestStartedAt"]) delete document.cancelRequest.pgCancelClaim.requestStartedAt;
       if (update.$push?.history) histories.push(update.$push.history);
-      return { matchedCount: 1, modifiedCount: 1 };
+      return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
     },
   };
   const empty = {
@@ -83,6 +84,9 @@ function fixture(t, route, scenario = {}) {
     "@/lib/orders/cancel-finalization": { isExternallyCanceledPayment: (doc) => doc.paymentStatus === "결제취소" && doc.paymentInfo?.status === "canceled" },
     "@/lib/orders/cancel-refund-policy": { isAdminCancelableOrderStatus: () => true, isAdminForceCancelRequired: () => false },
     "@/lib/passes.service": { revertConsumption: async () => {} },
+    "@/lib/payments/nice/cancel-events": compileTsModule("lib/payments/nice/cancel-events.ts", {
+      "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
+    }),
     "@/lib/points.service": { grantPoints: async () => {}, deductPoints: async () => {} },
     "@/lib/risk/recordCancelRefundSignal": { buildCancelRefundSubject: () => ({}), recordCancelRefundSignal: async () => {} },
     "@/lib/payments/nice/server": {
@@ -91,7 +95,11 @@ function fixture(t, route, scenario = {}) {
         calls.get.push(params);
         if (calls.get.length === 1 && scenario.beforeError) throw scenario.beforeError;
         if (calls.get.length === 2 && scenario.afterError) throw scenario.afterError;
-        return calls.get.length === 1 ? { resultCode: "0000", status: "paid", tid: "mock-tid", orderId: "mock-order", amount: "10000", balanceAmt: "10000", ...scenario.pgRaw } : { resultCode: "0000", status: "partialcanceled", balanceAmt: "5000" };
+        return calls.get.length === 1 ? { resultCode: "0000", status: "paid", tid: "mock-tid", orderId: "mock-order", amount: "10000", balanceAmt: "10000", ...scenario.pgRaw } : route === "rental"
+          ? { resultCode: "0000", status: "canceled", tid: "mock-tid", orderId: "mock-order", amount: "10000", balanceAmt: "0",
+              cancels: "[array]", "cancels.0.tid": "cancel-event", "cancels.0.amount": "10000",
+              "cancels.0.cancelledAt": "2026-12-19T12:00:00Z", ...scenario.afterRaw }
+          : { resultCode: "0000", status: "partialcanceled", balanceAmt: "5000" };
       },
       cancelNicePaymentByTid: async (params) => {
         calls.cancel.push(params);
@@ -282,5 +290,20 @@ for (const cancelCode of ["2001", "2211"]) {
     const f = fixture(t, "order", { cancelCode });
     assert.equal((await f.run()).response.status, 200);
     assert.equal(f.calls.transactions, 1);
+  });
+}
+
+for (const afterRaw of [
+  { status: "partialcanceled", balanceAmt: "5000", "cancels.0.amount": "5000" },
+  { cancels: undefined }, { tid: "other" }, { orderId: "other" }, { amount: "9000" },
+]) {
+  test("대여 전체 취소의 불완전한 거래 근거로 업무를 취소하지 않는다: " + JSON.stringify(afterRaw), async (t) => {
+    const f = fixture(t, "rental", { afterRaw });
+    assert.equal((await f.run()).body.errorCode, "NICE_CANCEL_NEEDS_RECONCILIATION");
+    assert.equal(f.calls.transactions, 0);
+    assert.equal(f.document.paymentStatus, "결제완료");
+    await f.run();
+    assert.equal(f.calls.cancel.length, 1);
+    assert.equal(f.calls.transactions, 0);
   });
 }

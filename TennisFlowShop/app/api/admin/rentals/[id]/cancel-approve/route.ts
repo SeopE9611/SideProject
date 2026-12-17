@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import clientPromise from "@/lib/mongodb";
 import { requireAdmin } from "@/lib/admin.guard";
 import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
+import { normalizeNiceCancelHistory, verifiedNiceCancelEvents } from "@/lib/payments/nice/cancel-events";
 import { grantPoints } from "@/lib/points.service";
 import { appendAdminAudit } from "@/lib/admin/appendAdminAudit";
 import {
@@ -30,10 +31,19 @@ function normalizeNiceStatus(value: unknown) {
 }
 
 function isNiceCancelConfirmed(rental: any) {
+  const info = rental?.paymentInfo;
+  const sync = info?.niceSync;
+  const amount = info?.total;
+
   return (
     rental?.paymentStatus === "결제취소" &&
     normalizeNiceStatus(rental?.paymentInfo?.status) === "canceled" &&
-    normalizeNiceStatus(rental?.paymentInfo?.niceSync?.pgStatus) === "canceled"
+    normalizeNiceStatus(sync?.pgStatus) === "canceled" &&
+    typeof info?.tid === "string" && Boolean(info.tid) && sync.originalTid === info.tid &&
+    typeof info.rawSummary?.orderId === "string" && Boolean(info.rawSummary.orderId) &&
+    sync.originalOrderId === info.rawSummary.orderId && info.rawSummary.totalAmount === amount &&
+    Number.isSafeInteger(amount) && amount > 0 &&
+    Boolean(verifiedNiceCancelEvents(sync.cancelHistory, amount, "canceled")?.length)
   );
 }
 
@@ -167,7 +177,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     const rentals = guard.db.collection("rental_orders");
     const _id = new ObjectId(id);
-    let existing: any = await rentals.findOne({ _id });
+    let existing: any = await rentals.findOne({ _id }, { readConcern: { level: "majority" } });
     if (!existing)
       return NextResponse.json({ ok: false, message: "대여를 찾을 수 없습니다." }, { status: 404 });
 
@@ -228,26 +238,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         {
           _id,
           "cancelRequest.status": { $in: ["requested", "approved"] },
-          $and: [
+          "cancelRequest.pgCancelClaim.status": cancel.pgCancelClaim?.status ?? { $exists: false },
+          $or: [
+            { "cancelRequest.pgCancelClaim.status": { $ne: "processing" } },
             {
+              "cancelRequest.pgCancelClaim.status": "processing",
               $or: [
-                { "cancelRequest.pgCancelClaim.status": { $ne: "processing" } },
+                { "cancelRequest.pgCancelClaim.claimExpiresAt": { $lte: claimedAt } },
                 {
-                  "cancelRequest.pgCancelClaim.status": "processing",
-                  $or: [
-                    { "cancelRequest.pgCancelClaim.claimExpiresAt": { $lte: claimedAt } },
-                    {
-                      "cancelRequest.pgCancelClaim.claimExpiresAt": { $exists: false },
-                      "cancelRequest.pgCancelClaim.claimedAt": { $lte: legacyClaimStaleBefore },
-                    },
-                  ],
+                  "cancelRequest.pgCancelClaim.claimExpiresAt": { $exists: false },
+                  "cancelRequest.pgCancelClaim.claimedAt": { $lte: legacyClaimStaleBefore },
                 },
-              ],
-            },
-            {
-              $or: [
-                { paymentStatus: { $ne: "결제취소" } },
-                { "paymentInfo.niceSync.pgStatus": { $nin: ["canceled", "cancelled"] } },
               ],
             },
           ],
@@ -262,11 +263,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             "cancelRequest.pgCancelClaim.cancelOrderId": claimCancelOrderId,
           },
         },
-        { returnDocument: "after" },
+        { returnDocument: "after", writeConcern: { w: "majority" } },
       );
       const claimed = claimResult && "value" in claimResult ? claimResult.value : claimResult;
       if (!claimed) {
-        const latest: any = await rentals.findOne({ _id });
+        const latest: any = await rentals.findOne({ _id }, { readConcern: { level: "majority" } });
         if (latest?.cancelRequest?.status === "rejected") {
           return NextResponse.json(
             {
@@ -305,7 +306,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         let cancelPostPending = false;
         const cancelOrderId: string | null = claimCancelOrderId;
         let pgStatus = "";
-        let pgBalanceAmount = 0;
+        let pgBalanceAmount: number | null = null;
         let cancelAmount = 0;
         const originalOrderId = String(existing.paymentInfo?.rawSummary?.orderId ?? "").trim();
         const handleUnsettledAmountShortage = async (resultMsg: string) => {
@@ -338,7 +339,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
                   manualActionReason: "unsettled_amount_shortage",
                 },
               },
+              $unset: { "cancelRequest.pgCancelClaim.requestStartedAt": "" },
             },
+            { writeConcern: { w: "majority" } },
           );
           return NextResponse.json(
             {
@@ -369,75 +372,79 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           );
         };
 
+        const amount = existing.paymentInfo?.total;
+        const owner = {
+          _id,
+          "cancelRequest.status": { $in: ["requested", "approved"] },
+          "cancelRequest.pgCancelClaim.status": "processing",
+          "cancelRequest.pgCancelClaim.token": claimToken,
+          "paymentInfo.provider": existing.paymentInfo?.provider,
+          "paymentInfo.tid": tid,
+          "paymentInfo.total": amount,
+          "paymentInfo.rawSummary.orderId": originalOrderId,
+          "paymentInfo.rawSummary.totalAmount": amount,
+        };
+        const majority = { writeConcern: { w: "majority" as const } };
+        const checkOnly = Boolean(existing.cancelRequest?.pgCancelClaim?.requestStartedAt) ||
+          Boolean(existing.paymentStatus === "결제취소" || normalizeNiceStatus(existing.paymentInfo?.niceSync?.pgStatus) === "canceled") ||
+          ["processing", "needs_reconciliation", "pg_canceled"].includes(cancel.pgCancelClaim?.status);
         try {
-          const pgRaw = await getNicePaymentByTid({ tid, clientKey, secretKey });
-          const lookupCode = String(pgRaw.resultCode ?? pgRaw.ResultCode ?? "").trim();
-          if (lookupCode && lookupCode !== "0000") {
-            throw Object.assign(new Error(String(pgRaw.resultMsg ?? "NICE 상태 조회 실패")), {
-              beforeCancel: true,
-            });
+          if (existing.paymentInfo?.tid !== tid || !Number.isSafeInteger(amount) || amount <= 0 ||
+            existing.paymentInfo?.rawSummary?.totalAmount !== amount || !originalOrderId) {
+            throw new Error("NICE 원승인 거래를 확인할 수 없습니다.");
           }
+          const lookup = async () => {
+            const raw = await getNicePaymentByTid({ tid, clientKey, secretKey });
+            if (String(raw.resultCode ?? raw.ResultCode ?? "").trim() !== "0000") {
+              throw Object.assign(new Error("NICE 거래 조회에 실패했습니다."), { operation: "lookup" });
+            }
+            return raw;
+          };
+          const expected = { tid, orderId: originalOrderId, amount };
+          const pgRaw = await lookup();
           pgStatus = normalizeNiceStatus(pgRaw.status ?? pgRaw.Status);
-          pgBalanceAmount = Math.floor(Number(pgRaw.balanceAmt ?? 0));
-          const localAmount = Math.floor(Number(existing.paymentInfo?.total ?? 0));
-          let successRaw = pgRaw;
-          let resultCode = lookupCode || "0000";
-          let resultMsg = String(pgRaw.resultMsg ?? pgRaw.ResultMsg ?? "").trim();
-          cancelAmount = Math.max(0, Math.floor(Number(pgRaw.cancAmt ?? pgRaw.cancelAmount ?? 0)));
+          let evidence = normalizeNiceCancelHistory(pgRaw, expected);
+          pgBalanceAmount = evidence.history.balanceAmount;
+          let resultMsg = "";
 
           if (pgStatus !== "canceled") {
-            if (pgStatus !== "paid" && pgStatus !== "partialcanceled") {
-              throw Object.assign(new Error("NICE 결제 상태가 취소 가능한 상태가 아닙니다."), {
-                beforeCancel: true,
-              });
+            if (checkOnly) throw Object.assign(new Error("기존 NICE 취소 결과 확인이 필요합니다."), { afterCancel: true });
+            if ((pgStatus !== "paid" && pgStatus !== "partialcanceled") ||
+              !verifiedNiceCancelEvents(evidence.history, amount, pgStatus) ||
+              pgBalanceAmount === null || pgBalanceAmount <= 0) {
+              throw new Error("NICE 거래의 취소 가능 잔액과 이력을 확인할 수 없습니다.");
             }
-            cancelAmount = pgBalanceAmount > 0 ? pgBalanceAmount : pgStatus === "paid" ? localAmount : 0;
-            if (!Number.isFinite(cancelAmount) || cancelAmount <= 0) {
-              throw Object.assign(new Error("NICE 취소 금액을 확인할 수 없습니다."), {
-                beforeCancel: true,
-              });
+            cancelAmount = pgBalanceAmount;
+            const started = await rentals.updateOne(owner, {
+              $set: { "cancelRequest.pgCancelClaim.requestStartedAt": new Date() },
+            }, majority);
+            if (!started.acknowledged || started.matchedCount !== 1) {
+              throw new Error("NICE 취소 요청의 선점을 확인할 수 없습니다.");
             }
             cancelCalled = true;
             cancelPostPending = true;
-            successRaw = await cancelNicePaymentByTid({
-              tid,
-              orderId: cancelOrderId,
-              cancelAmt: cancelAmount,
-              reason: "관리자 대여 취소 승인 처리",
-              clientKey,
-              secretKey,
+            const canceled = await cancelNicePaymentByTid({
+              tid, orderId: cancelOrderId, cancelAmt: cancelAmount,
+              reason: "관리자 대여 취소 승인 처리", clientKey, secretKey,
             });
             cancelPostPending = false;
-            resultCode = String(successRaw.resultCode ?? successRaw.ResultCode ?? "").trim();
-            resultMsg = String(successRaw.resultMsg ?? successRaw.ResultMsg ?? "").trim();
+            const resultCode = String(canceled.resultCode ?? canceled.ResultCode ?? "").trim();
+            resultMsg = String(canceled.resultMsg ?? canceled.ResultMsg ?? "").trim();
             if (resultCode === "2026") return handleUnsettledAmountShortage(resultMsg);
-            if (!new Set(["0000", "2001", "2211"]).has(resultCode)) {
-              await rentals.updateOne(
-                { _id, "cancelRequest.pgCancelClaim.token": claimToken },
-                {
-                  $set: {
-                    "cancelRequest.pgCancelClaim.status": "failed",
-                    "cancelRequest.pgCancelClaim.updatedAt": new Date(),
-                  },
-                },
-              );
-              return NextResponse.json(
-                {
-                  ok: false,
-                  errorCode: "NICE_CANCEL_FAILED",
-                  message: resultMsg || "NICE 결제 취소가 완료되지 않았습니다.",
-                },
-                { status: 400 },
-              );
+            // 취소 응답의 주문번호는 취소 요청 번호일 수 있어 원승인 거래를 다시 조회한다.
+            const confirmed = await lookup();
+            if (normalizeNiceStatus(confirmed.status ?? confirmed.Status) !== "canceled") {
+              throw new Error("NICE 전체 취소 상태를 확인할 수 없습니다.");
             }
+            evidence = normalizeNiceCancelHistory(confirmed, expected);
+          }
+          if (!verifiedNiceCancelEvents(evidence.history, amount, "canceled")?.length) {
+            throw Object.assign(new Error("NICE 전체 취소 이력을 확인할 수 없습니다."), { afterCancel: true });
           }
 
           const persistedAt = new Date();
-          const canceledAt =
-            String(successRaw.canceledAt ?? successRaw.cancelledAt ?? successRaw.cancelDate ?? "").trim() ||
-            persistedAt.toISOString();
           const persisted = await rentals.updateOne(
-            { _id, "cancelRequest.pgCancelClaim.token": claimToken },
+            owner,
             {
               $set: {
                 paymentStatus: "결제취소",
@@ -452,11 +459,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
                   pgStatus: "canceled",
                   manualActionRequired: false,
                   manualActionReason: null,
-                  resultCode: resultCode || "0000",
+                  resultCode: "0000",
                   resultMsg: resultMsg || null,
-                  canceledAt,
-                  cancelAmount,
+                  canceledAt: evidence.canceledAt,
+                  cancelAmount: evidence.cancelAmount ?? cancelAmount,
+                  originalTid: tid,
                   originalOrderId,
+                  cancelHistory: evidence.history,
                   cancelOrderId,
                 },
                 "cancelRequest.pgCancelClaim.status": "pg_canceled",
@@ -464,8 +473,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               },
               $unset: { "cancelRequest.pgCancelBlocked": "" },
             },
+            majority,
           );
-          if (!persisted.modifiedCount) {
+          if (!persisted.acknowledged || persisted.matchedCount !== 1) {
             throw Object.assign(new Error("PG 취소 성공 상태를 대여에 저장하지 못했습니다."), {
               afterCancel: true,
             });
@@ -477,7 +487,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               String(error?.resultMsg ?? error?.message ?? "").trim(),
             );
           }
-          const reconciliation = cancelCalled || error?.afterCancel;
+          const reconciliation = checkOnly || cancelCalled || pgStatus === "canceled" || error?.afterCancel;
           const lookupFailed = error?.operation === "lookup";
           await rentals.updateOne(
             { _id, "cancelRequest.pgCancelClaim.token": claimToken },
@@ -522,7 +532,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             "취소 요청 상태가 변경되어 승인할 수 없습니다.",
           );
         }
-        if (normalizedProvider === "nicepay" && !isNiceCancelConfirmed(current)) {
+        if (String(current.paymentInfo?.provider ?? "").trim().toLowerCase() === "nicepay" && !isNiceCancelConfirmed(current)) {
           throw new RentalCancelFinalizationError(
             "PG_CANCEL_NOT_CONFIRMED",
             "PG 결제 취소가 확인되지 않아 후처리할 수 없습니다.",
