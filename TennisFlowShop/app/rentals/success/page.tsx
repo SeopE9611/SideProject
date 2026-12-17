@@ -1,3 +1,5 @@
+import { ClearNicePurchaseOnSuccess } from "@/lib/payments/nice/purchase-browser-proof";
+import { verifiedNiceServiceIntent } from "@/lib/payments/nice/purchase-intent";
 import RentalsSuccessClient from "@/app/rentals/success/_components/RentalsSuccessClient";
 import BackButtonGuard from "@/app/rentals/success/_components/BackButtonGuard";
 import LoginGate from "@/components/system/LoginGate";
@@ -223,10 +225,14 @@ export default async function Page({
 
   if (!isMemberOwner && !isGuestOwner) return notFound();
 
+  const intent = (isMemberOwner || (!ownerUserId && !accessPayload?.sub && isGuestOwner))
+    ? await verifiedNiceServiceIntent(db, "rental_order", ownerUserId, id, rental.paymentInfo?.rawSummary?.orderId).catch(() => undefined)
+    : undefined;
   const data = await getData(db, id, rental);
   return (
     <>
       <BackButtonGuard />
+      <ClearNicePurchaseOnSuccess flow="rental_order" intent={intent} />
       <RentalsSuccessClient
         data={{
           ...data,

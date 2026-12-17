@@ -1,3 +1,5 @@
+import { hasGuestRentalCookieAccess } from "@/lib/auth/guest-resource-access.server";
+import { NICE_PURCHASE_CHECK_MESSAGE, nicePurchaseReceiptCookie, prepareNicePurchase } from "@/lib/payments/nice/purchase-intent";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import clientPromise from "@/lib/mongodb";
 import { RefundAccountSchema } from "@/lib/cancel-request/refund-account";
@@ -197,6 +199,25 @@ export async function POST(req: Request) {
     const returnUrl = `${resolveAppUrl()}/api/payments/nice/rental/return`;
 
     await ensureTossPaymentSessionIndexes(db);
+    const rentalPayload = {
+      ...(parsed.data as any),
+      payment: { method: "nicepay" },
+      pointsToUse: pointsUsed,
+      guestInfo: parsed.data.guestInfo ?? null,
+    };
+    const nicePurchaseIntent = await prepareNicePurchase(db, {
+      flow: "rental_order", userId: userId, amount, payload: rentalPayload,
+      guestProof: req.headers.get("Nice-Purchase-Proof"),
+      completionReceipt: cookieStore.get(nicePurchaseReceiptCookie("rental_order"))?.value,
+      previousRevision: req.headers.get("Nice-Purchase-Revision"),
+      previousScope: req.headers.get("Nice-Purchase-Scope"),
+      startNew: req.headers.get("Nice-Purchase-Start") === "1",
+      hasGuestOrderAccess: (id) => hasGuestRentalCookieAccess(cookieStore, id),
+    }).catch(() => null);
+    if (!nicePurchaseIntent) return NextResponse.json({
+      success: false, code: "PAYMENT_PROCESSING_FAILED", error: NICE_PURCHASE_CHECK_MESSAGE,
+    }, { status: 409 });
+
     const now = new Date();
     await tossPaymentSessions(db).insertOne({
       provider: "nicepay",
@@ -204,12 +225,8 @@ export async function POST(req: Request) {
       amount,
       status: "ready",
       flowType: "rental_order",
-      rentalPayload: {
-        ...(parsed.data as any),
-        payment: { method: "nicepay" },
-        pointsToUse: pointsUsed,
-        guestInfo: parsed.data.guestInfo ?? null,
-      },
+      rentalPayload,
+      nicePurchaseIntent,
       userId,
       guestInfo: parsed.data.guestInfo ?? null,
       nicePrepared: {
@@ -225,6 +242,8 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
+      purchaseRevision: nicePurchaseIntent.revision,
+      purchaseScope: nicePurchaseIntent.scope,
       nice: { clientId, orderId: niceOrderId, amount, goodsName, returnUrl },
     });
   } catch (error: any) {

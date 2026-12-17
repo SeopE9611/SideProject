@@ -1,3 +1,5 @@
+import { ClearNicePurchaseOnSuccess } from "@/lib/payments/nice/purchase-browser-proof";
+import { verifiedNiceServiceIntent } from "@/lib/payments/nice/purchase-intent";
 import BackButtonGuard from "@/app/checkout/success/_components/BackButtonGuard";
 import {
   getCustomerTransactionPaymentStatusLabel,
@@ -450,9 +452,13 @@ export default async function PackageSuccessPage({
   });
   const lookupHref = "/mypage?tab=passes";
 
+  const intent = packageOrderUserId?.equals(viewerObjectId)
+    ? await verifiedNiceServiceIntent(db, "package_order", viewerUserId, packageOrderId, packageOrder.paymentInfo?.rawSummary?.orderId).catch(() => undefined)
+    : undefined;
   return (
     <>
       <BackButtonGuard />
+      <ClearNicePurchaseOnSuccess flow="package_order" intent={intent} />
       <div className="min-h-full bg-background">
         <div className="border-b border-border bg-background text-foreground">
           <SiteContainer className="py-8 bp-md:py-12">

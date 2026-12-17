@@ -1,3 +1,4 @@
+import { NICE_PURCHASE_CHECK_MESSAGE, nicePurchaseReceiptCookie, prepareNicePurchase } from "@/lib/payments/nice/purchase-intent";
 import { getPackagePricingInfo } from "@/app/features/packages/api/db";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import clientPromise from "@/lib/mongodb";
@@ -112,6 +113,27 @@ export async function POST(req: Request) {
     const goodsName = buildNiceOrderName([{ name: config.name, quantity: 1 }]);
     const returnUrl = `${resolveAppUrl()}/api/payments/nice/package/return`;
 
+    const packagePayload = {
+      packageId: config.id,
+      serviceInfo: {
+        name,
+        phone,
+        email,
+        serviceRequest,
+      },
+    };
+    const nicePurchaseIntent = await prepareNicePurchase(db, {
+      flow: "package_order", userId: String(userId), amount, payload: packagePayload,
+      guestProof: null,
+      completionReceipt: cookieStore.get(nicePurchaseReceiptCookie("package_order"))?.value,
+      previousRevision: req.headers.get("Nice-Purchase-Revision"),
+      previousScope: req.headers.get("Nice-Purchase-Scope"),
+      startNew: req.headers.get("Nice-Purchase-Start") === "1",
+    }).catch(() => null);
+    if (!nicePurchaseIntent) return NextResponse.json({
+      success: false, code: "PAYMENT_PROCESSING_FAILED", error: NICE_PURCHASE_CHECK_MESSAGE,
+    }, { status: 409 });
+
     const now = new Date();
     await tossPaymentSessions(db).insertOne({
       provider: "nicepay",
@@ -120,15 +142,8 @@ export async function POST(req: Request) {
       status: "ready",
       flowType: "package_order",
       userId: String(userId),
-      packagePayload: {
-        packageId: config.id,
-        serviceInfo: {
-          name,
-          phone,
-          email,
-          serviceRequest,
-        },
-      },
+      packagePayload,
+      nicePurchaseIntent,
       nicePrepared: {
         clientId,
         orderId: niceOrderId,
@@ -142,6 +157,8 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
+      purchaseRevision: nicePurchaseIntent.revision,
+      purchaseScope: nicePurchaseIntent.scope,
       nice: {
         clientId,
         orderId: niceOrderId,

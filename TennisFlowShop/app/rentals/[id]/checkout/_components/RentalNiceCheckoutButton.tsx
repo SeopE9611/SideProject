@@ -1,5 +1,7 @@
 "use client";
 
+import { getNicePurchaseAttemptHeaders, rememberNicePurchase, getNicePurchaseBrowserProof } from "@/lib/payments/nice/purchase-browser-proof";
+
 import { Button } from "@/components/ui/button";
 import { requestNicePayWithRootScrollGuard } from "@/lib/payments/nice/client-scroll-lock";
 import { CreditCard, Loader2 } from "lucide-react";
@@ -16,6 +18,8 @@ declare global {
 const NICEPAY_SCRIPT_SRC = "https://pay.nicepay.co.kr/v1/js/";
 
 type NicePrepareResponse = {
+  purchaseScope?: string;
+  purchaseRevision?: string;
   success: boolean;
   nice?: {
     clientId: string;
@@ -131,7 +135,11 @@ export default function RentalNiceCheckoutButton({
     try {
       const prepRes = await fetch("/api/payments/nice/rental/prepare", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...getNicePurchaseAttemptHeaders("rental_order"),
+          "Nice-Purchase-Proof": await getNicePurchaseBrowserProof(),
+        },
         body: JSON.stringify(payload),
       });
 
@@ -140,6 +148,7 @@ export default function RentalNiceCheckoutButton({
         onSuccessNavigationAbort?.();
         throw new Error(prepJson?.error || "카드/간편결제 준비에 실패했습니다.");
       }
+      rememberNicePurchase("rental_order", prepJson.purchaseScope, prepJson.purchaseRevision);
 
       if (typeof window.AUTHNICE?.requestPay !== "function") {
         onSuccessNavigationAbort?.();
