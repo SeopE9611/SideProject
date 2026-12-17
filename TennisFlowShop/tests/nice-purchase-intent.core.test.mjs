@@ -28,6 +28,7 @@ function fixture() {
   const rows = new Map();
   let loseClaim = false;
   let completeError;
+  let releaseError;
   const extra = {};
   function match(row, filter) {
     return row && Object.entries(filter).every(([path, expected]) => {
@@ -56,6 +57,7 @@ function fixture() {
         }
         if (!match(row, filter)) return { acknowledged: true, matchedCount: 0 };
         if (update.$set?.state === "completed" && completeError === "before") throw Error("완료 저장 실패");
+        if (update.$unset?.claim !== undefined && releaseError) throw Error("선점 해제 실패");
         Object.assign(row, update.$set);
         if (update.$set?.state === "completed" && completeError === "after") throw Error("완료 응답 유실");
         for (const key of Object.keys(update.$unset ?? {})) delete row[key];
@@ -65,6 +67,7 @@ function fixture() {
     };
   } };
   return { db, extra, match, rows, loseClaimResponse: () => { loseClaim = true; },
+    failRelease: () => { releaseError = true; },
     setCompleteError: (mode) => { completeError = mode; } };
 }
 
@@ -156,7 +159,14 @@ test("소유권·내용 변경과 선점 응답 유실에서 승인 가능 상�
   }
 });
 
-test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청은 한 번이다", async () => {
+const autoCancelModes = [
+  "verified", "code-only", "wrong-tid", "wrong-order", "wrong-amount", "partial", "wrong-total",
+  "response-lost", "stage-failure", "stage-response-lost", "save-failure", "save-response-lost",
+  "save-no-match", "wrong-owner", "release-failure", "existing-order", "unknown",
+  "unknown-4xx", "idempotency-conflict", "lookup-failure", "invalid-json",
+];
+
+test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자동 취소를 계약대로 처리한다", async () => {
   const keys = { NICEPAY_CLIENT_KEY: "fixture-client", NICEPAY_SECRET_KEY: "fixture-secret",
     ORDER_ACCESS_TOKEN_SECRET: "fixture-order-secret", GUEST_ORDER_MODE: "on" };
   const saved = Object.fromEntries(Object.keys(keys).map((key) => [key, process.env[key]]));
@@ -168,7 +178,9 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
       ["", "partial-cancel"], ["racket/", "full-refund"], ["", "full-cancel"], ["", "pending-cancel"], ["", "wrong-cancel"],
       ["", "admin-paid-cancel"], ["", "admin-partial-cancel"], ["", "admin-unverified-cancel"],
       ["", "admin-invalid-balance-cancel"], ["", "admin-wrong-amount-cancel"], ["", "admin-pending-cancel"],
+      ...["", "racket/"].flatMap((path) => autoCancelModes.map((mode) => [path, "auto:" + mode])),
     ]) {
+      const autoMode = mode.startsWith("auto:") ? mode.slice(5) : null;
       const userId = "66b222222222222222222222";
       let currentUser = userId;
       const store = fixture();
@@ -177,6 +189,9 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
       const sessions = new Map();
       let approvals = 0;
       let applications = 0;
+      let creates = 0;
+      let cancellations = 0;
+      if (autoMode === "release-failure") store.failRelease();
       const orders = [];
       function apply(doc, { $set, $unset }) {
         for (const [path, value] of Object.entries($set ?? {})) {
@@ -188,7 +203,10 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
         for (const key of Object.keys($unset ?? {})) delete doc[key];
       }
       extra.orders = {
-        findOne: async (filter) => orders.find((row) => match(row, filter)) ?? null,
+        findOne: async (filter) => {
+          if (autoMode === "lookup-failure") throw Error("주문 조회 실패");
+          return orders.find((row) => match(row, filter)) ?? null;
+        },
         updateOne: async (filter, update) => {
           const row = orders.find((item) => match(item, filter));
           if (!row) return { acknowledged: true, matchedCount: 0 };
@@ -205,10 +223,26 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
           Object.assign(row, $set);
           return { ...row };
         },
-        updateOne: async (filter, update) => {
+        updateOne: async (filter, update, options) => {
+          const status = update.$set?.status;
+          const stage = status === "approve_succeeded_order_failed";
+          const result = status?.startsWith("approve_succeeded_auto_cancel_");
+          if (autoMode && (stage || result)) {
+            assert.equal(options?.writeConcern?.w, "majority");
+            assert.equal(filter.status, stage ? "processing" : "approve_succeeded_order_failed");
+            assert.equal(filter.paymentKey, "tid-" + filter.niceOrderId);
+            assert.equal(filter.amount, 15000);
+            if ((stage && autoMode === "stage-failure") || (result && autoMode === "save-failure")) {
+              throw Error("자동 취소 상태 저장 실패");
+            }
+            if (result && autoMode === "save-no-match") return { acknowledged: true, matchedCount: 0 };
+          }
           const row = [...sessions.values()].find((item) => match(item, filter));
           if (!row) return { acknowledged: true, matchedCount: 0 };
           apply(row, update);
+          if ((stage && autoMode === "stage-response-lost") || (result && autoMode === "save-response-lost")) {
+            throw Error("자동 취소 상태 저장 응답 유실");
+          }
           return { acknowledged: true, matchedCount: 1 };
         },
       };
@@ -223,6 +257,7 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
         "@/lib/payments/toss/checkout-quote": { calculateCheckoutPayableAmount: async () => ({ payableTotalPrice: 15000, itemsWithSnapshot: [] }) },
         "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => col },
         "@/lib/payments/nice/purchase-intent": intent,
+        "@/lib/payments/nice/cancel-events": cancelEvents,
         "@/lib/payments/nice/server": {
           createNiceOrderId: () => new ObjectId().toHexString(), buildNiceOrderName: () => "테스트 상품",
           approveNicePaymentByTid: async ({ tid, amount }) => {
@@ -232,7 +267,30 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
             return { resultCode: "0000", tid, orderId: mode === "mismatch" ? "other" : tid.slice(4), amount: String(amount) };
           },
           summarizeNiceCardRaw: () => ({}), extractNiceCardInfo: () => null, extractNiceEasyPayProvider: () => null,
-          cancelNicePaymentByTid: () => assert.fail("자동 취소"),
+          cancelNicePaymentByTid: async ({ tid, orderId }) => {
+            assert.ok(autoMode, "예상하지 않은 자동 취소");
+            cancellations++;
+            const session = sessions.get(orderId);
+            assert.equal(session.status, "approve_succeeded_order_failed");
+            assert.equal(session.paymentKey, tid);
+            const slot = store.rows.get(session.nicePurchaseIntent.scope);
+            assert.equal(slot.state, "claimed");
+            if (autoMode === "wrong-owner") slot.claim = { ...slot.claim, sessionId: new ObjectId() };
+            if (autoMode === "response-lost") throw Error("자동 취소 응답 유실");
+            if (autoMode === "code-only") return { resultCode: "0000" };
+            return {
+              resultCode: "0000",
+              tid: autoMode === "wrong-tid" ? "other" : tid,
+              orderId: autoMode === "wrong-order" ? "other" : orderId,
+              amount: autoMode === "wrong-amount" ? "16000" : "15000",
+              status: autoMode === "partial" ? "partialcanceled" : "canceled",
+              balanceAmt: autoMode === "partial" ? "5000" : "0",
+              cancels: "[array]",
+              "cancels.0.tid": "cancel-" + tid,
+              "cancels.0.amount": ["partial", "wrong-total"].includes(autoMode) ? "10000" : "15000",
+              "cancels.0.cancelledAt": "2026-12-13T04:00:00Z",
+            };
+          },
         },
         "@/lib/payments/nice/stringing-attempt": { verifyStringingNiceSignature: () => true,
           verifiedStringingNiceResult: () => ({ code: "9999", status: "failed", failedAt: new Date() }),
@@ -250,11 +308,27 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
           nicePaymentUpdatePipeline: (fields) => ({ $set: fields }),
         },
         "@/app/features/orders/api/handlers": { createOrder: async (_req, payment) => {
+          creates++;
+          if (autoMode && creates === 1 && autoMode !== "existing-order") {
+            if (autoMode === "unknown") throw Error("커밋 결과 불명");
+            if (autoMode === "invalid-json") return new Response("{", { status: 400 });
+            const code = autoMode === "unknown-4xx" ? "ORDER_CREATE_FAILED"
+              : autoMode === "idempotency-conflict" ? orderRecovery.ORDER_IDEMPOTENCY_CONFLICT
+              : "INSUFFICIENT_STOCK";
+            return Response.json({ code }, { status: 400 });
+          }
           applications++;
           const order = { _id: new ObjectId(), idemKey: orderRecovery.orderPaymentKey(payment),
             userId: payment.userId, paymentStatus: "결제대기", totalPrice: payment.amount,
             idemRecovery: orderRecovery.createOrderRecovery(orderRecovery.orderPaymentKey(payment), {}, null, payment) };
           orders.push(order);
+          if (autoMode === "existing-order") {
+            Object.assign(order, { paymentStatus: "결제완료", paymentInfo: {
+              provider: "nicepay", tid: payment.paymentKey,
+              rawSummary: { orderId: payment.orderId, totalAmount: payment.amount },
+            } });
+            return Response.json({ code: "INSUFFICIENT_STOCK" }, { status: 400 });
+          }
           return Response.json({ orderId: String(order._id) });
         } },
         "@/app/features/orders/api/order-recovery": orderRecovery,
@@ -282,6 +356,50 @@ test("일반·라켓 Prepare와 Return의 동시 호출에서 PG 승인 요청�
           orderId: nice.orderId, amount: String(nice.amount), authToken: "fixture", signature: "fixture",
         }),
       ));
+      if (autoMode) {
+        const response = await callback(left);
+        const code = new URL(response.headers.get("location")).searchParams.get("code");
+        const released = autoMode === "verified";
+        const recovered = autoMode === "existing-order";
+        const noCancel = ["stage-failure", "stage-response-lost", "existing-order", "unknown",
+          "unknown-4xx", "idempotency-conflict", "lookup-failure", "invalid-json"].includes(autoMode);
+        const verified = ["verified", "save-response-lost", "wrong-owner", "release-failure"].includes(autoMode);
+        const expectedStatus = verified ? "approve_succeeded_auto_cancel_succeeded"
+          : ["stage-response-lost", "save-failure", "save-no-match"].includes(autoMode) ? "approve_succeeded_order_failed"
+          : noCancel ? "processing" : "approve_succeeded_auto_cancel_failed";
+        const slot = store.rows.get(left.purchaseScope);
+        assert.equal(sessions.get(left.nice.orderId).status, expectedStatus, path + mode);
+        assert.equal(code, recovered ? null : released ? "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE" : "NICE_PAYMENT_STATE_CONFLICT");
+        assert.equal(slot.state, released ? "ready" : recovered ? "completed" : "claimed");
+        if (!released && !recovered) {
+          const ownerId = sessions.get(left.nice.orderId)._id;
+          assert.equal(slot.claim.sessionId.equals(ownerId), autoMode !== "wrong-owner");
+        }
+        if (released) assert.equal(slot.claim, undefined);
+
+        await callback(left);
+        if (!released && !recovered) await callback(right);
+        assert.equal(approvals, 1);
+        assert.equal(cancellations, noCancel ? 0 : 1);
+        assert.equal(creates, 1);
+        assert.equal(applications, recovered ? 1 : 0);
+        if (released) {
+          const openedAgain = await prepare();
+          assert.equal(openedAgain.status, 200);
+          const next = await openedAgain.json();
+          assert.notEqual(next.nice.orderId, left.nice.orderId);
+          const nextResponse = await callback(next);
+          assert.equal(new URL(nextResponse.headers.get("location")).searchParams.get("code"), null);
+          assert.equal(approvals, 2);
+          assert.equal(creates, 2);
+          assert.equal(applications, 1);
+          assert.equal(cancellations, 1);
+          assert.equal(slot.state, "completed");
+        } else if (!recovered) {
+          assert.equal((await prepare()).status, 409);
+        }
+        continue;
+      }
       if (mode === "decline") {
         assert.equal(new URL((await callback(left)).headers.get("location")).searchParams.get("code"), "APPROVE_FAILED");
         assert.equal(store.rows.get(left.purchaseScope).state, "ready");

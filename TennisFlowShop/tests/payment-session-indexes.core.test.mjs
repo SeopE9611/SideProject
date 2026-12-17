@@ -195,6 +195,9 @@ test("상품 Return은 승인 근거·소유자·거래가 일치할 때만 복�
         completeNicePurchase: async (_db, _session, _tid, _id, response) => response,
       },
       "@/lib/payments/nice/order-return-recovery": returnModule,
+      "@/lib/payments/nice/cancel-events": compileTsModule("lib/payments/nice/cancel-events.ts", {
+        "@/lib/date/payment-event-date": compileTsModule("lib/date/payment-event-date.ts"),
+      }),
       "@/lib/payments/nice/stringing-attempt": {},
       "@/lib/payments/nice/session-evidence": evidenceModule,
       "@/app/features/orders/api/handlers": { createOrder: () => assert.fail("새 주문 생성") },
