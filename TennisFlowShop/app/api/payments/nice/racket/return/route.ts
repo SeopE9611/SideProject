@@ -1,4 +1,5 @@
-import { claimNicePurchase, completeNicePurchase, releaseDeclinedNicePurchase } from "@/lib/payments/nice/purchase-intent";
+import { normalizeNiceCancelHistory, verifiedNiceCancelEvents } from "@/lib/payments/nice/cancel-events";
+import { claimNicePurchase, completeNicePurchase, releaseDeclinedNicePurchase, releaseNicePurchaseClaim } from "@/lib/payments/nice/purchase-intent";
 import { findPaymentOrder, ORDER_IDEMPOTENCY_CONFLICT, orderPaymentContext } from "@/app/features/orders/api/order-recovery";
 import { matchesNiceOrderApproval, niceOrderReturnProof, recoverApprovedNiceOrder } from "@/lib/payments/nice/order-return-recovery";
 import { verifiedStringingNiceResult, verifyStringingNiceSignature } from "@/lib/payments/nice/stringing-attempt";
@@ -27,6 +28,16 @@ import {
 
 export const runtime = "nodejs";
 export const preferredRegion = ["icn1", "hnd1"];
+
+const confirmedOrderRejections = new Set([
+  "GUEST_ORDER_DISABLED",
+  "VARIANT_SELECTION_REQUIRED", "VARIANT_NOT_FOUND", "VARIANT_SOLD_OUT",
+  "VARIANT_INSUFFICIENT_STOCK", "VARIANT_STOCK_UPDATE_FAILED",
+  "COLOR_NOT_FOUND", "COLOR_SOLD_OUT", "COLOR_INSUFFICIENT_STOCK", "COLOR_STOCK_UPDATE_FAILED",
+  "GAUGE_NOT_FOUND", "GAUGE_SOLD_OUT", "GAUGE_INSUFFICIENT_STOCK", "GAUGE_STOCK_UPDATE_FAILED",
+  "INSUFFICIENT_STOCK", "INVALID_ITEM_KIND", "RACKET_STANDALONE_ORDER_DISABLED",
+  "STRING_ONLY_ORDER_DISABLED", "BUNDLE_QTY_MISMATCH", "PAYMENT_AMOUNT_MISMATCH", "INSUFFICIENT_POINTS",
+]);
 
 function pick(raw: Record<string, string>, ...keys: string[]) {
   for (const key of keys) {
@@ -161,38 +172,11 @@ async function handleNiceRacketReturn(req: Request) {
       );
     }
 
-    if (session.status === "approve_succeeded_order_failed") {
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          session.failureMessage || "승인 이후 주문 처리 실패 상태입니다.",
-          fallbackPath,
-        ),
-      );
-    }
-
-    if (session.status === "approve_succeeded_auto_cancel_succeeded") {
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          "승인 후 주문 생성 실패로 자동 취소가 완료되었습니다.",
-          fallbackPath,
-        ),
-      );
-    }
-
-    if (session.status === "approve_succeeded_auto_cancel_failed") {
-      return redirect303(
-        req,
-        toFailUrl(
-          "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-          "승인 후 주문 생성 실패가 발생했고 자동 취소 상태 확인이 필요합니다.",
-          fallbackPath,
-        ),
-      );
-    }
+    if (
+      session.status === "approve_succeeded_order_failed" ||
+      session.status === "approve_succeeded_auto_cancel_succeeded" ||
+      session.status === "approve_succeeded_auto_cancel_failed"
+    ) return paymentConflict();
 
     const now = new Date();
     if (session.status === "processing") {
@@ -208,9 +192,10 @@ async function handleNiceRacketReturn(req: Request) {
       if (
         latest?.status === "approve_succeeded_order_failed" ||
         latest?.status === "approve_succeeded_auto_cancel_succeeded" ||
-        latest?.status === "approve_succeeded_auto_cancel_failed" ||
-        latest?.status === "failed"
-      ) {
+        latest?.status === "approve_succeeded_auto_cancel_failed"
+      ) return paymentConflict();
+
+      if (latest?.status === "failed") {
         return redirect303(
           req,
           toFailUrl(
@@ -293,9 +278,10 @@ async function handleNiceRacketReturn(req: Request) {
       if (
         latest?.status === "approve_succeeded_order_failed" ||
         latest?.status === "approve_succeeded_auto_cancel_succeeded" ||
-        latest?.status === "approve_succeeded_auto_cancel_failed" ||
-        latest?.status === "failed"
-      ) {
+        latest?.status === "approve_succeeded_auto_cancel_failed"
+      ) return paymentConflict();
+
+      if (latest?.status === "failed") {
         return redirect303(
           req,
           toFailUrl(
@@ -454,68 +440,72 @@ async function handleNiceRacketReturn(req: Request) {
         updatedAt: new Date(),
       } },
     ).catch(() => null);
-    if (!savedApproval?.matchedCount) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
+    if (!savedApproval?.acknowledged || savedApproval.matchedCount !== 1) return redirect303(req, toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해주세요."));
 
     if (!approvalMatches) return paymentConflict();
 
-    const tryAutoCancelAfterApprove = async (
-      failureMessage: string,
-      failureStage: TossPaymentFailureStage,
-    ) => {
-      try {
-        const canceled = await cancelNicePaymentByTid({
-          tid,
-          orderId,
-          reason: "승인 후 내부 라켓 주문 생성 실패로 자동 취소",
-          clientKey,
-          secretKey,
-          apiBaseUrl: approveApiBase,
-        });
-        const cancelCode = pick(canceled, "resultCode", "ResultCode");
-        const cancelMsg = pick(canceled, "resultMsg", "ResultMsg");
-        const canceledOk = cancelCode === "0000";
-        await col.updateOne(
-          { _id: session._id },
-          {
-            $set: {
-              status: canceledOk
-                ? "approve_succeeded_auto_cancel_succeeded"
-                : "approve_succeeded_auto_cancel_failed",
-              failureStage,
-              failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-              failureMessage,
-              niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-              updatedAt: new Date(),
-              niceAutoCancel: {
-                attemptedAt: new Date(),
-                resultCode: cancelCode || "UNKNOWN",
-                resultMsg: cancelMsg || undefined,
-                status: canceledOk ? "succeeded" : "failed",
-              },
-            },
-          },
-        );
-      } catch (cancelError: any) {
-        await col.updateOne(
-          { _id: session._id },
-          {
-            $set: {
-              status: "approve_succeeded_auto_cancel_failed",
-              failureStage,
-              failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-              failureMessage,
-              niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-              updatedAt: new Date(),
-              niceAutoCancel: {
-                attemptedAt: new Date(),
-                resultCode: "AUTO_CANCEL_REQUEST_ERROR",
-                resultMsg: cancelError?.message || "자동 취소 중 오류가 발생했습니다.",
-                status: "failed",
-              },
-            },
-          },
-        );
+    const tryAutoCancelAfterApprove = async (failureMessage: string) => {
+      const trade = {
+        _id: session._id,
+        provider: "nicepay" as const,
+        niceOrderId: orderId,
+        paymentKey: tid,
+        amount,
+        mongoOrderId: { $exists: false },
+        "niceApprovalEvidence.resultCode": "0000",
+      };
+      const failure = {
+        failureStage: "create_order_after_approve" as const,
+        failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
+        failureMessage,
+      };
+      const writeOptions = { writeConcern: { w: "majority" as const } };
+      const staged = await col.updateOne({ ...trade, status: "processing" }, {
+        $set: {
+          ...failure,
+          status: "approve_succeeded_order_failed",
+          confirmedPaymentSummary: { orderId, totalAmount: amount },
+          updatedAt: new Date(),
+        },
+      }, writeOptions).catch(() => null);
+      if (!staged?.acknowledged || staged.matchedCount !== 1) return false;
+
+      const attemptedAt = new Date();
+      const canceled = await cancelNicePaymentByTid({
+        tid, orderId, reason: "승인 후 내부 라켓 주문 생성 실패로 자동 취소",
+        clientKey, secretKey, apiBaseUrl: approveApiBase,
+      }).catch(() => null);
+      const cancelCode = canceled ? pick(canceled, "resultCode", "ResultCode") : "AUTO_CANCEL_REQUEST_ERROR";
+      let confirmed = false;
+      if (canceled && cancelCode === "0000") {
+        try {
+          const { history } = normalizeNiceCancelHistory(canceled, { tid, orderId, amount });
+          confirmed = Boolean(verifiedNiceCancelEvents(history, amount, "canceled")?.length);
+        } catch {
+          // 거래나 취소 증거가 일치하지 않으면 선점을 유지한다.
+        }
       }
+      const saved = await col.updateOne({
+        ...trade,
+        status: "approve_succeeded_order_failed",
+        failureStage: failure.failureStage,
+        failureCode: failure.failureCode,
+        "confirmedPaymentSummary.orderId": orderId,
+        "confirmedPaymentSummary.totalAmount": amount,
+      }, {
+        $set: {
+          status: confirmed ? "approve_succeeded_auto_cancel_succeeded" : "approve_succeeded_auto_cancel_failed",
+          updatedAt: new Date(),
+          niceAutoCancel: {
+            attemptedAt,
+            resultCode: cancelCode || "UNKNOWN",
+            resultMsg: confirmed ? undefined : "자동 취소 결과를 확인하지 못했습니다.",
+            status: confirmed ? "succeeded" : "failed",
+          },
+        },
+      }, writeOptions).catch(() => null);
+      if (!confirmed || !saved?.acknowledged || saved.matchedCount !== 1) return false;
+      return releaseNicePurchaseClaim(db, session, tid).catch(() => false);
     };
 
     const racketPayload = session.racketPayload;
@@ -524,21 +514,9 @@ async function handleNiceRacketReturn(req: Request) {
       !Array.isArray(racketPayload.items) ||
       !racketPayload.shippingInfo
     ) {
-      const failureMessage = "결제 승인 후 라켓 주문 데이터를 복원하지 못했습니다.";
-      await col.updateOne(
-        { _id: session._id },
-        {
-          $set: {
-            status: "approve_succeeded_order_failed",
-            failureStage: "create_order_after_approve",
-            failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-            failureMessage,
-            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-            updatedAt: new Date(),
-          },
-        },
-      );
-      await tryAutoCancelAfterApprove(failureMessage, "create_order_after_approve");
+      const recovered = await findPaymentOrder(db, payment).catch(() => null);
+      if (recovered?.state !== "missing") return paymentConflict();
+      if (!await tryAutoCancelAfterApprove("결제 승인 후 라켓 주문 데이터를 복원하지 못했습니다.")) return paymentConflict();
       return redirect303(
         req,
         toFailUrl(
@@ -584,22 +562,10 @@ async function handleNiceRacketReturn(req: Request) {
           mongoOrderId: String(recovered.order._id),
         });
       }
-      if (orderRes.status < 400 || orderRes.status >= 500) return paymentConflict();
-      const failureMessage = orderJson?.error ?? "주문 생성에 실패했습니다.";
-      await col.updateOne(
-        { _id: session._id },
-        {
-          $set: {
-            status: "approve_succeeded_order_failed",
-            failureStage: "create_order_after_approve",
-            failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
-            failureMessage,
-            niceApprovalEvidence: niceSessionApprovalEvidence(approvedRaw),
-            updatedAt: new Date(),
-          },
-        },
-      );
-      await tryAutoCancelAfterApprove(failureMessage, "create_order_after_approve");
+      // createOrder의 명시적 업무 거절만 미반영 근거로 사용한다.
+      if (orderJson?.orderId || orderRes.status < 400 || orderRes.status >= 500 ||
+        !confirmedOrderRejections.has(orderJson?.code)) return paymentConflict();
+      if (!await tryAutoCancelAfterApprove(orderJson?.error ?? "주문 생성에 실패했습니다.")) return paymentConflict();
       return redirect303(
         req,
         toFailUrl(
