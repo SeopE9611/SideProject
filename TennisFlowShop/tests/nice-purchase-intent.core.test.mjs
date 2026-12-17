@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server.js";
+import ts from "typescript";
 import { compileTsModule } from "./helpers/compile-ts-module.mjs";
 
 const orderRecovery = compileTsModule("app/features/orders/api/order-recovery.ts");
@@ -27,6 +30,7 @@ const intent = compileTsModule("lib/payments/nice/purchase-intent.ts", {
 function fixture() {
   const rows = new Map();
   let loseClaim = false;
+  let claims = 0;
   let completeError;
   let releaseError;
   const extra = {};
@@ -58,6 +62,7 @@ function fixture() {
         if (!match(row, filter)) return { acknowledged: true, matchedCount: 0 };
         if (update.$set?.state === "completed" && completeError === "before") throw Error("완료 저장 실패");
         if (update.$unset?.claim !== undefined && releaseError) throw Error("선점 해제 실패");
+        if (update.$set?.state === "claimed") claims++;
         Object.assign(row, update.$set);
         if (update.$set?.state === "completed" && completeError === "after") throw Error("완료 응답 유실");
         for (const key of Object.keys(update.$unset ?? {})) delete row[key];
@@ -66,12 +71,242 @@ function fixture() {
       },
     };
   } };
-  return { db, extra, match, rows, loseClaimResponse: () => { loseClaim = true; },
+  return { db, extra, match, rows, get claims() { return claims; }, loseClaimResponse: () => { loseClaim = true; },
     failRelease: () => { releaseError = true; },
     setCompleteError: (mode) => { completeError = mode; } };
 }
 
 const proof = "ab".repeat(32);
+const proofKey = "nice.purchase-browser-proof.v1";
+const browserSource = ts.transpileModule(
+  readFileSync(new URL("../lib/payments/nice/purchase-browser-proof.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+).outputText;
+
+function browserFixture({ legacy = null, stored, fault, beforeCommit } = {}) {
+  let initialized = stored !== undefined;
+  let draws = 0;
+  let writes = 0;
+  let successfulWrites = 0;
+  let queue = Promise.resolve();
+  const indexedDB = {
+    open(name, version) {
+      assert.equal(name, proofKey);
+      assert.equal(version, 1);
+      const open = {};
+      const db = {
+        createObjectStore(name) {
+          assert.equal(name, "browser-proof");
+          if (fault === "upgrade") throw Error("초기화 실패");
+          initialized = true;
+        },
+        close() {},
+        transaction(name, mode) {
+          assert.equal(name, "browser-proof");
+          assert.equal(mode, "readwrite");
+          let aborted = false;
+          let pending;
+          let read;
+          let write;
+          const tx = {
+            abort() { aborted = true; },
+            objectStore(store) {
+              assert.equal(store, name);
+              return {
+                get(key) {
+                  assert.equal(key, proofKey);
+                  read = {};
+                  return read;
+                },
+                put(value, key) {
+                  assert.equal(key, proofKey);
+                  pending = value;
+                  write = {};
+                  return write;
+                },
+              };
+            },
+          };
+          // 요청 콜백과 트랜잭션 완료를 분리하고 공유 저장소의 쓰기를 직렬화한다.
+          queue = queue.then(async () => {
+            if (fault === "read") read.onerror();
+            if (!aborted) {
+              read.result = stored;
+              read.onsuccess();
+            }
+            if (write && fault === "write") write.onerror();
+            if (write && !aborted) {
+              successfulWrites++;
+              write.onsuccess?.();
+            }
+            if (fault === "timeout") return;
+            if (!aborted && beforeCommit) await beforeCommit();
+            if (fault === "abort") tx.abort();
+            if (aborted) {
+              tx.onabort();
+              return;
+            }
+            if (pending !== undefined) {
+              stored = pending;
+              writes++;
+            }
+            tx.oncomplete();
+          });
+          return tx;
+        },
+      };
+      queueMicrotask(() => {
+        if (fault === "open") return open.onerror();
+        if (fault === "blocked") return open.onblocked();
+        open.result = db;
+        let aborted = false;
+        open.transaction = { abort() { aborted = true; } };
+        if (!initialized) open.onupgradeneeded();
+        if (aborted) open.onerror();
+        else open.onsuccess();
+      });
+      return open;
+    },
+  };
+
+  function tab({ locks = false, active = false } = {}) {
+    const api = {};
+    const data = new Map();
+    if (active) data.set("nice.purchase-attempt.v1.rental_order", '{"revision":"active"}');
+    runInNewContext(browserSource, {
+      exports: api,
+      require: () => ({ useEffect: (effect) => effect() }),
+      setTimeout: fault === "timeout" ? (fn) => setTimeout(fn, 0) : setTimeout,
+      clearTimeout,
+      navigator: locks ? { locks: { request: () => assert.fail("Web Locks 분기") } } : {},
+      crypto: { getRandomValues: (bytes) => bytes.fill(++draws) },
+      window: {
+        indexedDB: fault === "unsupported" ? undefined : indexedDB,
+        localStorage: {
+          getItem: () => {
+            if (fault === "local-read") throw Error("기존 저장소 읽기 실패");
+            return legacy;
+          },
+          setItem: (_key, value) => {
+            if (fault === "local-write") throw Error("기존 저장소 쓰기 실패");
+            legacy = value;
+          },
+        },
+        sessionStorage: { getItem: (key) => data.get(key) ?? null },
+      },
+    });
+    return api;
+  }
+  return { tab, get stored() { return stored; }, get legacy() { return legacy; },
+    replaceLegacy: (value) => { legacy = value; },
+    get draws() { return draws; }, get writes() { return writes; }, get successfulWrites() { return successfulWrites; } };
+}
+
+async function guestTabProofs() {
+  const browser = browserFixture();
+  const pair = await Promise.all([
+    browser.tab().getNicePurchaseBrowserProof(),
+    browser.tab().getNicePurchaseBrowserProof(),
+  ]);
+  assert.match(pair[0], /^[a-f0-9]{64}$/);
+  assert.equal(pair[0], pair[1]);
+  assert.equal(browser.draws, 1);
+  assert.equal(browser.writes, 1);
+  assert.equal(await browser.tab().getNicePurchaseBrowserProof(), pair[0]);
+  return pair;
+}
+
+test("두 탭은 트랜잭션이 완료된 하나의 증명만 사용한다", async () => {
+  await guestTabProofs();
+  let release;
+  let entered;
+  const waiting = new Promise((resolve) => { entered = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  const browser = browserFixture({ beforeCommit: () => { entered(); return gate; } });
+  let returned = false;
+  const result = browser.tab().getNicePurchaseBrowserProof().then((value) => { returned = true; return value; });
+  await waiting;
+  assert.equal(returned, false);
+  assert.equal(browser.legacy, null);
+  release();
+  assert.equal(await result, browser.stored);
+  assert.equal(browser.legacy, browser.stored);
+
+  const oldTabValue = "cd".repeat(32);
+  const mixed = browserFixture({ beforeCommit: () => mixed.replaceLegacy(oldTabValue) });
+  assert.equal(await mixed.tab().getNicePurchaseBrowserProof(), "");
+  assert.equal(mixed.legacy, oldTabValue);
+  assert.notEqual(mixed.stored, oldTabValue);
+});
+
+test("기존 증명을 이관·복구하며 충돌과 저장소 실패 시 증명을 반환하지 않는다", async () => {
+  const existing = browserFixture({ legacy: proof });
+  assert.deepEqual(await Promise.all([existing.tab(), existing.tab({ locks: true })]
+    .map((tab) => tab.getNicePurchaseBrowserProof())), [proof, proof]);
+  assert.equal(existing.stored, proof);
+  assert.equal(existing.draws, 0);
+  assert.equal(existing.writes, 1);
+  assert.equal(await existing.tab().getNicePurchaseBrowserProof(), proof);
+
+  for (const browser of [
+    browserFixture({ legacy: "corrupt", stored: proof }),
+    browserFixture({ stored: proof }),
+    browserFixture({ legacy: proof, stored: "corrupt" }),
+  ]) {
+    assert.equal(await browser.tab({ active: true }).getNicePurchaseBrowserProof(), proof);
+    assert.equal(browser.stored, proof);
+    assert.equal(browser.legacy, proof);
+    assert.equal(browser.draws, 0);
+  }
+
+  const conflict = browserFixture({ legacy: "cd".repeat(32), stored: proof });
+  assert.equal(await conflict.tab().getNicePurchaseBrowserProof(), "");
+  assert.equal(conflict.legacy, "cd".repeat(32));
+  assert.equal(conflict.stored, proof);
+  assert.equal(conflict.writes, 0);
+  assert.equal(await browserFixture().tab({ active: true }).getNicePurchaseBrowserProof(), "");
+  assert.equal(await browserFixture({ legacy: "corrupt" }).tab().getNicePurchaseBrowserProof(), "");
+  for (const fault of ["unsupported", "open", "blocked", "upgrade", "read", "write", "abort", "timeout", "local-read", "local-write"]) {
+    const browser = browserFixture({ fault });
+    assert.equal(await browser.tab().getNicePurchaseBrowserProof(), "", fault);
+    assert.equal(browser.legacy, null, fault);
+    if (fault !== "local-write") assert.equal(browser.writes, 0, fault);
+    if (fault === "abort" || fault === "timeout") assert.equal(browser.successfulWrites, 1, fault);
+  }
+});
+
+test("비회원의 이전 scope와 revision을 기존 의도에서만 확인한다", async (t) => {
+  const saved = process.env.ORDER_ACCESS_TOKEN_SECRET;
+  process.env.ORDER_ACCESS_TOKEN_SECRET = "fixture-secret";
+  t.after(() => {
+    if (saved === undefined) delete process.env.ORDER_ACCESS_TOKEN_SECRET;
+    else process.env.ORDER_ACCESS_TOKEN_SECRET = saved;
+  });
+  const { db, rows } = fixture();
+  const guest = { ...input, userId: null, guestProof: proof };
+  const original = await intent.prepareNicePurchase(db, guest);
+  const migratedProof = await browserFixture({ legacy: proof }).tab({ active: true }).getNicePurchaseBrowserProof();
+  const previous = { previousScope: original.scope, previousRevision: original.revision };
+  assert.deepEqual(await intent.prepareNicePurchase(db, { ...guest, guestProof: migratedProof, ...previous }), original);
+  assert.deepEqual(await intent.prepareNicePurchase(db, { ...guest, previousRevision: original.revision }), original);
+  const otherGuest = { ...guest, guestProof: "cd".repeat(32) };
+  assert.equal(await intent.prepareNicePurchase(db, { ...otherGuest, ...previous }), null);
+  assert.equal(await intent.prepareNicePurchase(db, { ...otherGuest, previousRevision: original.revision }), null);
+  assert.equal(rows.size, 1);
+  const independent = await intent.prepareNicePurchase(db, otherGuest);
+  assert.notEqual(independent.scope, original.scope);
+  assert.equal(await intent.prepareNicePurchase(db, { ...otherGuest, ...previous }), null);
+  assert.equal(await intent.prepareNicePurchase(db, { ...otherGuest, previousRevision: original.revision }), null);
+
+  const member = await intent.prepareNicePurchase(db, { ...guest, userId: "member", guestProof: "", ...previous });
+  assert.ok(member);
+  assert.notEqual(member.scope, original.scope);
+  assert.deepEqual(await intent.prepareNicePurchase(db, { ...otherGuest, userId: "member" }), member);
+  assert.notEqual((await intent.prepareNicePurchase(db, { ...guest, userId: "other-member" })).scope, member.scope);
+  assert.equal(await intent.prepareNicePurchase(db, { ...guest, previousScope: member.scope, previousRevision: member.revision }), null);
+  assert.equal(await intent.prepareNicePurchase(db, { ...guest, flow: "package_order" }), null);
+});
+
 const payload = { items: [{ productId: "product", quantity: 1 }], shippingInfo: { name: "고객", deliveryMethod: "방문수령" } };
 const input = { flow: "checkout_order", userId: "member", guestProof: null, amount: 15000, payload };
 function sessionFor(binding, purchase = input) {
@@ -173,7 +408,7 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
   Object.assign(process.env, keys);
   try {
     for (const [path, mode] of [
-      ["", "normal"], ["racket/", "normal"], ["", "decline"], ["", "mismatch"],
+      ["", "normal"], ["racket/", "normal"], ["", "guest-tabs"], ["racket/", "guest-tabs"], ["", "decline"], ["", "mismatch"],
       ["racket/", "pg-lost"], ["", "completion-before"], ["racket/", "completion-after"],
       ["", "partial-cancel"], ["racket/", "full-refund"], ["", "full-cancel"], ["", "pending-cancel"], ["", "wrong-cancel"],
       ["", "admin-paid-cancel"], ["", "admin-partial-cancel"], ["", "admin-unverified-cancel"],
@@ -181,7 +416,7 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
       ...["", "racket/"].flatMap((path) => autoCancelModes.map((mode) => [path, "auto:" + mode])),
     ]) {
       const autoMode = mode.startsWith("auto:") ? mode.slice(5) : null;
-      const userId = "66b222222222222222222222";
+      const userId = mode === "guest-tabs" ? null : "66b222222222222222222222";
       let currentUser = userId;
       const store = fixture();
       const { db, extra, match } = store;
@@ -249,7 +484,7 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
       const stubs = {
         "next/server": { NextResponse },
         "next/headers": { cookies: async () => ({ get: () => userId ? { value: "member-token" } : undefined }) },
-        "@/lib/auth.utils": { verifyAccessToken: () => ({ sub: currentUser }) },
+        "@/lib/auth.utils": { verifyAccessToken: () => currentUser ? { sub: currentUser } : null, signOrderAccessToken: () => "fixture" },
         "@/lib/auth/guest-resource-access.server": { hasGuestOrderRecoveryCookieAccess: () => false },
         "@/lib/mongodb": { __esModule: true, default: Promise.resolve({ db: () => db }) },
         "@/lib/getBaseUrl": { getBaseUrl: () => "https://example.invalid" },
@@ -345,7 +580,8 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
           shippingInfo: { name: "구매자", phone: "01012345678", shippingMethod: "visit" },
           guestInfo: { name: "구매자", email: "guest@example.invalid" } }),
       }));
-      const opened = await Promise.all([prepare(), prepare()]);
+      const opened = await Promise.all((mode === "guest-tabs" ? await guestTabProofs() : [proof, proof])
+        .map((tabProof) => prepare({ "Nice-Purchase-Proof": tabProof })));
       assert.ok(opened.every((response) => response.status === 200), path);
       const [left, right] = await Promise.all(opened.map((response) => response.json()));
       assert.equal(left.purchaseRevision, right.purchaseRevision);
@@ -418,6 +654,12 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
       }
 
       assert.equal(applications, 1);
+      if (mode === "guest-tabs") {
+        assert.equal(left.purchaseScope, right.purchaseScope);
+        assert.deepEqual([store.rows.size, store.claims, approvals, creates, orders.length], [1, 1, 1, 1, 1]);
+        assert.equal(store.rows.get(left.purchaseScope).state, "completed");
+        continue;
+      }
       const winner = [left, right].find((item) => sessions.get(item.nice.orderId).status === "approved");
       assert.ok(winner);
       if (mode === "completion-before") {
@@ -577,7 +819,8 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
       ...(flow === "package" ? ["cancel-full", "cancel-lost", "cancel-wrong-order", "cancel-wrong-amount",
         "cancel-balance", "cancel-no-history", "cancel-save-lost", "cancel-other-claim"] : [])]) {
       const context = flow + "/" + mode;
-      const { db, extra, match, rows, loseClaimResponse, setCompleteError } = fixture();
+      const store = fixture();
+      const { db, extra, match, rows, loseClaimResponse, setCompleteError } = store;
       let user = member;
       let order;
       let pass;
@@ -720,8 +963,9 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
         else assert.equal((await prepare({ "Nice-Purchase-Proof": "" })).status, 409);
         user = flow === "rental" ? null : member;
       }
-      const [left, right] = await Promise.all([prepare(), prepare()].map(async (req) => {
-        const response = await req;
+      const tabProofs = mode === "normal" && flow === "rental" ? await guestTabProofs() : [proof, proof];
+      const [left, right] = await Promise.all(tabProofs.map(async (tabProof) => {
+        const response = await prepare({ "Nice-Purchase-Proof": tabProof });
         const json = await response.json();
         assert.equal(response.status, 200, context + JSON.stringify(json));
         return json;
@@ -779,6 +1023,8 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
 
       const saved = sessions.find((session) => session.niceOrderId === order.paymentInfo.rawSummary.orderId);
       if (mode === "normal" && flow === "rental") {
+        assert.equal(left.purchaseScope, right.purchaseScope);
+        assert.deepEqual([rows.size, store.claims, approvals, orderWrites], [1, 1, 1, 1]);
         const payment = saved.niceOrderId === left.nice.orderId ? left : right;
         assert.equal((await callback(payment)).response.cookies.get("fixtureGuestRental")?.value, String(order._id));
         user = member;

@@ -209,21 +209,24 @@ export async function prepareNicePurchase(
   if (userId === null && (flow === "package_order" || !/^[a-f0-9]{64}$/.test(guestProof ?? ""))) return null;
   if ((flow === "rental_order" || flow === "package_order") && userId !== null && !ObjectId.isValid(userId)) return null;
   const scope = digest("nice-purchase-scope-v1", [flow, userId === null ? ["guest", guestProof] : ["member", userId]]);
+  if (userId === null && input.previousScope && input.previousScope !== scope) return null;
+  const previousRevision = !input.previousScope || input.previousScope === scope ? input.previousRevision : null;
   const contents = fingerprint(flow, userId, amount, payload);
   const collection = slots(db);
   const revision = new ObjectId().toHexString();
   const next = { revision, fingerprint: contents, amount, state: "ready" as const };
-  const inserted = await collection.updateOne({ _id: scope },
-    { $setOnInsert: { _id: scope, ...next } }, { upsert: true, writeConcern }).catch((error: unknown) => {
-      if (error && typeof error === "object" && "code" in error && error.code === 11000) return null;
-      throw error;
-    });
-  if (inserted && !inserted.acknowledged) return null;
-  if (inserted?.upsertedCount === 1) return { scope, revision };
+  // 기존 비회원 시도는 scope가 없는 구버전 기록도 기존 슬롯에서만 검증한다.
+  if (userId !== null || !(input.previousScope || previousRevision)) {
+    const inserted = await collection.updateOne({ _id: scope },
+      { $setOnInsert: { _id: scope, ...next } }, { upsert: true, writeConcern }).catch((error: unknown) => {
+        if (error && typeof error === "object" && "code" in error && error.code === 11000) return null;
+        throw error;
+      });
+    if (inserted && !inserted.acknowledged) return null;
+    if (inserted?.upsertedCount === 1) return { scope, revision };
+  }
   let current = await collection.findOne({ _id: scope });
-  if (!current) return null;
-  const previousRevision = !input.previousScope || input.previousScope === scope ? input.previousRevision : null;
-  if (previousRevision && previousRevision !== current.revision) return null;
+  if (!current || (previousRevision && previousRevision !== current.revision)) return null;
   if (current.state === "ready" && current.fingerprint === contents) return { scope, revision: current.revision };
   if (current.state !== "ready") {
     if (previousRevision || !input.startNew || !current.claim) return null;
