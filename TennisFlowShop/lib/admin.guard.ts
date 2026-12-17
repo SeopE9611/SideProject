@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { getDb } from "@/lib/mongodb";
+import clientPromise, { getDb } from "@/lib/mongodb";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import { isAdminRole, isSuperAdminRole } from "@/lib/admin/roles";
 import { ObjectId, Db } from "mongodb";
@@ -24,6 +24,7 @@ type AdminUserRecord = {
 };
 
 type RequireAdminOptions = {
+  readOnly?: boolean;
   measure?: <T>(name: string, work: () => Promise<T>) => Promise<T>;
 };
 
@@ -107,7 +108,7 @@ export async function requireAdmin(
   });
   if (!payload) return { ok: false, res: authError(401) };
 
-  const db = await measure("auth.getDb", () => getDb());
+  const db = await measure("auth.getDb", async () => options?.readOnly ? (await clientPromise).db() : getDb());
   const adminRaw: unknown = await measure("auth.userLookup", () =>
     db
       .collection("users")
