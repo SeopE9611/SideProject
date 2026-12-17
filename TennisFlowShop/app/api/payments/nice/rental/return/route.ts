@@ -1,3 +1,5 @@
+import { rentalStringingOptionError, rentalStringingOptionProjection, type RentalStringStock } from "@/app/features/rentals/api/rental-stringing-options";
+import { productVisibilityFilterFor } from "@/lib/public-visibility";
 import { cookies } from "next/headers";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import type { TossPaymentSession } from "@/lib/payments/toss/session";
@@ -397,6 +399,18 @@ export async function POST(req: Request) {
 
     if (clientId !== clientKey || !returnProof ||
       !verifyStringingNiceSignature(signature, authToken + clientId + String(amount) + secretKey)) return checkPayment();
+    const rentalPayload = session.rentalPayload as RentalCreatePayload | undefined;
+    const stringing = rentalPayload?.stringing;
+    if (!rentalPayload?.racketId || !rentalPayload.days) return checkPayment();
+    if (stringing?.requested) {
+      if (!stringing.stringId || !ObjectId.isValid(stringing.stringId)) return checkPayment();
+      const viewer = session.userId ? await getVisibilityViewerFromUserId(db, session.userId) : { isAdmin: false };
+      const product = await db.collection<RentalStringStock>("products").findOne(
+        { _id: new ObjectId(stringing.stringId), ...productVisibilityFilterFor(viewer) },
+        { projection: rentalStringingOptionProjection },
+      );
+      if (!product || rentalStringingOptionError(product, stringing)) return checkPayment();
+    }
     if (!await claimNicePurchase(db, session, tid).catch(() => false)) return checkPayment();
 
     const approvalClaim = await col.updateOne(
@@ -449,8 +463,6 @@ export async function POST(req: Request) {
     ).catch(() => null);
     if (!savedApproval?.acknowledged || savedApproval.matchedCount !== 1) return checkPayment();
 
-    const rentalPayload = session.rentalPayload as RentalCreatePayload | undefined;
-    if (!rentalPayload?.racketId || !rentalPayload?.days) return checkPayment();
     const approvedSession = { ...session, status: "processing" as const, paymentKey: tid, niceApprovalEvidence: approvalEvidence, confirmedPaymentSummary };
 
     try {

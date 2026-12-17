@@ -1,3 +1,4 @@
+import { rentalStringingOptionError, rentalStringingOptionProjection, type RentalStringStock } from "@/app/features/rentals/api/rental-stringing-options";
 import { hasGuestRentalCookieAccess } from "@/lib/auth/guest-resource-access.server";
 import { NICE_PURCHASE_CHECK_MESSAGE, nicePurchaseReceiptCookie, prepareNicePurchase } from "@/lib/payments/nice/purchase-intent";
 import { verifyAccessToken } from "@/lib/auth.utils";
@@ -40,6 +41,11 @@ const BodySchema = z.object({
     .object({
       requested: z.coerce.boolean().optional(),
       stringId: z.string().trim().optional(),
+      selectedGauge: z.string().trim().optional(),
+      selectedColor: z.string().trim().optional(),
+      selectedColorLabel: z.string().trim().optional(),
+      selectedColorHex: z.string().trim().optional(),
+      selectedColorImage: z.string().trim().optional(),
     })
     .optional(),
   stringingApplicationInput: z.any().optional(),
@@ -136,15 +142,19 @@ export async function POST(req: Request) {
         return NextResponse.json({ success: false, error: "BAD_STRING_ID" }, { status: 400 });
       }
       const s = await db
-        .collection("products")
+        .collection<RentalStringStock>("products")
         .findOne(
           { _id: new ObjectId(sid), ...productVisibilityFilterFor(viewer) },
-          { projection: { price: 1, mountingFee: 1 } },
+          { projection: { price: 1, mountingFee: 1, ...rentalStringingOptionProjection } },
         );
       if (!s)
         return NextResponse.json({ success: false, error: "STRING_NOT_FOUND" }, { status: 404 });
-      stringPrice = Number((s as any)?.price ?? 0);
-      stringingFee = Number((s as any)?.mountingFee ?? 0);
+      const optionError = rentalStringingOptionError(s, parsed.data.stringing);
+      if (optionError) {
+        return NextResponse.json({ success: false, error: optionError.code }, { status: optionError.status });
+      }
+      stringPrice = Number(s.price ?? 0);
+      stringingFee = Number(s.mountingFee ?? 0);
     }
 
     const feeMap = {
