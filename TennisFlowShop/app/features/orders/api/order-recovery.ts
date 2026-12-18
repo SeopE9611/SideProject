@@ -56,7 +56,7 @@ function matchesDigest(saved: unknown, expected: string | undefined) {
     timingSafeEqual(Buffer.from(saved, "hex"), Buffer.from(expected, "hex")));
 }
 
-export function orderPaymentKey(payment: OrderPaymentContext) {
+export function orderPaymentKey(payment: Pick<OrderPaymentContext, "provider" | "flow" | "orderId">) {
   const provider = payment.provider === "nicepay" ? "nice" : "toss";
   return `${provider}:${payment.flow === "racket_order" ? "racket:" : ""}${payment.orderId}`;
 }
