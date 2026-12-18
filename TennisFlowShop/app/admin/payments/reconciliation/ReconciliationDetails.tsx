@@ -3,13 +3,17 @@
 import type { ReactNode } from "react";
 import { AdminSemanticBadge } from "@/components/admin/AdminSemanticBadge";
 import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import {
   approvalLabels, cancellationLabels, checkLabels, claimLabels, compareSelection, comparisonPresentation,
-  depositLabels, flowLabels, moneyLabel, pgLabels, reasonLabel, recordLabels, sessionLabel, timeLabel,
+  depositLabels, flowLabels, moneyLabel, pgLabels, reasonLabel, recoveryActionLabels, recordLabels, sessionLabel, timeLabel,
   workRecordLabels, workStateLabels, type Candidate, type Comparison,
 } from "./reconciliation-view";
 
@@ -69,19 +73,24 @@ function ResultDetails({ result }: { result: Comparison }) {
 }
 
 export default function ReconciliationDetails({
-  candidate, comparison, demoReadOnly, onClose, onCompare, restoreFocus,
+  candidate, comparison, demoReadOnly, recoveryEnabled, recovery, onRecover, onClose, onCompare, restoreFocus,
 }: {
   candidate: Candidate | null;
   comparison: ComparisonState;
   demoReadOnly: boolean;
+  recoveryEnabled: boolean;
+  recovery: { pending: boolean; error?: string };
+  onRecover: () => void;
   onClose: () => void;
   onCompare: () => void;
   restoreFocus: () => void;
 }) {
   const comparing = comparison.status === "loading";
   const comparisonUnavailable = demoReadOnly || !candidate || !compareSelection(candidate);
+  const offer = comparison.status === "ready" && "recovery" in comparison.result ? comparison.result.recovery : null;
+  const executable = recoveryEnabled && !demoReadOnly && Boolean(offer && candidate?.sessionId);
   return (
-    <Dialog open={candidate !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open={candidate !== null} onOpenChange={(open) => { if (!open && !recovery.pending) onClose(); }}>
       <DialogContent
         className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[44rem]"
         onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(); }}
@@ -92,7 +101,7 @@ export default function ReconciliationDetails({
         </DialogHeader>
         {candidate ? (
           <>
-            <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-6" aria-busy={comparing}>
+            <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-6" aria-busy={comparing || recovery.pending}>
               <DetailsGroup title="거래 정보" fields={[
                 ["결제 유형", candidate.flow ? flowLabels[candidate.flow] : "미확인"],
                 ["승인 원금", moneyLabel(candidate.amount)],
@@ -114,16 +123,43 @@ export default function ReconciliationDetails({
               {comparison.status === "error" ? (
                 <p role="alert" className={adminTypography.warning}>{comparison.message}</p>
               ) : null}
+              {recovery.error ? <p role="alert" className={adminTypography.warning}>{recovery.error}</p> : null}
+              <p className={adminTypography.meta}>
+                {!recoveryEnabled || demoReadOnly ? "이 환경에서는 복구를 실행할 수 없습니다."
+                  : executable && offer ? `복구 가능 작업 · ${recoveryActionLabels[offer.action]} · 실행 시 최신 근거를 다시 확인합니다.`
+                    : comparison.status === "ready" ? "자동으로 적용할 수 있는 복구 조건이 확인되지 않았습니다. 관리자 확인이 필요합니다."
+                      : "거래 대조를 실행하면 지원되는 복구 조건을 확인할 수 있습니다."}
+              </p>
             </div>
             <DialogFooter className="shrink-0 border-t border-border px-4 py-3 sm:items-center sm:px-6">
               <p role="status" className={`sm:mr-auto ${adminTypography.caption}`}>
                 {demoReadOnly ? "포트폴리오 데모에서는 PG 거래 대조를 실행할 수 없습니다."
                   : comparisonUnavailable ? "내부 거래를 식별할 근거가 부족해 대조할 수 없습니다."
-                    : comparing ? "선택한 거래를 대조하는 중입니다." : ""}
+                    : recovery.pending ? "복구 결과를 확인하는 중입니다."
+                      : comparing ? "선택한 거래를 대조하는 중입니다." : ""}
               </p>
-              <Button type="button" onClick={onCompare} disabled={comparisonUnavailable || comparing}>
+              <Button type="button" onClick={onCompare} disabled={comparisonUnavailable || comparing || recovery.pending}>
                 {comparing ? "대조 중" : "거래 대조"}
               </Button>
+              {executable && offer ? (
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button type="button" variant="outline" disabled={recovery.pending}>복구 실행</Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>{recoveryActionLabels[offer.action]}</AlertDialogTitle>
+                      <AlertDialogDescription className="break-all">
+                        대상 {candidate.workId ?? candidate.sessionId}의 결제 의도 상태를 변경합니다. 실행 시 거래 근거와 선점 소유권을 다시 확인합니다.
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>닫기</AlertDialogCancel>
+                      <AlertDialogAction onClick={onRecover}>확인 및 실행</AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              ) : null}
             </DialogFooter>
           </>
         ) : null}

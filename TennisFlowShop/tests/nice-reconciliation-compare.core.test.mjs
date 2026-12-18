@@ -6,8 +6,12 @@ import { compileTsModule } from "./helpers/compile-ts-module.mjs";
 
 const compile = compileTsModule;
 const date = compile("lib/date/payment-event-date.ts");
+const orderRecovery = compile("app/features/orders/api/order-recovery.ts");
+const recoveryPolicy = compile("lib/payments/nice/reconciliation-recovery-policy.ts", {
+  "@/app/features/orders/api/order-recovery": orderRecovery,
+});
 const reconciliation = compile("lib/payments/nice/reconciliation.ts", {
-  "@/app/features/orders/api/order-recovery": compile("app/features/orders/api/order-recovery.ts"),
+  "@/app/features/orders/api/order-recovery": orderRecovery,
   "@/lib/orders/cancel-finalization": compile("lib/orders/cancel-finalization.ts"),
   "@/lib/payments/nice/session-evidence": compile("lib/payments/nice/session-evidence.ts", { "@/lib/date/payment-event-date": date }),
   "@/lib/payments/nice/cancel-events": compile("lib/payments/nice/cancel-events.ts", { "@/lib/date/payment-event-date": date }),
@@ -95,6 +99,7 @@ function fixture(t, { flowType = "checkout_order", raw = rawPaid, sessionFields 
   const comparison = compile("lib/payments/nice/reconciliation-compare.ts", {
     "@/lib/date/kst": compile("lib/date/kst.ts"), "@/lib/date/payment-event-date": date,
     "@/lib/payments/nice/reconciliation": reconciliation, "@/lib/payments/nice/server": pg,
+    "@/lib/payments/nice/reconciliation-recovery-policy": recoveryPolicy,
     "@/lib/payments/nice/stringing-attempt": compile("lib/payments/nice/stringing-attempt.ts", {
       "@/app/features/stringing-applications/lib/collection": {},
       "@/app/features/stringing-applications/lib/visitReservationGuard": {},
@@ -270,6 +275,7 @@ test("관리자 인증·CSRF·요청 입력·Demo 차단과 응답 캐시 방지
   let csrf = false;
   const { POST } = compile("app/api/admin/payments/nice/reconciliation/compare/route.ts", {
     "next/server": { NextResponse: Response },
+    "../read-json": compile("app/api/admin/payments/nice/reconciliation/read-json.ts"),
     "@/lib/admin.guard": { requireAdmin: async (_req, options) => {
       assert.equal(options.readOnly, true);
       return role === 200 ? { ok: true, db: f.db } : { ok: false, res: new Response(null, { status: role }) };
@@ -292,4 +298,24 @@ test("관리자 인증·CSRF·요청 입력·Demo 차단과 응답 캐시 방지
   assert.equal(response.headers.get("cache-control"), "no-store");
   assert.deepEqual((await response.json()).reasons, ["demo_lookup_disabled"]);
   assert.deepEqual([f.reads, f.calls.length], [0, 0]);
+});
+
+test("현재 PG 전체 취소와 저장된 재승인 차단 근거가 함께 확인될 때만 복구를 제시한다", async (t) => {
+  const sessionFields = {
+    status: "approve_succeeded_auto_cancel_succeeded", failureStage: "create_order_after_approve",
+    failureCode: "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE",
+    niceAutoCancel: { status: "succeeded", resultCode: "0000", attemptedAt: now },
+    confirmedPaymentSummary: { orderId, totalAmount: total }, niceApprovalEvidence: { resultCode: "0000" },
+  };
+  for (const [name, raw, expected, flowType] of [
+    ["전체 취소", rawCanceled(), "release_full_cancel_claim", "checkout_order"],
+    ["부분 취소", rawCanceled({ full: false }), undefined, "checkout_order"],
+    ["대여 전체 취소", rawCanceled(), undefined, "rental_order"],
+    ["TID 불일치", { ...rawCanceled(), tid: "other" }, undefined, "checkout_order"],
+  ]) {
+    await t.test(name, async (sub) => {
+      const f = fixture(sub, { raw, workMissing: true, sessionFields, flowType });
+      assert.equal((await f.run()).recovery?.action, expected);
+    });
+  }
 });

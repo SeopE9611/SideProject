@@ -4,6 +4,7 @@ import { parsePaymentEventDate } from "@/lib/date/payment-event-date";
 import { normalizeNiceCancelHistory, verifiedNiceCancelEvents } from "@/lib/payments/nice/cancel-events";
 import { readNiceReconciliationTarget, readNiceReconciliationWork, type NiceReconciliationSelection } from "@/lib/payments/nice/reconciliation";
 import { getNicePaymentByOrderId, getNicePaymentByTid } from "@/lib/payments/nice/server";
+import { niceRecoveryOffer } from "@/lib/payments/nice/reconciliation-recovery-policy";
 import { verifiedStringingNiceResult } from "@/lib/payments/nice/stringing-attempt";
 
 export type NiceComparisonResult =
@@ -12,7 +13,7 @@ export type NiceComparisonResult =
   | "partial_cancel_matched" | "partial_cancel_work_mismatch"
   | "verified_declined" | "decline_work_mismatch" | "transaction_mismatch" | "claim_owner_mismatch" | "pg_unconfirmed" | "internal_work_unconfirmed";
 
-type PgEvidence = {
+export type PgEvidence = {
   state: "approved" | "partial" | "full" | "declined" | "unknown";
   approvedAt: string | null;
   failedAt: string | null;
@@ -152,6 +153,7 @@ export async function compareNiceReconciliation(db: Db, selection: NiceReconcili
   if (!matched) reasons.unshift(result);
 
   return { result, pg: pg.evidence, work, reasons, adminReviewRequired: reasons.length > 0,
+    recovery: niceRecoveryOffer(latest.target, pg.evidence, work),
     transaction: { flow: target.flow, sessionId: String(target.session._id),
       workId: target.work ? String(target.work._id) : null, amount: target.amount } };
 }
