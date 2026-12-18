@@ -8,11 +8,12 @@ export function PaymentDeadline({ expiresAt, serverTime, openedAt }: { expiresAt
   const [remaining, setRemaining] = useState(duration);
 
   useEffect(() => {
-    const tick = () => setRemaining(Math.max(0, Date.parse(expiresAt) - Date.now()));
+    const startedAt = performance.now();
+    const tick = () => setRemaining(Math.max(0, duration - (performance.now() - startedAt)));
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [expiresAt]);
+  }, [duration, expiresAt, serverTime]);
 
   if (!Number.isFinite(duration) || duration <= 0 || remaining <= 0) return null;
   const windowLength = openedAt ? Date.parse(expiresAt) - Date.parse(openedAt) : 0;

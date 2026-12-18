@@ -1,3 +1,4 @@
+import { getStringingNiceCheckoutViews } from "@/lib/payments/nice/stringing-checkout-view";
 import { resolveOrderPaymentLifecycle, resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { getNiceStringingPaymentLabel } from "@/lib/payments/nice/stringing-payment-policy";
 // 주문 관련 DB 작업 전용 유틸
@@ -265,6 +266,8 @@ export async function fetchCombinedOrders(opts?: { userId?: ObjectId; isAdmin?: 
           stringItems: 1,
           totalPrice: 1,
           packageApplied: 1,
+          packageInfo: 1,
+          collectionMethod: 1,
           shippingInfo: 1,
           cancelRequest: 1,
           isDemoData: 1, demoSeedKey: 1, isDemoInteraction: 1, demoSessionId: 1,
@@ -273,9 +276,10 @@ export async function fetchCombinedOrders(opts?: { userId?: ObjectId; isAdmin?: 
     )
     .sort({ createdAt: -1 })
     .toArray();
+  const checkoutViews = await getStringingNiceCheckoutViews(db, rawApps);
   const stringingOrders = (
     await Promise.all(
-      rawApps.map(async (app) => {
+      rawApps.map(async (app, index) => {
         // (선택) 최후 방어 — 혹시 누락되면 스킵
         // if (!app?.orderId || !app?.userId) return null;
 
@@ -398,7 +402,7 @@ export async function fetchCombinedOrders(opts?: { userId?: ObjectId; isAdmin?: 
           niceStringingPaymentLabel: getNiceStringingPaymentLabel(app),
           linkedOrderId: app.orderId?.toString() ?? null, // ← 단독 신청서는 null
           __type: "stringing_application" as const,
-          paymentLifecycle: resolvePaymentLifecycle({ kind: "stringing", record: app }, new Date()),
+          paymentLifecycle: resolvePaymentLifecycle({ kind: "stringing", record: app, stringingCheckout: checkoutViews[index] }, new Date()),
           customer,
           userId: app.userId ? app.userId.toString() : null, // 비회원 null 허용
           date: app.createdAt,
