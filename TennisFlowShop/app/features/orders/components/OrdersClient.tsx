@@ -1,5 +1,7 @@
 "use client";
 
+import { PaymentLifecycleBadge } from "@/components/payments/PaymentLifecycleSummary";
+
 import CustomerTypeFilter from "@/app/features/orders/components/order-filters/CustomerTypeFilter";
 import { OrderStatusFilter } from "@/app/features/orders/components/order-filters/OrderStatusFilter";
 import { OrderTypeFilter } from "@/app/features/orders/components/order-filters/OrderTypeFilter";
@@ -1181,17 +1183,18 @@ export default function OrdersClient() {
                                 {statusLabel}
                               </Badge>
                             ) : null}
-                            <Badge
+                            {order.paymentLifecycle && !isIntegratedApp ? <PaymentLifecycleBadge view={order.paymentLifecycle} /> : <Badge
                               variant={paymentVariant}
                               className={cn(badgeBase, badgeSizeSm, "whitespace-nowrap")}
                             >
                               {order.niceStringingPaymentLabel ?? paymentState.label}
-                            </Badge>
+                            </Badge>}
                           </>
                         }
                         secondary={
                           <>
                             {shippingMethod.label} · {trackingLabel}
+                            {order.paymentLifecycle?.needsPaymentCheck && order.__type === "order" ? <> · <Link href="/admin/payments/reconciliation" className="underline underline-offset-4">결제 대사</Link></> : null}
                             {isLinkedProductOrder && linkedStatusLabel
                               ? ` · 교체서비스 ${linkedStatusLabel}`
                               : ""}

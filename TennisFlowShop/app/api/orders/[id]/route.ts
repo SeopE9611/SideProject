@@ -1,3 +1,4 @@
+import { resolveOrderPaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import { normalizeOrderStatus } from "@/lib/admin-ops-normalize";
 import { resolveOrderStringingDisplay } from "@/lib/admin/order-stringing-display";
@@ -787,6 +788,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       : null;
     return NextResponse.json({
       ...safeOrder,
+      paymentLifecycle: resolveOrderPaymentLifecycle(order, new Date()),
       portfolioDemoDataKind,
       customer,
       items: enrichedItems,

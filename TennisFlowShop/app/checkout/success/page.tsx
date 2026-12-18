@@ -1,3 +1,5 @@
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+import { resolveOrderPaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { verifiedNicePurchaseForOrder } from "@/lib/payments/nice/purchase-intent";
 import { ClearNicePurchaseOnSuccess } from "@/lib/payments/nice/purchase-browser-proof";
 import ContinueShoppingButton from "@/app/checkout/_components/ContinueShoppingButton";
@@ -660,6 +662,9 @@ export default async function CheckoutSuccessPage({
         <SetGuestOrderToken orderId={order._id.toString()} isGuest={isGuest} />
         <div className="min-h-full bg-background text-foreground">
           <SiteContainer variant="wide" className="py-6 bp-sm:py-8">
+            <div className="mx-auto max-w-3xl">
+              <PaymentLifecycleSummary view={resolveOrderPaymentLifecycle(order, new Date())} />
+            </div>
             <ResultState
               status="success"
               icon={<CheckCircle className="h-6 w-6" />}

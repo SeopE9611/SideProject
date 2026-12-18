@@ -357,6 +357,16 @@ test("결제 조회는 세션 누락과 방문 시간 경과를 구분하며 진
   assert.equal((await view(readSession([prior]), application)).state, "visit_required");
   const nonVisit = { ...application, collectionMethod: "self_ship" };
   assert.equal((await view(readSession([prior]), nonVisit)).state, "available");
+  assert.equal((await view(readSession([prior]), nonVisit)).paymentDeadline, undefined);
+  const openedAt = new Date();
+  const expiresAt = new Date(openedAt.getTime() + 60_000);
+  const openSession = { ...prior, expiresAt, createdAt: openedAt };
+  const openApplication = { ...nonVisit, nicePaymentAttempt: { ...nonVisit.nicePaymentAttempt, expiresAt } };
+  const open = await view(readSession([openSession]), openApplication);
+  assert.equal(open.paymentDeadline?.expiresAt, expiresAt.toISOString());
+  assert.equal(open.paymentDeadline?.openedAt, openedAt.toISOString());
+  assert.equal((await view(readSession([{ ...openSession, paymentKey: "approval-started" }]), openApplication)).paymentDeadline, undefined);
+
   assert.equal((await view(readSession([{ ...prior, paymentKey: "approval-started" }]), nonVisit)).reason, "session_mismatch");
   assert.equal((await view({ find: () => { throw new Error("read failed"); } }, nonVisit)).reason, "session_unavailable");
   calls = 0;

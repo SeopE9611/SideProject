@@ -1,10 +1,12 @@
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { ObjectId } from "mongodb";
 import clientPromise from "@/lib/mongodb";
 import { privatePayments } from "@/lib/private-payments";
 import { formatKoreanDateTime } from "@/lib/korean-date";
 import { PublicPageHero, ResultState } from "@/components/public";
 import { Button } from "@/components/ui/button";
-import { getCommonPaymentStatusLabel } from "@/lib/status-labels/base";
+import { paymentLifecycleLabel } from "@/lib/payments/payment-lifecycle-presentation";
 import Link from "next/link";
 
 export default async function PrivatePaymentSuccessPage({
@@ -59,21 +61,17 @@ export default async function PrivatePaymentSuccessPage({
         </div>
       </main>
     );
-  const paymentStatusLabel =
-    getCommonPaymentStatusLabel(item.paymentStatus) ?? item.paymentStatus ?? "-";
-  const isCompleted = item.paymentStatus === "결제완료";
-  const isCanceled = item.paymentStatus === "결제취소";
+  const lifecycle = resolvePaymentLifecycle({ kind: "private_payment", record: item }, new Date());
+  const paymentStatusLabel = paymentLifecycleLabel(lifecycle);
+  const isCompleted = lifecycle.paymentState === "paid";
+  const isCanceled = lifecycle.paymentState === "canceled" || lifecycle.paymentState === "refunded";
   const resultStatus = isCompleted ? "success" : isCanceled ? "error" : "warning";
-  const resultTitle = isCompleted
-    ? "결제가 완료되었습니다."
-    : isCanceled
-      ? "취소된 결제입니다."
-      : "결제가 완료되지 않았습니다.";
+  const resultTitle = isCompleted ? "결제가 완료되었습니다." : isCanceled ? "취소된 결제입니다." : paymentStatusLabel;
   const resultDescription = isCompleted
     ? "개인결제 승인 내역을 확인해 주세요."
     : isCanceled
       ? "결제 취소 상태를 확인해 주세요."
-      : "현재 결제 상태를 확인해 주세요.";
+      : "결과를 확인하기 전에 같은 거래를 다시 결제하지 마세요.";
   return (
     <main className="min-h-screen bg-background pb-10">
       <PublicPageHero
@@ -82,6 +80,7 @@ export default async function PrivatePaymentSuccessPage({
         description={resultDescription}
       />
       <div className="mx-auto max-w-2xl px-4 pt-6">
+        <PaymentLifecycleSummary view={lifecycle} />
         <ResultState
           status={resultStatus}
           title={resultTitle}

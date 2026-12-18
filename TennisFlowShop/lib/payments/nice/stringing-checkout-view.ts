@@ -11,6 +11,7 @@ export type StringingNiceCheckoutView = {
   reason?: "missing_session" | "session_mismatch" | "session_unavailable";
   amount: number | null;
   readyAttemptId?: string;
+  paymentDeadline?: { expiresAt: string; serverTime: string; openedAt?: string };
   visit: boolean;
   preferredDate: string | null;
   preferredTime: string | null;
@@ -33,7 +34,7 @@ export async function getStringingNiceCheckoutViews(db: Db, apps: Document[]) {
     const filter = { provider: "nicepay" as const, flowType: "stringing_application" as const };
     const [prior, conflicts] = await Promise.all([
       ids.length ? sessions.find({ ...filter, _id: { $in: ids } }, { projection: {
-        applicationId: 1, stringingAttemptId: 1, niceOrderId: 1, amount: 1, expiresAt: 1,
+        applicationId: 1, stringingAttemptId: 1, niceOrderId: 1, amount: 1, createdAt: 1, expiresAt: 1,
         status: 1, paymentKey: 1, processingStartedAt: 1, confirmedPaymentSummary: 1, niceAutoCancel: 1, failureCode: 1,
       } }).toArray() : [],
       sessions.distinct("applicationId", { ...filter, $or: [
@@ -72,12 +73,17 @@ function toCheckoutView(app: Document, prior?: TossPaymentSession, conflict = fa
         prior.status !== attempt.status || !hasStringingNiceRetryEvidence(attempt, prior, app.totalPrice)) reason = "session_mismatch";
     else state = "available";
   }
+  const now = new Date();
   if (state === "available" && visit) {
     const start = parsePaymentEventDate(`${app.stringDetails?.preferredDate}T${app.stringDetails?.preferredTime}:00+09:00`);
-    if (!start || start.getTime() <= Date.now()) state = "visit_required";
+    if (!start || start.getTime() <= now.getTime()) state = "visit_required";
   }
+  const expiry = state === "available" && readyAttemptId && prior?.status === "ready"
+    ? parsePaymentEventDate(prior.expiresAt) : null;
+  const opened = expiry ? parsePaymentEventDate(prior?.createdAt) : null;
   return {
     state, reason,
+    ...(expiry && expiry > now ? { paymentDeadline: { expiresAt: expiry.toISOString(), serverTime: now.toISOString(), openedAt: opened?.toISOString() } } : {}),
     amount: Number.isSafeInteger(app.totalPrice) && app.totalPrice > 0 ? app.totalPrice : null,
     readyAttemptId: state === "available" || state === "visit_required" ? readyAttemptId : undefined,
     visit,

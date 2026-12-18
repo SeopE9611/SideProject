@@ -290,3 +290,17 @@ export function resolvePaymentLifecycle(input: PaymentLifecycleInput, now: Date)
   return { ...resolveSource({ kind: input.kind, lookupFailed: true }, now),
     businessStatus: text(record.status), reason: "missing_parent", independent: false };
 }
+
+export function resolveOrderPaymentLifecycle(record: Document, now: Date): PaymentLifecycleView {
+  const racket = Array.isArray(record.items) && record.items.some((item) => item?.kind === "racket" || item?.kind === "used_racket");
+  const kind = record.shippingInfo?.withStringService || record.stringingApplicationId
+    ? racket ? "racket_stringing_order" : "product_stringing_order"
+    : "product_order";
+  const amount = record.totalPrice ?? record.total;
+  if (amount === 0 && !record.paymentInfo?.provider) {
+    const view = resolvePaymentLifecycle({ kind, record }, now);
+    return { ...view, paymentState: "not_applicable", needsPaymentCheck: false, adminCategory: null,
+      evidence: { approval: "not_applicable", internalApplication: "not_applicable" } };
+  }
+  return resolvePaymentLifecycle({ kind, record }, now);
+}

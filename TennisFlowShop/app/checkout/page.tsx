@@ -1,4 +1,6 @@
 "use client";
+
+import { PaymentActionPanel } from "@/components/payments/PaymentActionPanel";
 import CheckoutButton from "@/app/checkout/CheckoutButton";
 import NiceCheckoutButton from "@/app/checkout/NiceCheckoutButton";
 import CheckoutStringingRuntimeBridge from "@/app/checkout/_components/CheckoutStringingRuntimeBridge";
@@ -1643,59 +1645,61 @@ export default function CheckoutPage() {
                 </div>
               ) : nicePaymentsEnabled && !isZeroPayableAmount ? (
                 <div onPointerDownCapture={requestStringingValidationMessages} className="w-full">
-                  <NiceCheckoutButton
-                    buttonId={CHECKOUT_PRIMARY_PAY_BUTTON_ID}
-                    label={checkoutActionLabel}
-                    loadingLabel={checkoutActionLoadingLabel}
-                    disabled={!resolvedCanSubmit}
-                    onBeforeSuccessNavigation={() => setIsIntentionalSuccessNavigation(true)}
-                    onSuccessNavigationAbort={() => setIsIntentionalSuccessNavigation(false)}
-                    payableAmount={payableTotalPrice}
-                    checkoutHref={checkoutHref}
-                    payload={{
-                      items: orderItems.map((item) => ({
-                        productId: item.id,
-                        quantity: item.quantity,
-                        kind: item.kind ?? "product",
-                        selectedGauge: item.selectedGauge,
-                        selectedColor: item.selectedColor,
-                        selectedColorLabel: item.selectedColorLabel,
-                        selectedColorHex: item.selectedColorHex,
-                        selectedColorImage: item.selectedColorImage,
-                      })),
-                      shippingInfo: {
-                        name: name.trim(),
-                        phone: phone.replace(/\D/g, ""),
-                        address: address.trim(),
-                        addressDetail: addressDetail.trim(),
-                        postalCode: postalCode.replace(/\D/g, ""),
-                        depositor: "나이스결제",
-                        deliveryRequest: deliveryRequest.trim(),
-                        deliveryMethod,
-                        withStringService,
-                      },
-                      paymentInfo: {
-                        method: "나이스페이",
-                      },
-                      totalPrice,
-                      shippingFee,
-                      serviceFee: finalServiceFee,
-                      pointsToUse: appliedPoints,
-                      guestInfo: !user
-                        ? {
-                            name: name.trim(),
-                            phone: phone.replace(/\D/g, ""),
-                            email: email.trim().toLowerCase(),
-                          }
-                        : undefined,
-                      isStringServiceApplied: withStringService,
-                      servicePickupMethod,
-                      stringingApplicationInput:
-                        withStringService && stringingApplicationInput
-                          ? stringingApplicationInput
+                  <PaymentActionPanel amount={payableTotalPrice}>
+                    <NiceCheckoutButton
+                      buttonId={CHECKOUT_PRIMARY_PAY_BUTTON_ID}
+                      label={checkoutActionLabel}
+                      loadingLabel={checkoutActionLoadingLabel}
+                      disabled={!resolvedCanSubmit}
+                      onBeforeSuccessNavigation={() => setIsIntentionalSuccessNavigation(true)}
+                      onSuccessNavigationAbort={() => setIsIntentionalSuccessNavigation(false)}
+                      payableAmount={payableTotalPrice}
+                      checkoutHref={checkoutHref}
+                      payload={{
+                        items: orderItems.map((item) => ({
+                          productId: item.id,
+                          quantity: item.quantity,
+                          kind: item.kind ?? "product",
+                          selectedGauge: item.selectedGauge,
+                          selectedColor: item.selectedColor,
+                          selectedColorLabel: item.selectedColorLabel,
+                          selectedColorHex: item.selectedColorHex,
+                          selectedColorImage: item.selectedColorImage,
+                        })),
+                        shippingInfo: {
+                          name: name.trim(),
+                          phone: phone.replace(/\D/g, ""),
+                          address: address.trim(),
+                          addressDetail: addressDetail.trim(),
+                          postalCode: postalCode.replace(/\D/g, ""),
+                          depositor: "나이스결제",
+                          deliveryRequest: deliveryRequest.trim(),
+                          deliveryMethod,
+                          withStringService,
+                        },
+                        paymentInfo: {
+                          method: "나이스페이",
+                        },
+                        totalPrice,
+                        shippingFee,
+                        serviceFee: finalServiceFee,
+                        pointsToUse: appliedPoints,
+                        guestInfo: !user
+                          ? {
+                              name: name.trim(),
+                              phone: phone.replace(/\D/g, ""),
+                              email: email.trim().toLowerCase(),
+                            }
                           : undefined,
-                    }}
-                  />
+                        isStringServiceApplied: withStringService,
+                        servicePickupMethod,
+                        stringingApplicationInput:
+                          withStringService && stringingApplicationInput
+                            ? stringingApplicationInput
+                            : undefined,
+                      }}
+                    />
+                  </PaymentActionPanel>
                 </div>
               ) : null}
             </div>

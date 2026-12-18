@@ -1,3 +1,6 @@
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+import { PaymentDeadline } from "@/components/payments/PaymentDeadline";
+import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { PAYMENT_MESSAGES, stringingCheckoutLabel } from "@/app/services/apply/_components/stringing-payment-copy";
 import ApplicationNiceCheckoutButton, { CompletedNiceSubmission } from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
 import { getStringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
@@ -392,6 +395,7 @@ export default async function StringServiceSuccessPage(props: Props) {
     !needsStandaloneCardPaymentCheck;
   const isCanceledStandaloneCard = needsStandaloneCardPaymentCheck && application.status === "취소";
   const niceCheckout = await getStringingNiceCheckoutView(db, application);
+  const paymentLifecycleView = resolvePaymentLifecycle({ kind: "stringing", record: application, stringingCheckout: niceCheckout }, new Date());
   const nicePaymentLabel = stringingCheckoutLabel(niceCheckout?.state) ?? getNiceStringingPaymentLabel(application);
   const canContinueNicePayment = niceCheckout?.state === "available" || niceCheckout?.state === "visit_required";
 
@@ -953,6 +957,10 @@ export default async function StringServiceSuccessPage(props: Props) {
                           <CompletedNiceSubmission applicationId={ownerApplicationId} owner={ownerUserId ? `member:${ownerUserId}` : "guest"} />
                         ) : canContinueNicePayment ? (
                           <div className="mt-3">
+                            <div className="mb-3 space-y-3">
+                              <PaymentLifecycleSummary view={paymentLifecycleView} />
+                              {niceCheckout.paymentDeadline ? <PaymentDeadline {...niceCheckout.paymentDeadline} /> : null}
+                            </div>
                             <ApplicationNiceCheckoutButton key={ownerApplicationId} applicationId={ownerApplicationId} payableAmount={application.totalPrice}
                               readyAttemptId={niceCheckout.readyAttemptId} visit={niceCheckout.visit} visitChangeRequired={niceCheckout.state === "visit_required"} />
                           </div>

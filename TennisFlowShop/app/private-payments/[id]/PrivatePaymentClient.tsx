@@ -1,5 +1,8 @@
 "use client";
 
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
+
 import Link from "next/link";
 import { useState } from "react";
 
@@ -68,9 +71,11 @@ function LinkResult({
 export default function PrivatePaymentClient({
   item,
   isExpired,
+  paymentLifecycle,
 }: {
   item: Item;
   isExpired: boolean;
+  paymentLifecycle?: PaymentLifecycleView;
 }) {
   const [buyer, setBuyer] = useState({
     name: item.customerName || "",
@@ -86,6 +91,9 @@ export default function PrivatePaymentClient({
         description="관리자에게 문의해 주세요."
       />
     );
+  if (paymentLifecycle?.needsPaymentCheck) {
+    return <LinkResult status="warning" title="결제 결과 확인 중" description="같은 거래를 다시 결제하기 전에 관리자에게 확인해 주세요." />;
+  }
   if (item.paymentStatus === "결제완료")
     return (
       <LinkResult
@@ -134,6 +142,7 @@ export default function PrivatePaymentClient({
   return (
     <PaymentShell>
       <div className="space-y-5">
+        {paymentLifecycle ? <PaymentLifecycleSummary view={paymentLifecycle} /> : null}
         <SummaryCard
           variant="feature"
           eyebrow="결제 정보"

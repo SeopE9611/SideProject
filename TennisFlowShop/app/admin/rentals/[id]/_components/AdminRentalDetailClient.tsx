@@ -1,5 +1,7 @@
 "use client";
 
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+
 import AdminRentalHistory from "@/app/admin/rentals/_components/AdminRentalHistory";
 import {
   derivePaymentStatus,
@@ -739,6 +741,7 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
         </div>
       ) : null}
       <div className="space-y-8">
+        {data.paymentLifecycle ? <PaymentLifecycleSummary view={data.paymentLifecycle} admin /> : null}
         <div className="space-y-4">
           <AdminPageHeader
             variant="detail"

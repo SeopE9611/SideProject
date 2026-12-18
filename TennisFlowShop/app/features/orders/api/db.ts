@@ -1,3 +1,4 @@
+import { resolveOrderPaymentLifecycle, resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { getNiceStringingPaymentLabel } from "@/lib/payments/nice/stringing-payment-policy";
 // 주문 관련 DB 작업 전용 유틸
 import { normalizeOrderStatus, normalizePaymentStatus } from "@/lib/admin-ops-normalize";
@@ -161,6 +162,7 @@ export async function fetchCombinedOrders(opts?: { userId?: ObjectId; isAdmin?: 
         id: order._id.toString(),
         portfolioDemoDataKind: isAdmin ? classifyPortfolioDemoData({ marker: order, tourContext, ownerId: order.userId }) : null,
         __type: "order" as const,
+        paymentLifecycle: resolveOrderPaymentLifecycle(order, new Date()),
         customer,
         userId: order.userId ? order.userId.toString() : null,
         date: order.createdAt,
@@ -396,6 +398,7 @@ export async function fetchCombinedOrders(opts?: { userId?: ObjectId; isAdmin?: 
           niceStringingPaymentLabel: getNiceStringingPaymentLabel(app),
           linkedOrderId: app.orderId?.toString() ?? null, // ← 단독 신청서는 null
           __type: "stringing_application" as const,
+          paymentLifecycle: resolvePaymentLifecycle({ kind: "stringing", record: app }, new Date()),
           customer,
           userId: app.userId ? app.userId.toString() : null, // 비회원 null 허용
           date: app.createdAt,

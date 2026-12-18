@@ -1,5 +1,8 @@
 "use client";
 
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
+
 import SiteContainer from "@/components/layout/SiteContainer";
 import { SemanticBadge } from "@/components/badges/SemanticBadge";
 import { ResultState } from "@/components/public";
@@ -49,6 +52,7 @@ const stringingStatusLabel = (status?: string | null) => {
 
 type Props = {
   data: {
+    paymentLifecycle?: PaymentLifecycleView;
     id: string;
     period: 7 | 15 | 30;
     fee: number;
@@ -241,6 +245,7 @@ export default function RentalsSuccessClient({ data }: Props) {
 
       <SiteContainer variant="wide" className="py-8">
         <div className="mx-auto max-w-4xl space-y-4 bp-md:space-y-6">
+          {data.paymentLifecycle ? <PaymentLifecycleSummary view={data.paymentLifecycle} /> : null}
           {hasStateMismatch && (
             <Card className="rounded-panel border border-warning/30 bg-warning/10 shadow-none">
               <CardHeader className="p-4 bp-sm:p-5">

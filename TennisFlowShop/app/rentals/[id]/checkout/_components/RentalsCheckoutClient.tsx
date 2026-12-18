@@ -1,5 +1,7 @@
 "use client";
 
+import { PaymentActionPanel } from "@/components/payments/PaymentActionPanel";
+
 import { type StringingApplicationInput } from "@/app/features/stringing-applications/api/submit-core";
 import type useRentalCheckoutStringingServiceAdapter from "@/app/features/stringing-applications/hooks/useRentalCheckoutStringingServiceAdapter";
 import RentalCheckoutStringingRuntimeBridge from "@/app/rentals/[id]/checkout/_components/RentalCheckoutStringingRuntimeBridge";
@@ -1589,77 +1591,79 @@ export default function RentalsCheckoutClient({
                       )}
                     </Button>
                   ) : (
-                    <RentalNiceCheckoutButton
-                      buttonId={RENTAL_PRIMARY_PAY_BUTTON_ID}
-                      disabled={loading}
-                      payableAmount={payableTotal}
-                      payload={{
-                        racketId: initial.racketId,
-                        days: initial.period,
-                        pointsToUse: appliedPoints,
-                        servicePickupMethod,
-                        payment: { method: "nicepay" },
-                        shipping: {
-                          name: name.trim(),
-                          phone: onlyDigits(phone),
-                          postalCode: isVisitPickup ? "" : onlyDigits(postalCode).trim(),
-                          address: isVisitPickup ? "" : address.trim(),
-                          addressDetail: isVisitPickup ? "" : addressDetail.trim(),
-                          deliveryRequest: deliveryRequest.trim(),
-                          shippingMethod: isVisitPickup ? "pickup" : "delivery",
-                        },
-                        refundAccount: {
-                          bank: refundBank,
-                          account: onlyDigits(refundAccount),
-                          holder: refundHolder.trim(),
-                        },
-                        stringing: stringingPayload,
-                        stringingApplicationInput:
-                          requestStringing && rentalStringingAdapter
-                            ? {
-                                name: name.trim(),
-                                phone: phone.trim(),
-                                email: email.trim(),
-                                shippingInfo: {
+                    <PaymentActionPanel amount={payableTotal}>
+                      <RentalNiceCheckoutButton
+                        buttonId={RENTAL_PRIMARY_PAY_BUTTON_ID}
+                        disabled={loading}
+                        payableAmount={payableTotal}
+                        payload={{
+                          racketId: initial.racketId,
+                          days: initial.period,
+                          pointsToUse: appliedPoints,
+                          servicePickupMethod,
+                          payment: { method: "nicepay" },
+                          shipping: {
+                            name: name.trim(),
+                            phone: onlyDigits(phone),
+                            postalCode: isVisitPickup ? "" : onlyDigits(postalCode).trim(),
+                            address: isVisitPickup ? "" : address.trim(),
+                            addressDetail: isVisitPickup ? "" : addressDetail.trim(),
+                            deliveryRequest: deliveryRequest.trim(),
+                            shippingMethod: isVisitPickup ? "pickup" : "delivery",
+                          },
+                          refundAccount: {
+                            bank: refundBank,
+                            account: onlyDigits(refundAccount),
+                            holder: refundHolder.trim(),
+                          },
+                          stringing: stringingPayload,
+                          stringingApplicationInput:
+                            requestStringing && rentalStringingAdapter
+                              ? {
                                   name: name.trim(),
                                   phone: phone.trim(),
                                   email: email.trim(),
-                                  address: isVisitPickup ? "" : address.trim(),
-                                  addressDetail: isVisitPickup ? "" : addressDetail.trim(),
-                                  postalCode: isVisitPickup ? "" : postalCode.trim(),
-                                  depositor: depositor.trim(),
-                                  bank: selectedBank,
-                                  deliveryRequest: deliveryRequest.trim(),
-                                  collectionMethod:
-                                    rentalStringingAdapter.formData.collectionMethod,
-                                },
-                                stringTypes: (
-                                  rentalStringingAdapter.formData.stringTypes ?? []
-                                ).filter(Boolean),
-                                customStringName:
-                                  rentalStringingAdapter.formData.customStringType?.trim() ||
-                                  undefined,
-                                preferredDate: rentalStringingAdapter.formData.preferredDate,
-                                preferredTime: rentalStringingAdapter.formData.preferredTime,
-                                requirements: rentalStringingAdapter.formData.requirements,
-                                packageOptOut: true,
-                                lines: (rentalStringingAdapter.linesForSubmit ?? [])
-                                  .filter((line) => line?.stringProductId)
-                                  .map((line) => ({
-                                    racketType: line.racketType,
-                                    stringProductId: line.stringProductId,
-                                    stringName: line.stringName,
-                                    tensionMain: line.tensionMain,
-                                    tensionCross: line.tensionCross,
-                                    note: line.note,
-                                    mountingFee: line.mountingFee,
-                                  })),
-                              }
-                            : undefined,
-                      }}
-                      onBeforeSuccessNavigation={() => setIsIntentionalSuccessNavigation(true)}
-                      onSuccessNavigationAbort={() => setIsIntentionalSuccessNavigation(false)}
-                    />
+                                  shippingInfo: {
+                                    name: name.trim(),
+                                    phone: phone.trim(),
+                                    email: email.trim(),
+                                    address: isVisitPickup ? "" : address.trim(),
+                                    addressDetail: isVisitPickup ? "" : addressDetail.trim(),
+                                    postalCode: isVisitPickup ? "" : postalCode.trim(),
+                                    depositor: depositor.trim(),
+                                    bank: selectedBank,
+                                    deliveryRequest: deliveryRequest.trim(),
+                                    collectionMethod:
+                                      rentalStringingAdapter.formData.collectionMethod,
+                                  },
+                                  stringTypes: (
+                                    rentalStringingAdapter.formData.stringTypes ?? []
+                                  ).filter(Boolean),
+                                  customStringName:
+                                    rentalStringingAdapter.formData.customStringType?.trim() ||
+                                    undefined,
+                                  preferredDate: rentalStringingAdapter.formData.preferredDate,
+                                  preferredTime: rentalStringingAdapter.formData.preferredTime,
+                                  requirements: rentalStringingAdapter.formData.requirements,
+                                  packageOptOut: true,
+                                  lines: (rentalStringingAdapter.linesForSubmit ?? [])
+                                    .filter((line) => line?.stringProductId)
+                                    .map((line) => ({
+                                      racketType: line.racketType,
+                                      stringProductId: line.stringProductId,
+                                      stringName: line.stringName,
+                                      tensionMain: line.tensionMain,
+                                      tensionCross: line.tensionCross,
+                                      note: line.note,
+                                      mountingFee: line.mountingFee,
+                                    })),
+                                }
+                              : undefined,
+                        }}
+                        onBeforeSuccessNavigation={() => setIsIntentionalSuccessNavigation(true)}
+                        onSuccessNavigationAbort={() => setIsIntentionalSuccessNavigation(false)}
+                      />
+                    </PaymentActionPanel>
                   )}
                 </div>
                 {loading && (

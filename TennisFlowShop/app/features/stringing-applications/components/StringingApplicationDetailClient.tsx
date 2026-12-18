@@ -1,5 +1,9 @@
 "use client";
 
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
+import { PaymentDeadline } from "@/components/payments/PaymentDeadline";
+
 import ApplicationNiceCheckoutButton from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
 import { stringingCheckoutLabel } from "@/app/services/apply/_components/stringing-payment-copy";
 import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
@@ -280,6 +284,7 @@ interface ApplicationDetail {
   paymentStatus?: string | null;
   nicePaymentCheckAvailable?: boolean;
   niceCheckout?: StringingNiceCheckoutView | null;
+  paymentLifecycle?: PaymentLifecycleView;
   workPaymentCheckRequired?: boolean;
   niceStringingPaymentLabel?: string | null;
   paymentSource?: string | null;
@@ -1676,6 +1681,7 @@ export default function StringingApplicationDetailClient({
           identifier={`신청번호: #${toShortApplicationId(data.id)}`}
           actions={
             <>
+              {data.niceCheckout?.paymentDeadline && !readOnly ? <PaymentDeadline key={data.niceCheckout.paymentDeadline.expiresAt} {...data.niceCheckout.paymentDeadline} /> : null}
               {!readOnly && (data.niceCheckout?.state === "available" || data.niceCheckout?.state === "visit_required") && data.niceCheckout.amount !== null && (
                 <ApplicationNiceCheckoutButton key={data.id} applicationId={data.id}
                   payableAmount={data.niceCheckout.amount} readyAttemptId={data.niceCheckout.readyAttemptId}
@@ -1756,6 +1762,7 @@ export default function StringingApplicationDetailClient({
           }
         />
       )}
+      {data.paymentLifecycle ? <PaymentLifecycleSummary view={data.paymentLifecycle} admin={isAdmin} /> : null}
       <StringingDetailShell isAdmin={isAdmin}>
         {isLoading ? (
           <div

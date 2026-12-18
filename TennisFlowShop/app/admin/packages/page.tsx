@@ -1237,7 +1237,9 @@ export default function PackageOrdersClient() {
                             </Badge>
                           </>
                         }
-                        secondary={pkg.requiresAttention ? undefined : "운영 확인 이상 없음"}
+                        secondary={pkg.paymentState === "unknown" || pkg.paymentState === "pg_pending"
+                          ? <Link href="/admin/payments/reconciliation" className="underline underline-offset-4">결제 대사</Link>
+                          : pkg.requiresAttention ? undefined : "운영 확인 이상 없음"}
                         alert={
                           pkg.requiresAttention ? reasonLabels[0] || "사유 확인 필요" : undefined
                         }

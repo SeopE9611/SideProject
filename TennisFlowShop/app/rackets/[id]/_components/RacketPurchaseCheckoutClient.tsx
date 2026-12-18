@@ -1,5 +1,7 @@
 "use client";
 
+import { PaymentActionPanel } from "@/components/payments/PaymentActionPanel";
+
 import { clearCheckoutIdempotency, getCheckoutIdempotencyHeaders } from "@/lib/orders/checkout-idempotency";
 import TossPaymentWidget from "@/app/checkout/TossPaymentWidget";
 import { Button } from "@/components/ui/button";
@@ -647,13 +649,15 @@ export default function RacketPurchaseCheckoutClient({ racket }: { racket: Racke
                     onSuccessNavigationAbort={() => setIsIntentionalSuccessNavigation(false)}
                   />
                 ) : paymentMethod === "nicepay" && nicePaymentsEnabled ? (
-                  <RacketNiceCheckoutButton
-                    disabled={!canSubmitBase || submitting}
-                    payableAmount={totalPrice}
-                    payload={paymentPayload}
-                    onBeforeSuccessNavigation={() => setIsIntentionalSuccessNavigation(true)}
-                    onSuccessNavigationAbort={() => setIsIntentionalSuccessNavigation(false)}
-                  />
+                  <PaymentActionPanel amount={totalPrice}>
+                    <RacketNiceCheckoutButton
+                      disabled={!canSubmitBase || submitting}
+                      payableAmount={totalPrice}
+                      payload={paymentPayload}
+                      onBeforeSuccessNavigation={() => setIsIntentionalSuccessNavigation(true)}
+                      onSuccessNavigationAbort={() => setIsIntentionalSuccessNavigation(false)}
+                    />
+                  </PaymentActionPanel>
                 ) : null}
 
                 {racket.status !== "available" && (
