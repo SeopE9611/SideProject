@@ -168,6 +168,22 @@ export async function fetchComparison(selection: NiceReconciliationSelection, si
   return result;
 }
 
+export type RecoveryOffer = NonNullable<Extract<Comparison, { recovery: unknown }>["recovery"]>;
+
+export const recoveryActionLabels: Record<RecoveryOffer["action"], string> = {
+  link_completion: "기존 주문 완료 기록 연결",
+  release_full_cancel_claim: "전체 취소 후 남은 승인 선점 해제",
+};
+
+export async function executeRecovery(selection: NiceReconciliationSelection, offer: RecoveryOffer) {
+  const result = await adminFetcher<{ ok: boolean }>(`${endpoint}/recover`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...selection, ...offer }), cache: "no-store",
+  });
+  ensureAdminMutationSucceeded(result, "복구 결과를 확인할 수 없습니다.");
+  if (result?.ok !== true) throw new Error("복구 결과를 확인할 수 없습니다.");
+}
+
 export function createRequestGate() {
   let active: AbortController | null = null;
   return {

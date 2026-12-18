@@ -16,9 +16,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getAdminErrorMessage } from "@/lib/admin/adminFetcher";
+import { showSuccessToast } from "@/lib/toast";
 import ReconciliationDetails, { type ComparisonState } from "./ReconciliationDetails";
 import {
-  candidateReasonLabels, compareSelection, createRequestGate, emptyFilters, emptyPageMessage, fetchCandidates,
+  candidateReasonLabels, compareSelection, createRequestGate, emptyFilters, emptyPageMessage, executeRecovery, fetchCandidates,
   fetchComparison, flowLabels, moneyLabel, reasonLabel, recordLabels, timeLabel, type Candidate, type CandidatePage, type Filters,
 } from "./reconciliation-view";
 
@@ -38,19 +39,22 @@ function RowCell({ label, children, align }: { label: string; children: ReactNod
   );
 }
 
-export default function ReconciliationClient({ demoReadOnly }: { demoReadOnly: boolean }) {
+export default function ReconciliationClient({ demoReadOnly, recoveryEnabled }: { demoReadOnly: boolean; recoveryEnabled: boolean }) {
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [list, setList] = useState<{ position: ListPosition; data?: CandidatePage; error?: string }>({ position: firstPage });
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [comparison, setComparison] = useState<ComparisonState>({ status: "idle" });
+  const [recovery, setRecovery] = useState<{ pending: boolean; error?: string }>({ pending: false });
+  const recoveryPending = useRef(false);
   const listGate = useRef(createRequestGate()).current;
   const compareGate = useRef(createRequestGate()).current;
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const refreshButton = useRef<HTMLButtonElement | null>(null);
+  const filterSubmit = useRef<HTMLButtonElement | null>(null);
 
   const closeDetails = useCallback(() => {
     compareGate.cancel();
     setCandidate(null);
+    setRecovery({ pending: false });
     setComparison({ status: "idle" });
   }, [compareGate]);
 
@@ -85,6 +89,8 @@ export default function ReconciliationClient({ demoReadOnly }: { demoReadOnly: b
 
   const compare = async () => {
     if (!candidate || demoReadOnly) return;
+    if (recoveryPending.current) return;
+    setRecovery({ pending: false });
     const selection = compareSelection(candidate);
     if (!selection) return;
     const request = compareGate.begin();
@@ -95,6 +101,25 @@ export default function ReconciliationClient({ demoReadOnly }: { demoReadOnly: b
       compareGate.finish(request, () => setComparison({ status: "ready", result, checkedAt: new Date().toISOString() }));
     } catch (error) {
       compareGate.finish(request, () => setComparison({ status: "error", message: getAdminErrorMessage(error) }));
+    }
+  };
+
+  const recover = async () => {
+    if (!recoveryEnabled || demoReadOnly || recoveryPending.current || !candidate || comparison.status !== "ready") return;
+    const selection = compareSelection(candidate);
+    const offer = "recovery" in comparison.result && comparison.result.recovery;
+    if (!selection?.sessionId || !offer) return;
+    recoveryPending.current = true;
+    setRecovery({ pending: true });
+    try {
+      await executeRecovery(selection, offer);
+      showSuccessToast("결제 대사 복구를 확인했습니다.");
+      void load(list.position);
+    } catch (error) {
+      setComparison({ status: "idle" });
+      setRecovery({ pending: false, error: getAdminErrorMessage(error) });
+    } finally {
+      recoveryPending.current = false;
     }
   };
 
@@ -109,7 +134,7 @@ export default function ReconciliationClient({ demoReadOnly }: { demoReadOnly: b
         description="결제 승인·취소 상태와 내부 업무 기록의 불일치 가능성을 확인합니다."
         icon={ClipboardList}
         actions={(
-          <Button ref={refreshButton} type="button" variant="outline" disabled={loading} onClick={() => resetList(position.filters)}>
+          <Button type="button" variant="outline" disabled={loading} onClick={() => resetList(position.filters)}>
             <RefreshCw aria-hidden="true" /> 새로고침
           </Button>
         )}
@@ -118,7 +143,7 @@ export default function ReconciliationClient({ demoReadOnly }: { demoReadOnly: b
         <AdminFilterBar actions={(
           <>
             <Button type="button" variant="outline" onClick={() => { setFilters(emptyFilters); resetList(emptyFilters); }}>초기화</Button>
-            <Button type="submit">조회</Button>
+            <Button ref={filterSubmit} type="submit">조회</Button>
           </>
         )}>
           <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -241,9 +266,10 @@ export default function ReconciliationClient({ demoReadOnly }: { demoReadOnly: b
       ) : null}
 
       <ReconciliationDetails candidate={candidate} comparison={comparison} demoReadOnly={demoReadOnly}
+        recoveryEnabled={recoveryEnabled} recovery={recovery} onRecover={() => void recover()}
         onClose={closeDetails} onCompare={() => void compare()} restoreFocus={() => {
           if (trigger.current?.isConnected) trigger.current.focus();
-          else refreshButton.current?.focus();
+          else filterSubmit.current?.focus();
         }} />
     </AdminPageShell>
   );

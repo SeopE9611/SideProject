@@ -97,3 +97,17 @@ test("관리자 메뉴, Demo 차단, 상세 포커스 복원과 명시적 대조
   assert.match(details, /onCloseAutoFocus=/);
   assert.match(details, /onClick=\{onCompare\}/);
 });
+
+test("확인된 단일 복구 요청에 거래 식별자와 실행 유형만 전달한다", async (t) => {
+  const mockFetch = t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true }));
+  const selection = { sessionId: "a".repeat(24), flow: "checkout_order" };
+  const offer = { action: "release_full_cancel_claim", version: "b".repeat(64) };
+  await view.executeRecovery(selection, offer);
+  const [url, options] = mockFetch.mock.calls[0].arguments;
+  assert.equal(url, "/api/admin/payments/nice/reconciliation/recover");
+  assert.equal(options.method, "POST");
+  assert.deepEqual(JSON.parse(options.body), { ...selection, ...offer });
+  const details = readFileSync(new URL(`../${directory}/ReconciliationDetails.tsx`, import.meta.url), "utf8");
+  assert.match(details, /recoveryEnabled && !demoReadOnly/);
+  assert.match(details, /AlertDialogAction onClick=\{onRecover\}/);
+});

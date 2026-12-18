@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { ObjectId, type Db, type Document } from "mongodb";
+import { ObjectId, type ClientSession, type Db, type Document } from "mongodb";
 import { hasOrderOwner, orderPaymentKey } from "@/app/features/orders/api/order-recovery";
 import { isCancelFinalizedOrderStatus } from "@/lib/orders/cancel-finalization";
 import { verifiedNiceCancelEvents } from "@/lib/payments/nice/cancel-events";
@@ -40,7 +40,7 @@ type Candidate = Evidence & {
   createdAt: string | null;
   updatedAt: string | null;
 };
-type Draft = { reasons: Set<Reason>; evidence: Evidence; links: Pick<Candidate, "sessionId" | "workId" | "pgOrderId" | "tid" | "amount" | "sessionStatus"> };
+type Draft = { session?: ClientSession; reasons: Set<Reason>; evidence: Evidence; links: Pick<Candidate, "sessionId" | "workId" | "pgOrderId" | "tid" | "amount" | "sessionStatus"> };
 
 const projections = {
   session: {
@@ -49,7 +49,7 @@ const projections = {
     failureCode: 1, failureStage: 1, processingStartedAt: 1, createdAt: 1, updatedAt: 1,
     "niceApprovalEvidence.resultCode": 1, "niceApprovedRaw.resultCode": 1, "niceApprovedRaw.ResultCode": 1,
     "confirmedPaymentSummary.orderId": 1, "confirmedPaymentSummary.totalAmount": 1,
-    "niceAutoCancel.status": 1, "rentalPayload.stringing.requested": 1,
+    "niceAutoCancel.status": 1, "niceAutoCancel.resultCode": 1, "niceAutoCancel.attemptedAt": 1, "rentalPayload.stringing.requested": 1,
     "rentalPayload.stringing.stringId": 1, "rentalPayload.stringing.selectedGauge": 1, "packagePayload.packageId": 1,
   },
   intent: { revision: 1, state: 1, amount: 1, claim: 1 },
@@ -105,9 +105,9 @@ const isStale = (start: unknown, now: Date, expiry?: unknown) => {
   return end ? end <= now : Boolean(started && now.getTime() - started.getTime() >= NICE_PAYMENT_CLAIM_LEASE_MS);
 };
 
-function draft(): Draft {
+function draft(session?: ClientSession): Draft {
   return {
-    reasons: new Set(), evidence: { approval: "unconfirmed", cancellation: "unconfirmed", work: "unconfirmed", claim: "none" },
+    session, reasons: new Set(), evidence: { approval: "unconfirmed", cancellation: "unconfirmed", work: "unconfirmed", claim: "none" },
     links: { sessionId: null, workId: null, pgOrderId: null, tid: null, amount: null, sessionStatus: null },
   };
 }
@@ -117,7 +117,7 @@ async function readLinked(
   db: Db, collection: string, filter: Document, projection: Document, out: Draft, unique = true,
 ): Promise<Document | null | typeof lookupSkipped> {
   try {
-    const rows = await db.collection(collection).find(filter, { projection, maxTimeMS: lookupMaxTimeMS })
+    const rows = await db.collection(collection).find(filter, { projection, maxTimeMS: lookupMaxTimeMS, ...(out.session ? { session: out.session } : {}) })
       .limit(unique ? 2 : 1).toArray();
     if (rows.length <= 1) return rows[0] ?? null;
     out.reasons.add("identity_unconfirmed");
@@ -653,7 +653,7 @@ const workCollection: Record<Flow, string> = {
 };
 type TargetFailure = "identity_unconfirmed" | "transaction_mismatch" | "claim_owner_mismatch" |
   "selection_changed" | "internal_lookup_limited";
-type Target = {
+export type NiceReconciliationTarget = {
   flow: Flow;
   session: Document;
   work: Document | null;
@@ -665,14 +665,19 @@ type Target = {
 };
 
 export async function readNiceReconciliationTarget(
-  db: Db, selection: NiceReconciliationSelection,
-): Promise<{ target: Target } | { reason: TargetFailure }> {
-  const out = draft();
+  db: Db, selection: NiceReconciliationSelection, transaction?: ClientSession,
+): Promise<{ target: NiceReconciliationTarget } | { reason: TargetFailure }> {
+  const out = draft(transaction);
   const skipped = () => ({ reason: out.reasons.has("lookup_limited") ? "internal_lookup_limited" : "identity_unconfirmed" } as const);
+  const sessionProjection = {
+    ...projections.session,
+    "checkoutPayload.shippingInfo.withStringService": 1,
+    "checkoutPayload.pointsToUse": 1,
+  };
   let requested: Document | null = null;
   let session: Document | null | typeof lookupSkipped;
   if (selection.sessionId) {
-    session = await readLinked(db, "toss_payment_sessions", { _id: oid(selection.sessionId) }, projections.session, out);
+    session = await readLinked(db, "toss_payment_sessions", { _id: oid(selection.sessionId) }, sessionProjection, out);
   } else if (selection.flow && selection.workId) {
     const matched = await readLinked(db, workCollection[selection.flow], { _id: oid(selection.workId) }, comparisonWorkProjection, out);
     if (!matched || matched === lookupSkipped) return skipped();
@@ -680,7 +685,7 @@ export async function readNiceReconciliationTarget(
     const orderId = identity(requested).orderId;
     const claimId = selection.flow === "private_payment" ? oid(requested.approvalClaim?.sessionId) : null;
     if (!orderId && !claimId) return skipped();
-    session = await readLinked(db, "toss_payment_sessions", claimId ? { _id: claimId } : { niceOrderId: orderId }, projections.session, out);
+    session = await readLinked(db, "toss_payment_sessions", claimId ? { _id: claimId } : { niceOrderId: orderId }, sessionProjection, out);
   } else return skipped();
 
   if (!session || session === lookupSkipped || session.provider !== "nicepay" || !isFlow(session.flowType)) return skipped();
@@ -702,7 +707,7 @@ export async function readNiceReconciliationTarget(
   let slotVersion: unknown = null;
   if (flow !== "private_payment" && binding) {
     if (!identifier(binding.scope) || !identifier(binding.revision)) return skipped();
-    const slot = await readLinked(db, "nice_purchase_intents", { _id: binding.scope }, projections.intent, out);
+    const slot = await readLinked(db, "nice_purchase_intents", { _id: binding.scope }, { ...projections.intent, fingerprint: 1 }, out);
     if (!slot || slot === lookupSkipped) return skipped();
     if (slot.revision !== binding.revision) return { reason: "selection_changed" };
     if (slot.amount !== total) return { reason: "claim_owner_mismatch" };
@@ -710,7 +715,7 @@ export async function readNiceReconciliationTarget(
     claimRetained = slot.state === "claimed";
     if (slot.state === "claimed" && !currentClaim) return { reason: "claim_owner_mismatch" };
     if (currentClaim && !["claimed", "completed"].includes(slot.state)) return { reason: "claim_owner_mismatch" };
-    slotVersion = [binding.scope, slot.revision, slot.state, slot.amount];
+    slotVersion = [binding.scope, slot.revision, slot.state, slot.amount, slot.fingerprint];
   }
 
   const sessionTid = identifier(session.paymentKey);
@@ -746,7 +751,7 @@ export async function readNiceReconciliationTarget(
     version: JSON.stringify([session._id, session.updatedAt, session.status, orderId, tid, total, slotVersion,
       session.createdAt, session.nicePrepared?.orderId, session.failureCode, session.niceApprovalEvidence?.resultCode,
       currentClaim?.sessionId, currentClaim?.orderId, currentClaim?.tid,
-      work?._id, work?.updatedAt, work?.status, work?.paymentStatus]),
+      session.niceAutoCancel, session.checkoutPayload, work]),
   } };
 }
 
@@ -764,7 +769,8 @@ export type NiceReconciliationWorkEvidence = {
 };
 
 export async function readNiceReconciliationWork(
-  db: Db, target: Target, pg: { state: string; balance: number | null; canceledTotal: number | null },
+  db: Db, target: NiceReconciliationTarget, pg: { state: string; balance: number | null; canceledTotal: number | null },
+  transaction?: ClientSession,
 ): Promise<NiceReconciliationWorkEvidence> {
   const { flow, work } = target;
   const result: NiceReconciliationWorkEvidence = {
@@ -774,7 +780,7 @@ export async function readNiceReconciliationWork(
   };
   if (!work) return result;
 
-  const out = draft();
+  const out = draft(transaction);
   const now = new Date();
   const full = ["결제취소", "환불완료"].includes(work.paymentStatus);
   const partial = work.paymentStatus === "부분취소";
@@ -857,9 +863,15 @@ export async function readNiceReconciliationWork(
         const quantities = new Map<string, number>();
         for (const item of items) quantities.set(String(item.id), (quantities.get(String(item.id)) ?? 0) + item.quantity);
         const refund = pg.state === "full";
-        const audited = await Promise.all([...quantities].map(async ([id, quantity]) => readLinked(db, "product_stock_events",
+        const readStock = ([id, quantity]: [string, number]) => readLinked(db, "product_stock_events",
           { orderId: String(work._id), productId: oid(id), reason: refund ? "order_canceled" : "order_created",
-            changes: { $elemMatch: { axis: "total", delta: refund ? quantity : -quantity } } }, { _id: 1 }, out)));
+            changes: { $elemMatch: { axis: "total", delta: refund ? quantity : -quantity } } }, { _id: 1 }, out);
+        const audited = [];
+        if (transaction) {
+          for (const item of quantities) audited.push(await readStock(item));
+        } else {
+          audited.push(...await Promise.all([...quantities].map(readStock)));
+        }
         if (audited.every((entry) => entry && entry !== lookupSkipped)) result.stock = "recorded";
       }
     }

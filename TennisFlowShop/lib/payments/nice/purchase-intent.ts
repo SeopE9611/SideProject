@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { ObjectId, type Db } from "mongodb";
+import { ObjectId, type Db, type ClientSession, type UpdateFilter } from "mongodb";
 import type { NextResponse } from "next/server";
 import { findPaymentOrder, orderPaymentContext, type OrderPaymentContext } from "@/app/features/orders/api/order-recovery";
 import { parsePaymentEventDate } from "@/lib/date/payment-event-date";
@@ -302,6 +302,19 @@ export async function releaseNicePurchaseClaim(db: Db, session: TossPaymentSessi
   if (!owner) return false;
   const result = await slots(db).updateOne({ ...owner, state: "claimed" },
     { $set: { state: "ready" }, $unset: { claim: "" } }, { writeConcern });
+  return result.acknowledged && result.matchedCount === 1;
+}
+
+// The administrator must validate current evidence and audit the mutation in this transaction.
+export async function recoverNicePurchaseClaim(
+  db: Db, session: TossPaymentSession, tid: string, completedOrderId: string | null, transaction: ClientSession,
+) {
+  const owner = claimOwner(session, tid);
+  if (!owner) return false;
+  const update: UpdateFilter<Slot> = completedOrderId
+    ? { $set: { state: "completed", completedOrderId } }
+    : { $set: { state: "ready" }, $unset: { claim: "" } };
+  const result = await slots(db).updateOne({ ...owner, state: "claimed" }, update, { session: transaction });
   return result.acknowledged && result.matchedCount === 1;
 }
 
