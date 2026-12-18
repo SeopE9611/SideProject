@@ -157,13 +157,30 @@ test("과거 대여 옵션 누락은 승인과 주문 미생성 증거가 있는
 
 test("정상 준비, 진행 중, 승인 없이 종료된 시도, 확정 거절 및 이전 revision 완료를 제외한다", async () => {
   const rows = [
-    session({ status: "ready", niceOrderId: "ready" }), session({ status: "failed", niceOrderId: "failed", paymentKey: undefined }),
+    session({ status: "ready", paymentKey: undefined, processingStartedAt: undefined, niceOrderId: "ready" }), session({ status: "failed", niceOrderId: "failed", paymentKey: undefined }),
     session({ status: "declined", niceOrderId: "declined" }), session({ processingStartedAt: later, niceOrderId: "processing" }),
     session({ status: "approved", mongoOrderId: String(workId), niceApprovalEvidence: evidence }),
   ];
   const slot = intentFor(rows.at(-1), { state: "completed", revision: "new-revision" });
   const result = await list(fixture({ toss_payment_sessions: rows, orders: [work()], nice_purchase_intents: [slot] }).db);
   assert.deepEqual(result.items, []);
+});
+
+test("대여·패키지 ready 세션의 거래 근거가 있으면 승인 확인 대상으로 분류한다", async () => {
+  for (const flowType of ["rental_order", "package_order"]) {
+    for (const approvalFields of [{ paymentKey: "pg-tid" }, { niceApprovalEvidence: evidence }]) {
+      const row = session({ flowType, status: "ready", createdAt: later, updatedAt: later,
+        paymentKey: undefined, processingStartedAt: undefined, ...approvalFields });
+      const slot = intentFor(row, { state: "ready" });
+      const result = await list(fixture({ toss_payment_sessions: [row], nice_purchase_intents: [slot] }).db);
+      assert.equal(result.items.length, 1);
+      assert.equal(result.items[0].sessionId, String(row._id));
+      assert.equal(result.items[0].sessionStatus, "ready");
+      assert.equal(result.items[0].approval, "unconfirmed");
+      assert.deepEqual(result.items[0].reasons, ["approval_unknown"]);
+      assert.equal(result.items[0].pgLookupRequired, true);
+    }
+  }
 });
 
 test("자동 취소 불확실성과 취소 결과 저장 후 잔존 선점을 구분한다", async () => {
@@ -226,7 +243,7 @@ test("필터와 불투명 커서, 빈 페이지의 조회 한도, 조회 시간 
     if (old === undefined) delete process.env.ORDER_ACCESS_TOKEN_SECRET;
     else process.env.ORDER_ACCESS_TOKEN_SECRET = old;
   });
-  const rows = Array.from({ length: 32 }, () => session({ status: "ready", _id: new ObjectId("7a000000" + new ObjectId().toHexString().slice(8)) }));
+  const rows = Array.from({ length: 32 }, () => session({ status: "ready", paymentKey: undefined, processingStartedAt: undefined, _id: new ObjectId("7a000000" + new ObjectId().toHexString().slice(8)) }));
   const first = session({ _id: new ObjectId("690000000000000000000001"), niceOrderId: "first", flowType: "racket_order" });
   const second = session({ _id: new ObjectId("690000000000000000000002"), niceOrderId: "second", flowType: "racket_order" });
   const { db } = fixture({ toss_payment_sessions: [first, second, ...rows] });

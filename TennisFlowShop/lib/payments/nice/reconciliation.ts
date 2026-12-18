@@ -284,6 +284,7 @@ async function inspectSession(db: Db, session: Document, flow: Flow, now: Date, 
     (session.status === "approve_succeeded_order_failed" && flow !== "rental_order");
   const approvalUncertain = session.status === "approval_unknown" ||
     session.failureCode === "NICE_PAYMENT_STATE_CONFLICT" ||
+    (session.status === "ready" && Boolean(session.paymentKey || session.niceApprovalEvidence?.resultCode === "0000")) ||
     (processing && Boolean(identifier(session.paymentKey)) && !recentSession(session, now));
   const approved = approval || ["approved", "approved_unapplied", "approve_succeeded_order_failed"].includes(session.status);
   if (!approved && !approvalUncertain && !processing && !autoCancel && !cancellationPending && !canceled) return;
