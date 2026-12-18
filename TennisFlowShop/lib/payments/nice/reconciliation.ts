@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { ObjectId, type Db, type Document } from "mongodb";
-import { hasOrderOwner, orderPaymentContext, orderPaymentKey } from "@/app/features/orders/api/order-recovery";
+import { hasOrderOwner, orderPaymentKey } from "@/app/features/orders/api/order-recovery";
 import { isCancelFinalizedOrderStatus } from "@/lib/orders/cancel-finalization";
 import { verifiedNiceCancelEvents } from "@/lib/payments/nice/cancel-events";
 import { NICE_PAYMENT_CLAIM_LEASE_MS } from "@/lib/payments/nice/server";
@@ -8,7 +8,8 @@ import { hasNiceSessionApprovalEvidence } from "@/lib/payments/nice/session-evid
 import type { TossPaymentSession } from "@/lib/payments/toss/session";
 
 const flows = ["private_payment", "checkout_order", "racket_order", "rental_order", "package_order"] as const;
-type Flow = typeof flows[number];
+export type NiceReconciliationFlow = typeof flows[number];
+type Flow = NiceReconciliationFlow;
 const reasons = [
   "approval_unknown", "approved_work_missing", "session_completion_pending", "claim_stale",
   "claim_owner_mismatch", "private_claim_conflict", "cancel_unknown", "cancel_evidence_missing",
@@ -44,8 +45,8 @@ type Draft = { reasons: Set<Reason>; evidence: Evidence; links: Pick<Candidate, 
 const projections = {
   session: {
     provider: 1, flowType: 1, status: 1, userId: 1, amount: 1, niceOrderId: 1,
-    paymentKey: 1, mongoOrderId: 1, privatePaymentId: 1, nicePurchaseIntent: 1,
-    failureCode: 1, processingStartedAt: 1, createdAt: 1, updatedAt: 1,
+    paymentKey: 1, mongoOrderId: 1, privatePaymentId: 1, nicePurchaseIntent: 1, "nicePrepared.orderId": 1,
+    failureCode: 1, failureStage: 1, processingStartedAt: 1, createdAt: 1, updatedAt: 1,
     "niceApprovalEvidence.resultCode": 1, "niceApprovedRaw.resultCode": 1, "niceApprovedRaw.ResultCode": 1,
     "confirmedPaymentSummary.orderId": 1, "confirmedPaymentSummary.totalAmount": 1,
     "niceAutoCancel.status": 1, "rentalPayload.stringing.requested": 1,
@@ -154,22 +155,21 @@ function sessionMatchesWork(session: Document, work: Document, flow: Flow) {
       (!session.packagePayload?.packageId || work.packageInfo?.id === session.packagePayload.packageId)));
 }
 
-async function readWork(db: Db, session: Document, flow: Flow, out: Draft) {
+async function readWork(db: Db, session: Document, flow: Flow, out: Draft, projection: Document = projections.work) {
   const linked = oid(flow === "private_payment" ? session.privatePaymentId : session.mongoOrderId);
   if (flow === "private_payment") {
-    return linked ? readLinked(db, "privatePayments", { _id: linked }, projections.work, out) : lookupSkipped;
+    return linked ? readLinked(db, "privatePayments", { _id: linked }, projection, out) : lookupSkipped;
   }
   const orderId = identifier(session.niceOrderId);
   if (!orderId) return lookupSkipped;
   if (flow === "checkout_order" || flow === "racket_order") {
-    const payment = orderPaymentContext(session as TossPaymentSession, "nicepay", session.paymentKey ?? "");
-    if (!payment) return lookupSkipped;
-    return readLinked(db, "orders", linked ? { _id: linked } : { idemKey: orderPaymentKey(payment) }, projections.work, out);
+    const idemKey = orderPaymentKey({ provider: "nicepay", flow, orderId });
+    return readLinked(db, "orders", linked ? { _id: linked } : { idemKey }, projection, out);
   }
   if (flow === "rental_order") {
-    return readLinked(db, "rental_orders", linked ? { _id: linked } : { idemKey: `nice:rental:${orderId}` }, projections.work, out);
+    return readLinked(db, "rental_orders", linked ? { _id: linked } : { idemKey: `nice:rental:${orderId}` }, projection, out);
   }
-  return readLinked(db, "packageOrders", linked ? { _id: linked } : { "meta.niceOrderId": orderId }, projections.work, out);
+  return readLinked(db, "packageOrders", linked ? { _id: linked } : { "meta.niceOrderId": orderId }, projection, out);
 }
 
 function inspectCancellation(work: Document, flow: Flow, out: Draft, now: Date) {
@@ -618,4 +618,252 @@ export async function listNiceReconciliation(db: Db, { query, position }: Return
     coverage: { scanned, scanLimit, hasMoreToScan: nextCursor !== null, lookupLimited: limited,
       periodBasis: "createdAt_or_objectId_or_intent_revision_utc", excludedFlows: ["stringing_application"] },
   };
+}
+
+export type NiceReconciliationSelection = { sessionId?: string; workId?: string; flow?: Flow };
+
+export function parseNiceReconciliationSelection(input: unknown): NiceReconciliationSelection | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const value = input as Record<string, unknown>;
+  if (Object.keys(value).some((key) => !["sessionId", "workId", "flow"].includes(key))) return null;
+  const sessionId = oid(value.sessionId)?.toHexString();
+  const workId = oid(value.workId)?.toHexString();
+  const flow = isFlow(value.flow) ? value.flow : undefined;
+  if ((value.sessionId !== undefined && !sessionId) || (value.workId !== undefined && !workId) ||
+    (value.flow !== undefined && !flow) || (!sessionId && !(workId && flow))) return null;
+  return { sessionId, workId, flow };
+}
+
+const comparisonWorkProjection = {
+  ...projections.work,
+  pointsUsed: 1, "shippingInfo.withStringService": 1,
+  // Limit and select only item fields needed for transaction-linked stock evidence.
+  comparisonItems: {
+    $map: {
+      input: { $slice: [{ $cond: [{ $isArray: "$items" }, "$items", []] }, 11] },
+      as: "item",
+      in: { kind: "$$item.kind", id: "$$item.productId", quantity: "$$item.quantity" },
+    },
+  },
+};
+
+const workCollection: Record<Flow, string> = {
+  private_payment: "privatePayments", checkout_order: "orders", racket_order: "orders",
+  rental_order: "rental_orders", package_order: "packageOrders",
+};
+type TargetFailure = "identity_unconfirmed" | "transaction_mismatch" | "claim_owner_mismatch" |
+  "selection_changed" | "internal_lookup_limited";
+type Target = {
+  flow: Flow;
+  session: Document;
+  work: Document | null;
+  orderId: string;
+  tid: string | null;
+  amount: number;
+  claim: "matched" | "none";
+  version: string;
+};
+
+export async function readNiceReconciliationTarget(
+  db: Db, selection: NiceReconciliationSelection,
+): Promise<{ target: Target } | { reason: TargetFailure }> {
+  const out = draft();
+  const skipped = () => ({ reason: out.reasons.has("lookup_limited") ? "internal_lookup_limited" : "identity_unconfirmed" } as const);
+  let requested: Document | null = null;
+  let session: Document | null | typeof lookupSkipped;
+  if (selection.sessionId) {
+    session = await readLinked(db, "toss_payment_sessions", { _id: oid(selection.sessionId) }, projections.session, out);
+  } else if (selection.flow && selection.workId) {
+    const matched = await readLinked(db, workCollection[selection.flow], { _id: oid(selection.workId) }, comparisonWorkProjection, out);
+    if (!matched || matched === lookupSkipped) return skipped();
+    requested = matched;
+    const orderId = identity(requested).orderId;
+    const claimId = selection.flow === "private_payment" ? oid(requested.approvalClaim?.sessionId) : null;
+    if (!orderId && !claimId) return skipped();
+    session = await readLinked(db, "toss_payment_sessions", claimId ? { _id: claimId } : { niceOrderId: orderId }, projections.session, out);
+  } else return skipped();
+
+  if (!session || session === lookupSkipped || session.provider !== "nicepay" || !isFlow(session.flowType)) return skipped();
+  const flow = session.flowType;
+  if (selection.flow && selection.flow !== flow) return { reason: "selection_changed" };
+  const orderId = identifier(session.niceOrderId);
+  const total = amount(session.amount);
+  const summary = session.confirmedPaymentSummary;
+  if (!orderId || total === null || (summary && (summary.orderId !== orderId || summary.totalAmount !== total))) return skipped();
+
+  const work = await readWork(db, session, flow, out, comparisonWorkProjection);
+  if (work === lookupSkipped) return skipped();
+  if ((selection.workId && !equalId(selection.workId, work?._id)) ||
+    (requested && !equalId(requested._id, work?._id))) return { reason: "selection_changed" };
+
+  const binding = session.nicePurchaseIntent;
+  let currentClaim = flow === "private_payment" ? work?.approvalClaim : undefined;
+  let claimRetained = Boolean(currentClaim);
+  let slotVersion: unknown = null;
+  if (flow !== "private_payment" && binding) {
+    if (!identifier(binding.scope) || !identifier(binding.revision)) return skipped();
+    const slot = await readLinked(db, "nice_purchase_intents", { _id: binding.scope }, projections.intent, out);
+    if (!slot || slot === lookupSkipped) return skipped();
+    if (slot.revision !== binding.revision) return { reason: "selection_changed" };
+    if (slot.amount !== total) return { reason: "claim_owner_mismatch" };
+    currentClaim = slot.claim;
+    claimRetained = slot.state === "claimed";
+    if (slot.state === "claimed" && !currentClaim) return { reason: "claim_owner_mismatch" };
+    if (currentClaim && !["claimed", "completed"].includes(slot.state)) return { reason: "claim_owner_mismatch" };
+    slotVersion = [binding.scope, slot.revision, slot.state, slot.amount];
+  }
+
+  const sessionTid = identifier(session.paymentKey);
+  if (session.paymentKey && !sessionTid) return skipped();
+  const claimTid = identifier(currentClaim?.tid);
+  if (currentClaim && (!claimTid || !equalId(currentClaim.sessionId, session._id) ||
+    currentClaim.orderId !== orderId || (sessionTid && sessionTid !== claimTid) ||
+    (flow === "private_payment" && (currentClaim.amount !== total || work?.amount !== total)))) {
+    return { reason: "claim_owner_mismatch" };
+  }
+  let tid = sessionTid ?? claimTid;
+  if (work) {
+    const trade = identity(work);
+    // A draft/awaiting-payment document can predate its final NICE payment details.
+    const privatePending = flow === "private_payment" && ownerMatches(session, work, flow) &&
+      work.paymentStatus === "결제대기" && work.amount === total &&
+      !work.paymentInfo?.tid && !trade.orderId && (!work.paymentInfo?.provider || work.paymentInfo.provider === "nicepay");
+    const candidateTid = tid ?? trade.tid;
+    if (!privatePending && (!candidateTid || !sessionMatchesWork({ ...session, paymentKey: candidateTid }, work, flow) ||
+      !validTotal(work.paymentInfo?.total, total) || !validTotal(work.totalPrice, total))) {
+      return { reason: "transaction_mismatch" };
+    }
+    tid = candidateTid;
+  }
+
+  // A newly prepared session does not justify a provider request.
+  const attempted = tid || session.niceApprovalEvidence?.resultCode === "0000" || summary ||
+    (["processing", "approval_unknown", "approving"].includes(session.status) && date(session.processingStartedAt));
+  if (!attempted) return skipped();
+
+  return { target: {
+    flow, session, work, orderId, tid, amount: total, claim: claimRetained ? "matched" : "none",
+    version: JSON.stringify([session._id, session.updatedAt, session.status, orderId, tid, total, slotVersion,
+      session.createdAt, session.nicePrepared?.orderId, session.failureCode, session.niceApprovalEvidence?.resultCode,
+      currentClaim?.sessionId, currentClaim?.orderId, currentClaim?.tid,
+      work?._id, work?.updatedAt, work?.status, work?.paymentStatus]),
+  } };
+}
+
+type Check = "recorded" | "missing" | "unconfirmed" | "not_applicable";
+export type NiceReconciliationWorkEvidence = {
+  record: "present" | "missing" | "unconfirmed";
+  state: "paid" | "partial" | "canceled" | "pending" | "unconfirmed";
+  completionHistory: Check;
+  points: Check;
+  stock: Check;
+  linkedWork: Check;
+  checksLimited: boolean;
+  deposit: "matched" | "mismatch" | "not_applicable";
+  partialBalance: number | null;
+};
+
+export async function readNiceReconciliationWork(
+  db: Db, target: Target, pg: { state: string; balance: number | null; canceledTotal: number | null },
+): Promise<NiceReconciliationWorkEvidence> {
+  const { flow, work } = target;
+  const result: NiceReconciliationWorkEvidence = {
+    record: work ? "present" : "missing", state: "unconfirmed", completionHistory: "not_applicable",
+    points: "not_applicable", stock: "not_applicable", linkedWork: "not_applicable", checksLimited: false,
+    deposit: "not_applicable", partialBalance: null,
+  };
+  if (!work) return result;
+
+  const out = draft();
+  const now = new Date();
+  const full = ["결제취소", "환불완료"].includes(work.paymentStatus);
+  const partial = work.paymentStatus === "부분취소";
+  const recordedPgState = state(work.paymentInfo?.niceSync?.pgStatus ?? work.paymentNiceSync?.pgStatus ?? work.paymentInfo?.status);
+  const finalized = flow === "private_payment" ? work.cancellationInfo?.status === "completed"
+    : flow === "rental_order" ? work.status === "canceled" && work.cancelRequest?.status === "approved"
+    : isCancelFinalizedOrderStatus(work.status);
+  if (full || finalized || recordedPgState === "canceled") {
+    result.state = full && finalized && recordedPgState === "canceled" ? "canceled" : "unconfirmed";
+  } else if (partial) {
+    result.state = "partial";
+  } else if (work.paymentStatus === "결제완료" &&
+    (flow !== "rental_order" || ["paid", "out", "returned"].includes(work.status))) result.state = "paid";
+  else if (work.paymentStatus === "결제대기") result.state = "pending";
+
+  if (flow === "private_payment" && result.state === "paid") {
+    const history = await readLinked(db, "privatePayments", { _id: work._id, "history.status": "결제완료" }, { _id: 1 }, out);
+    result.completionHistory = history === lookupSkipped ? "unconfirmed" : history ? "recorded" : "missing";
+  }
+
+  const deposit = work.paymentInfo?.depositRefund;
+  if (flow === "rental_order" && pg.state === "partial" && (deposit?.status === "completed" || work.depositRefundedAt)) {
+    inspectCancellation(work, flow, out, now);
+    result.deposit = result.state === "partial" && deposit?.status === "completed" &&
+      !out.reasons.has("deposit_mismatch") && deposit.amount === pg.canceledTotal &&
+      deposit.pgBalanceAmount === pg.balance ? "matched" : "mismatch";
+  }
+  if (result.state === "partial") {
+    const sync = work.paymentInfo?.niceSync;
+    const tradeBound = sync?.originalOrderId === target.orderId && (!sync.originalTid || sync.originalTid === target.tid);
+    if (tradeBound && verifiedNiceCancelEvents(sync.cancelHistory, target.amount, "partialcanceled")?.length) {
+      result.partialBalance = sync.cancelHistory.balanceAmount;
+    }
+  }
+
+  if (flow === "package_order" && (result.state === "paid" || result.state === "partial")) {
+    await inspectWork(db, { ...work, paymentStatus: "결제완료" }, flow, out, now);
+    result.linkedWork = out.reasons.has("package_pass_missing") ? "missing"
+      : out.reasons.has("identity_unconfirmed") || out.reasons.has("lookup_limited") ? "unconfirmed" : "recorded";
+  } else if (flow === "package_order" && result.state === "canceled") {
+    result.linkedWork = "unconfirmed";
+  }
+
+  const rentalRequested = flow === "rental_order" && (target.session.rentalPayload?.stringing?.requested ||
+    work.stringing?.requested || work.isStringServiceApplied || work.stringingApplicationId);
+  const orderRequested = (flow === "checkout_order" || flow === "racket_order") &&
+    (work.shippingInfo?.withStringService || work.stringingApplicationId);
+  if (rentalRequested || orderRequested) {
+    const applicationId = oid(work.stringingApplicationId);
+    const relation = rentalRequested ? "rentalId" : "orderId";
+    const link = await readLinked(db, "stringing_applications",
+      { ...(applicationId ? { _id: applicationId } : {}), [relation]: work._id, userId: work.userId ?? null }, { status: 1 }, out);
+    result.linkedWork = link === lookupSkipped ? "unconfirmed" : !link ? "missing"
+      : (result.state === "canceled") !== (link.status === "취소") ? "unconfirmed" : "recorded";
+  }
+
+  if (["checkout_order", "racket_order", "rental_order"].includes(flow)) {
+    const applied = work.pointsUsed;
+    if (applied !== 0) {
+      const points = amount(applied);
+      result.points = "unconfirmed";
+      if (points !== null && oid(work.userId)) {
+        const refund = pg.state === "full";
+        const refKey = `${flow === "rental_order" ? "rental" : "order"}:${work._id}:spend${refund ? "_reversal" : ""}`;
+        const entry = await readLinked(db, "points_transactions",
+          { userId: work.userId, refKey, type: refund ? "reversal" : "spend_on_order", status: "confirmed",
+            amount: refund ? points : -points }, { _id: 1 }, out);
+        if (entry && entry !== lookupSkipped) result.points = "recorded";
+      }
+    }
+  }
+
+  // Only a transaction-linked audit can attest to historical stock movement.
+  if (flow === "racket_order" || flow === "checkout_order" || rentalRequested) {
+    result.stock = "unconfirmed";
+    if (flow === "checkout_order") {
+      const items = work.comparisonItems;
+      if (Array.isArray(items) && items.length > 0 && items.length <= 10 &&
+        items.every((item) => (!item.kind || item.kind === "product") && oid(item.id) && amount(item.quantity))) {
+        const quantities = new Map<string, number>();
+        for (const item of items) quantities.set(String(item.id), (quantities.get(String(item.id)) ?? 0) + item.quantity);
+        const refund = pg.state === "full";
+        const audited = await Promise.all([...quantities].map(async ([id, quantity]) => readLinked(db, "product_stock_events",
+          { orderId: String(work._id), productId: oid(id), reason: refund ? "order_canceled" : "order_created",
+            changes: { $elemMatch: { axis: "total", delta: refund ? quantity : -quantity } } }, { _id: 1 }, out)));
+        if (audited.every((entry) => entry && entry !== lookupSkipped)) result.stock = "recorded";
+      }
+    }
+  }
+  result.checksLimited = out.reasons.has("lookup_limited");
+  return result;
 }

@@ -9,6 +9,7 @@ export const coreContractFiles = [
   "private-payment-approval.core.test.mjs",
   "nice-purchase-intent.core.test.mjs",
   "nice-reconciliation.core.test.mjs",
+  "nice-reconciliation-compare.core.test.mjs",
   "payment-lifecycle-view.core.test.mjs",
   "order-idempotency-recovery.core.test.mjs",
   "payment-event-reporting.core.test.mjs",
