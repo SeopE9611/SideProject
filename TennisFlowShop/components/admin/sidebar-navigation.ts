@@ -160,6 +160,7 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
     items: [
       { title: "회원 관리", href: "/admin/users", icon: Users, key: "users", badgeLabel: "확인" },
       { title: "개인결제 관리", href: "/admin/private-payments", icon: CreditCard },
+      { title: "결제 대사", href: "/admin/payments/reconciliation", icon: ClipboardList },
       {
         title: "정산 관리",
         href: "/admin/settlements",
