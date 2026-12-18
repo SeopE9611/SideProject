@@ -1,5 +1,8 @@
 "use client";
 
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+
 import MypageDetailCard from "@/app/mypage/_components/MypageDetailCard";
 import MypageDetailHero from "@/app/mypage/_components/MypageDetailHero";
 import MypageInfoField from "@/app/mypage/_components/MypageInfoField";
@@ -14,6 +17,7 @@ import Link from "next/link";
 import useSWR from "swr";
 
 type PackageDetail = {
+  paymentLifecycle?: PaymentLifecycleView;
   id: string;
   packageTitle: string;
   orderedAt: string | null;
@@ -139,14 +143,17 @@ export default function PackageDetailClient({ orderId }: { orderId: string }) {
       ) : null}
 
       <div className="grid gap-4 bp-lg:grid-cols-2">
+        <div className="space-y-4">
+          {item.paymentLifecycle ? <PaymentLifecycleSummary view={item.paymentLifecycle} /> : null}
         <MypageDetailCard title="결제 정보" icon={<CreditCard className="h-4 w-4" aria-hidden="true" />}>
           <div className="grid grid-cols-2 gap-4">
             <MypageInfoField label="결제 금액" value={item.paymentAmount === null ? null : `${item.paymentAmount.toLocaleString()}원`} fallback="확인 중" />
             <MypageInfoField label="결제수단" value={item.paymentMethodLabel} fallback="확인 중" />
-            <MypageInfoField label="결제상태" value={item.paymentStatusLabel} />
+            {!item.paymentLifecycle ? <MypageInfoField label="결제상태" value={item.paymentStatusLabel} /> : null}
             <MypageInfoField label="주문일" value={formatDate(item.orderedAt)} fallback="확인 중" />
           </div>
         </MypageDetailCard>
+        </div>
         <MypageDetailCard title="이용권 정보" icon={<Ticket className="h-4 w-4" aria-hidden="true" />}>
           <div className="grid grid-cols-2 gap-4">
             <MypageInfoField label="발급 상태" value={item.issued ? "발급 완료" : "미발급"} />

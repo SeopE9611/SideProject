@@ -1,3 +1,4 @@
+import { readPackagePaymentLifecycle } from "@/lib/payments/package-lifecycle-read";
 import { getCustomerTransactionPaymentStatusLabel } from "@/app/mypage/_lib/flow-display";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import clientPromise from "@/lib/mongodb";
@@ -74,6 +75,14 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
           createdAt: 1,
           status: 1,
           paymentStatus: 1,
+          userId: 1,
+          "paymentInfo.approvedAt": 1,
+          "paymentInfo.tid": 1,
+          "paymentInfo.paymentKey": 1,
+          "paymentInfo.total": 1,
+          "paymentInfo.rawSummary.orderId": 1,
+          "paymentInfo.rawSummary.totalAmount": 1,
+          "paymentInfo.niceSync.pgStatus": 1,
           totalPrice: 1,
           packageInfo: 1,
           "paymentInfo.status": 1,
@@ -94,6 +103,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       {
         projection: {
           packageSize: 1,
+          orderId: 1,
+          userId: 1,
+          orderItemId: 1,
           usedCount: 1,
           remainingCount: 1,
           status: 1,
@@ -232,6 +244,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
         paymentMethodLabel,
         paymentStatus,
         paymentStatusLabel,
+        paymentLifecycle: await readPackagePaymentLifecycle(db, order, pass),
         issued: Boolean(pass),
         activationStatus,
         activationStatusLabel,

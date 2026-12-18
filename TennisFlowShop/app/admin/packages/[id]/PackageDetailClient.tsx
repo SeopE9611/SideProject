@@ -1,5 +1,8 @@
 "use client";
 
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+
 import AdminCompactField from "@/components/admin/AdminCompactField";
 import AdminDetailSectionNav from "@/components/admin/AdminDetailSectionNav";
 import AdminInlineEmpty from "@/components/admin/AdminInlineEmpty";
@@ -77,7 +80,7 @@ import {
 } from "@/lib/hooks/useUnsavedChangesGuard";
 import { getCommonPaymentStatusLabel } from "@/lib/status-labels/base";
 
-type PackageDetail = AdminPackageDetailDto;
+type PackageDetail = AdminPackageDetailDto & { paymentLifecycle?: PaymentLifecycleView };
 type OperationsHistoryItem = AdminPackageOperationHistoryDto;
 
 const toDateSafe = (v: string | Date | null | undefined) => {
@@ -565,6 +568,7 @@ export default function PackageDetailClient({ packageId, readOnly = false }: { p
 
   return (
     <AdminPageShell variant="wide" className="space-y-4">
+      {data.paymentLifecycle ? <PaymentLifecycleSummary view={data.paymentLifecycle} admin /> : null}
       {isLoading ? (
         <div className="mb-4 rounded-lg border border-border bg-muted/20 px-4 py-2 text-sm text-muted-foreground">
           최신 상태를 확인하고 있습니다...

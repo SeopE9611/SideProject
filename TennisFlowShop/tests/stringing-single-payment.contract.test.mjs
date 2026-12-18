@@ -357,6 +357,16 @@ test("결제 조회는 세션 누락과 방문 시간 경과를 구분하며 진
   assert.equal((await view(readSession([prior]), application)).state, "visit_required");
   const nonVisit = { ...application, collectionMethod: "self_ship" };
   assert.equal((await view(readSession([prior]), nonVisit)).state, "available");
+  assert.equal((await view(readSession([prior]), nonVisit)).paymentDeadline, undefined);
+  const openedAt = new Date();
+  const expiresAt = new Date(openedAt.getTime() + 60_000);
+  const openSession = { ...prior, expiresAt, createdAt: openedAt };
+  const openApplication = { ...nonVisit, nicePaymentAttempt: { ...nonVisit.nicePaymentAttempt, expiresAt } };
+  const open = await view(readSession([openSession]), openApplication);
+  assert.equal(open.paymentDeadline?.expiresAt, expiresAt.toISOString());
+  assert.equal(open.paymentDeadline?.openedAt, openedAt.toISOString());
+  assert.equal((await view(readSession([{ ...openSession, paymentKey: "approval-started" }]), openApplication)).paymentDeadline, undefined);
+
   assert.equal((await view(readSession([{ ...prior, paymentKey: "approval-started" }]), nonVisit)).reason, "session_mismatch");
   assert.equal((await view({ find: () => { throw new Error("read failed"); } }, nonVisit)).reason, "session_unavailable");
   calls = 0;
@@ -365,4 +375,61 @@ test("결제 조회는 세션 누락과 방문 시간 경과를 구분하며 진
   assert.equal((await view({}, {
     ...application, nicePaymentAttempt: { status: "approving" },
   })).state, "checking");
+});
+
+test("관리자와 고객 목록은 단독 교체서비스 결제 근거를 일괄 조회해 표시 모델에 전달한다", () => {
+  const admin = read("app/features/orders/api/db.ts");
+  const customer = read("app/api/mypage/activity/route.ts");
+  for (const source of [admin, customer]) {
+    assert.equal((source.match(/await getStringingNiceCheckoutViews\(db,/g) ?? []).length, 1);
+    assert.match(source, /kind: "stringing", record: \w+, stringingCheckout: checkoutViews\[index\]/);
+  }
+  assert.match(admin, /getStringingNiceCheckoutViews\(db, rawApps\)[\s\S]*rawApps\.map\(async \(app, index\)/);
+});
+
+test("결제 타이머는 기기 시각과 무관하며 동일 기한의 최신 서버 시각을 반영한다", () => {
+  const source = ts.transpileModule(read("components/payments/PaymentDeadline.tsx"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  let elapsed = 0;
+  let remaining;
+  let dependencies;
+  let tick;
+  let cleanup;
+  const exports = {};
+  class SkewedDate extends Date {
+    static now() { throw new Error("기기의 절대 시각을 읽었습니다."); }
+  }
+  vm.runInNewContext(source, {
+    exports, Date: SkewedDate, performance: { now: () => elapsed },
+    window: { setInterval: (handler) => { tick = handler; return handler; }, clearInterval: () => { tick = undefined; } },
+    require: (name) => {
+      if (name === "react/jsx-runtime") return { jsx: () => ({}), jsxs: () => ({}) };
+      if (name === "lucide-react") return {};
+      assert.equal(name, "react");
+      return {
+        useState: (initial) => [remaining ?? initial, (value) => { remaining = value; }],
+        useEffect: (effect, next) => {
+          if (!dependencies || next.some((value, index) => value !== dependencies[index])) {
+            cleanup?.();
+            dependencies = next;
+            cleanup = effect();
+          }
+        },
+      };
+    },
+  });
+  const props = { expiresAt: "2030-01-01T00:02:00Z", serverTime: "2030-01-01T00:00:00Z" };
+  exports.PaymentDeadline(props);
+  assert.equal(remaining, 120_000);
+  elapsed += 20_000;
+  tick();
+  assert.equal(remaining, 100_000);
+  const refreshed = { ...props, serverTime: "2030-01-01T00:01:00Z" };
+  exports.PaymentDeadline(refreshed);
+  assert.equal(remaining, 60_000);
+  elapsed += 61_000;
+  tick();
+  assert.equal(remaining, 0);
+  assert.equal(exports.PaymentDeadline(refreshed), null);
 });

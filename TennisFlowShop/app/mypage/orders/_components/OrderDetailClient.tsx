@@ -1,5 +1,8 @@
 "use client";
 
+import { PaymentLifecycleBadge, PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
+
 import CustomerEditForm from "@/app/features/orders/components/CustomerEditForm";
 import MypageDetailCard from "@/app/mypage/_components/MypageDetailCard";
 import MypageInfoField from "@/app/mypage/_components/MypageInfoField";
@@ -101,6 +104,7 @@ type StringingApplicationPackageInfo = {
 };
 
 interface OrderDetail {
+  paymentLifecycle?: PaymentLifecycleView;
   _id: string;
   status: string;
   userConfirmedAt?: string | null;
@@ -1624,6 +1628,7 @@ export default function OrderDetailClient({ orderId, backUrl }: Props) {
               )}
             </MypageDetailCard>
 
+            {orderDetail.paymentLifecycle ? <PaymentLifecycleSummary view={orderDetail.paymentLifecycle} /> : null}
             {/* 결제 정보 */}
             <MypageDetailCard
               variant="transaction"
@@ -1635,7 +1640,7 @@ export default function OrderDetailClient({ orderId, backUrl }: Props) {
                 <div className="flex items-start gap-3 border-b border-border/60 py-3 first:pt-0 last:border-b-0 last:pb-0">
                   <div className="min-w-0 flex-1">
                     <p className="text-ui-label font-medium text-muted-foreground">결제 상태</p>
-                    {(() => {
+                    {orderDetail.paymentLifecycle ? <PaymentLifecycleBadge view={orderDetail.paymentLifecycle} /> : (() => {
                       const pay = getPaymentStatusBadgeSpec(
                         isZeroPaymentOrder ? "결제완료" : orderDetail.paymentStatus,
                       );

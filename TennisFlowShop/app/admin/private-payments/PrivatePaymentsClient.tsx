@@ -1,5 +1,8 @@
 "use client";
 
+import { PaymentLifecycleBadge } from "@/components/payments/PaymentLifecycleSummary";
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
+
 import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
 import { adminDataTable } from "@/components/admin/AdminDataTable";
 import AdminFilterBar from "@/components/admin/AdminFilterBar";
@@ -53,6 +56,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, CreditCard } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 type Item = {
+  paymentLifecycle?: PaymentLifecycleView;
   id: string;
   title: string;
   amount: number;
@@ -987,7 +991,7 @@ export default function PrivatePaymentsClient() {
                     <AdminListCell align="end"><AdminMoneyBlock amount={money(item.amount)} /></AdminListCell>
                     <AdminListCell>
                       <AdminStatusGroup
-                        primary={
+                        primary={item.paymentLifecycle ? <PaymentLifecycleBadge view={item.paymentLifecycle} /> : (
                           <Badge
                             variant={
                               paymentStatusLabel === "결제완료"
@@ -1001,7 +1005,7 @@ export default function PrivatePaymentsClient() {
                           >
                             {paymentStatusLabel}
                           </Badge>
-                        }
+                        )}
                         secondary={operationalSummary}
                         alert={exceptionLabel}
                         alertTone={expired ? "danger" : "attention"}

@@ -1,3 +1,4 @@
+import { resolveOrderPaymentLifecycle, resolvePaymentLifecycle, type PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
 import { getStringingNiceCheckoutViews } from "@/lib/payments/nice/stringing-checkout-view";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import { verifyAccessToken } from "@/lib/auth.utils";
@@ -96,6 +97,7 @@ type ActivityOrderSummary = {
   userConfirmedAt: string | null;
   paymentStatus: string | null;
   paymentStatusLabel: string;
+  paymentLifecycle?: PaymentLifecycleView;
   paymentProvider?: string | null;
   paymentMethod?: string | null;
   shippingMethod: string;
@@ -140,6 +142,7 @@ type ActivityRentalSummary = {
   totalAmount?: number;
   paymentStatus?: string | null;
   paymentStatusLabel?: string;
+  paymentLifecycle?: PaymentLifecycleView;
   paymentProvider?: string | null;
   paymentMethod?: string | null;
   deposit?: number;
@@ -180,6 +183,7 @@ type DetailTarget = {
 };
 
 type ActivityApplicationSummary = {
+  paymentLifecycle?: PaymentLifecycleView;
   cardCheckoutState?: string;
   id: string;
   createdAt: string; // appliedAt/createdAt 기준
@@ -558,6 +562,7 @@ export async function GET(req: Request) {
             userConfirmedAt: 1,
             dueAt: 1,
             returnedAt: 1,
+            depositRefundedAt: 1,
             racketId: 1,
             brand: 1,
             model: 1,
@@ -884,6 +889,7 @@ export async function GET(req: Request) {
               ? o.userConfirmedAt
               : null,
         paymentStatus,
+        paymentLifecycle: resolveOrderPaymentLifecycle(o, new Date()),
         paymentStatusLabel: getCustomerTransactionPaymentStatusLabel({
           paymentStatus,
           paymentMethod,
@@ -980,6 +986,7 @@ export async function GET(req: Request) {
         imageUrl: r.racketId ? (rentalImageByRacketId.get(String(r.racketId)) ?? null) : null,
         days: r.days,
         totalAmount: r?.amount?.total,
+        paymentLifecycle: resolvePaymentLifecycle({ kind: "rental", record: r }, new Date()),
         paymentStatus,
         paymentStatusLabel: getCustomerTransactionPaymentStatusLabel({
           paymentStatus,
@@ -1064,6 +1071,7 @@ export async function GET(req: Request) {
       todoReasonCode: null,
       application: {
         cardCheckoutState: checkoutViews[index]?.state,
+        paymentLifecycle: resolvePaymentLifecycle({ kind: "stringing", record: doc, stringingCheckout: checkoutViews[index] }, new Date()),
         id: String(doc._id),
         createdAt,
         updatedAt,

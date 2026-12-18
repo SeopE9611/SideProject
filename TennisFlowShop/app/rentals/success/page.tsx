@@ -1,3 +1,4 @@
+import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { ClearNicePurchaseOnSuccess } from "@/lib/payments/nice/purchase-browser-proof";
 import { verifiedNiceServiceIntent } from "@/lib/payments/nice/purchase-intent";
 import RentalsSuccessClient from "@/app/rentals/success/_components/RentalsSuccessClient";
@@ -236,6 +237,7 @@ export default async function Page({
       <RentalsSuccessClient
         data={{
           ...data,
+          paymentLifecycle: resolvePaymentLifecycle({ kind: "rental", record: rental }, new Date()),
           queryHint: {
             withService: parseBooleanHint(withService),
             stringingSubmitted: parseBooleanHint(stringingSubmitted),

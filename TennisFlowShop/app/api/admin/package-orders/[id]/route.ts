@@ -1,3 +1,4 @@
+import { readPackagePaymentLifecycle } from "@/lib/payments/package-lifecycle-read";
 import { isOfflinePackageOrder } from "@/app/api/admin/offline/_lib/packageOrderOffline";
 import { NextResponse } from "next/server";
 import clientPromise from "@/lib/mongodb";
@@ -582,7 +583,11 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
     });
 
     const { _demoMarker, ...safeItem } = item;
-    return NextResponse.json({ item: { ...safeItem, operationCapabilities, portfolioDemoDataKind: classifyPortfolioDemoData({ marker: _demoMarker ?? {}, tourContext: await getVerifiedPortfolioDemoTourContext(), ownerId: _demoMarker?.ownerId }) } });
+    const record = await db.collection("packageOrders").findOne({ _id: new ObjectId(id) }, { maxTimeMS: 200 }).catch(() => null);
+    const pass = record?.userId ? await db.collection("service_passes")
+      .findOne({ orderId: record._id, userId: record.userId }, { maxTimeMS: 200, projection: { orderId: 1, userId: 1, orderItemId: 1 } }).catch(() => null) : null;
+    const paymentLifecycle = record ? await readPackagePaymentLifecycle(db, record, pass) : undefined;
+    return NextResponse.json({ item: { ...safeItem, paymentLifecycle, operationCapabilities, portfolioDemoDataKind: classifyPortfolioDemoData({ marker: _demoMarker ?? {}, tourContext: await getVerifiedPortfolioDemoTourContext(), ownerId: _demoMarker?.ownerId }) } });
   } catch (e) {
     console.error("[GET /api/package-orders/[id]] error", e);
     return NextResponse.json({ error: "서버 오류" }, { status: 500 });

@@ -1,3 +1,4 @@
+import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { getStringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import { orderCancelSnapshot, isOrderCancellationInFlight, OrderCancelConflict } from "@/lib/orders/cancel-write-guard";
 import { saveStringingParentOrder, submitStringingApplicationCore } from "@/app/features/stringing-applications/api/submit-core";
@@ -1718,6 +1719,7 @@ export async function handleGetStringingApplication(req: Request, id: string) {
                 : null,
             };
 
+    const niceCheckout = await getStringingNiceCheckoutView(db, app);
     return NextResponse.json({
       id: app._id.toString(),
       orderId: app.orderId?.toString() || null,
@@ -1753,7 +1755,10 @@ export async function handleGetStringingApplication(req: Request, id: string) {
       desiredDateTime: app.desiredDateTime,
       status: app.status,
       paymentStatus: app.paymentStatus,
-      niceCheckout: await getStringingNiceCheckoutView(db, app),
+      niceCheckout,
+      paymentLifecycle: !order && !linkedRental
+        ? resolvePaymentLifecycle({ kind: "stringing", record: app, stringingCheckout: niceCheckout }, new Date())
+        : undefined,
       nicePaymentCheckAvailable: !!app.nicePaymentAttempt?.orderId && app.paymentInfo?.provider === "nicepay",
       workPaymentCheckRequired: needsStringingNicePaymentCheck(app),
       niceStringingPaymentLabel: getNiceStringingPaymentLabel(app),

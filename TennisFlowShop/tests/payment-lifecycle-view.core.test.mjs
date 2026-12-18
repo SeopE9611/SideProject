@@ -1,9 +1,10 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compileTsModule } from "./helpers/compile-ts-module.mjs";
 
 const date = compileTsModule("lib/date/payment-event-date.ts");
-const { resolvePaymentLifecycle: resolve } = compileTsModule("lib/payments/payment-lifecycle-view.ts", {
+const { resolvePaymentLifecycle: resolve, resolveOrderPaymentLifecycle } = compileTsModule("lib/payments/payment-lifecycle-view.ts", {
   "@/lib/date/payment-event-date": date,
   "@/lib/orders/cancel-finalization": compileTsModule("lib/orders/cancel-finalization.ts"),
   "@/lib/status/flow-status": compileTsModule("lib/status/flow-status.ts"),
@@ -224,4 +225,50 @@ test("승인 거절과 상태 충돌은 검증 완료 근거로 노출하지 않
   assert.equal(read({ ...input, record: legacy }).paymentState, "paid");
   assert.equal(read({ ...input, record: { ...legacy, totalPrice: undefined } }).paymentState, "checking");
   assert.equal(read({ ...input, record: { ...legacy, paymentInfo: { ...legacy.paymentInfo, total: 15001 } } }).paymentState, "checking");
+});
+
+const { paymentLifecycleLabel, paymentLifecycleBucket } = compileTsModule("lib/payments/payment-lifecycle-presentation.ts");
+
+test("서비스에 표시하는 무통장 결제 상태와 결제수단을 각각 보존한다", () => {
+  const record = { totalPrice: 12000, paymentStatus: "입금완료", paymentInfo: { method: "무통장입금" } };
+  const paid = resolveOrderPaymentLifecycle(record, new Date());
+  const pending = resolveOrderPaymentLifecycle({ ...record, paymentStatus: "입금대기" }, new Date());
+  assert.equal(paid.method, "무통장입금");
+  assert.equal(paymentLifecycleLabel(paid), "결제 완료");
+  assert.equal(paymentLifecycleBucket(pending), "transfer");
+  assert.equal(resolveOrderPaymentLifecycle({ totalPrice: 0 }, new Date()).paymentState, "not_applicable");
+});
+
+test("확인 중 결제와 완료 후 취소·환불은 종료된 미결제 신청으로 묶지 않는다", () => {
+  const now = new Date();
+  const base = resolve({ kind: "rental", lookupFailed: true }, now);
+  assert.equal(paymentLifecycleLabel(base), "결제 결과 확인 중");
+  assert.equal(paymentLifecycleBucket(base), "review");
+  for (const paymentState of ["canceled", "refunded", "partial_cancel"]) {
+    assert.equal(paymentLifecycleBucket({ ...base, paymentState }), "work");
+  }
+  assert.equal(paymentLifecycleBucket({ ...base, paymentState: "expired" }), "ended");
+});
+
+test("목록과 주문 상세는 공용 서버 표시 모델을 사용하고 원본 세션을 DTO에 추가하지 않는다", () => {
+  for (const route of ["app/api/mypage/activity/route.ts", "app/api/orders/[id]/route.ts"]) {
+    const text = readFileSync(new URL(`../${route}`, import.meta.url), "utf8");
+    assert.match(text, /paymentLifecycle: resolveOrderPaymentLifecycle\(/);
+  }
+});
+
+test("결제 진행 UI는 기존 NICEPAY 버튼과 확정된 액션을 유지한다", () => {
+  const callers = [
+    ["app/checkout/page.tsx", "NiceCheckoutButton"],
+    ["app/rackets/[id]/_components/RacketPurchaseCheckoutClient.tsx", "RacketNiceCheckoutButton"],
+    ["app/rentals/[id]/checkout/_components/RentalsCheckoutClient.tsx", "RentalNiceCheckoutButton"],
+    ["app/services/packages/checkout/PackageCheckoutClient.tsx", "PackageNiceCheckoutButton"],
+  ];
+  for (const [path, action] of callers) {
+    const source = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+    assert.ok(source.includes("<PaymentActionPanel"));
+    assert.ok(source.includes(`<${action}`));
+  }
+  const failure = readFileSync(new URL("../app/checkout/nice/fail/NiceCheckoutFailResult.tsx", import.meta.url), "utf8");
+  assert.match(failure, /requiresPaymentCheck\s*\? paymentCheckAction/);
 });

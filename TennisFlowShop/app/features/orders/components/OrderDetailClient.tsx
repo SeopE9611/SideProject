@@ -1,5 +1,8 @@
 "use client";
 
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
+
 import { resolveOrderStringingDisplay, type OrderStringingDisplay } from "@/lib/admin/order-stringing-display";
 
 import CustomerEditForm from "@/app/features/orders/components/CustomerEditForm";
@@ -156,6 +159,7 @@ interface OrderDetail {
     withStringService?: boolean;
   };
   paymentStatus: string;
+  paymentLifecycle?: PaymentLifecycleView;
   paymentMethod: string;
   paymentBank?: string;
   paymentProvider?: string | null;
@@ -1140,6 +1144,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
 
   return (
     <AdminPageShell variant="wide" className="space-y-4">
+      {orderDetail.paymentLifecycle ? <PaymentLifecycleSummary view={orderDetail.paymentLifecycle} admin /> : null}
       <div>
         <div className="mb-4 space-y-4">
           <AdminPageHeader

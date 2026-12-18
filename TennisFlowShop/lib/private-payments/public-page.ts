@@ -1,3 +1,5 @@
+import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
 import { ObjectId } from "mongodb";
 import clientPromise from "@/lib/mongodb";
 import {
@@ -9,6 +11,7 @@ import {
 export type PublicPrivatePaymentView = {
   item: SerializedPrivatePayment;
   isExpired: boolean;
+  paymentLifecycle: PaymentLifecycleView;
 };
 
 export async function getPublicPrivatePaymentView(
@@ -29,5 +32,5 @@ export async function getPublicPrivatePaymentView(
   const isExpired =
     item.paymentStatus === "결제대기" && Number.isFinite(expiresAtMs) && expiresAtMs < nowMs;
 
-  return { item, isExpired };
+  return { item, isExpired, paymentLifecycle: resolvePaymentLifecycle({ kind: "private_payment", record: doc }, new Date(nowMs)) };
 }

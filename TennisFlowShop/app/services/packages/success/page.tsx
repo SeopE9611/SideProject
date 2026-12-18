@@ -1,3 +1,6 @@
+import { readPackagePaymentLifecycle } from "@/lib/payments/package-lifecycle-read";
+import { paymentLifecycleLabel } from "@/lib/payments/payment-lifecycle-presentation";
+import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
 import { ClearNicePurchaseOnSuccess } from "@/lib/payments/nice/purchase-browser-proof";
 import { verifiedNiceServiceIntent } from "@/lib/payments/nice/purchase-intent";
 import BackButtonGuard from "@/app/checkout/success/_components/BackButtonGuard";
@@ -221,7 +224,7 @@ export default async function PackageSuccessPage({
         .collection("service_passes")
         .findOne(
           { orderId: packageOrderObjectId, userId: packageOrderUserId },
-          { projection: { status: 1, remainingCount: 1, expiresAt: 1 } },
+          { projection: { status: 1, remainingCount: 1, expiresAt: 1, orderId: 1, userId: 1, orderItemId: 1 } },
         )
     : null;
 
@@ -455,6 +458,7 @@ export default async function PackageSuccessPage({
   const intent = packageOrderUserId?.equals(viewerObjectId)
     ? await verifiedNiceServiceIntent(db, "package_order", viewerUserId, packageOrderId, packageOrder.paymentInfo?.rawSummary?.orderId).catch(() => undefined)
     : undefined;
+  const lifecycleView = await readPackagePaymentLifecycle(db, packageOrder, servicePass);
   return (
     <>
       <BackButtonGuard />
@@ -462,16 +466,17 @@ export default async function PackageSuccessPage({
       <div className="min-h-full bg-background">
         <div className="border-b border-border bg-background text-foreground">
           <SiteContainer className="py-8 bp-md:py-12">
+            <PaymentLifecycleSummary view={lifecycleView} />
             <ResultState
-              status={packageResultPresentation.status}
-              title={packageResultPresentation.title}
-              description={packageResultPresentation.description}
+              status={lifecycleView.needsPaymentCheck ? "warning" : packageResultPresentation.status}
+              title={lifecycleView.needsPaymentCheck ? paymentLifecycleLabel(lifecycleView) : packageResultPresentation.title}
+              description={lifecycleView.needsPaymentCheck ? "결제와 이용권 반영 상태를 확인해 주세요." : packageResultPresentation.description}
               className="px-0 py-0 bp-sm:py-0"
             >
               <PublicSurface variant="muted" className="space-y-4">
                 <div className="grid grid-cols-1 text-ui-body-sm bp-md:grid-cols-3 bp-md:divide-x bp-md:divide-border">
                   <div className="border-b border-border p-4 bp-md:border-b-0">
-                    <p className="font-ui-medium text-foreground">{paymentStatusLabel}</p>
+                    <p className="font-ui-medium text-foreground">{paymentLifecycleLabel(lifecycleView)}</p>
                     <p className="mt-1 text-muted-foreground">{paymentMethodLabel}</p>
                   </div>
                   <div className="border-b border-border p-4 bp-md:border-b-0">
@@ -488,7 +493,7 @@ export default async function PackageSuccessPage({
                   </div>
                 </div>
                 <div className="flex flex-col gap-3 bp-sm:flex-row">
-                  {canStartStringingService ? (
+                  {canStartStringingService && !lifecycleView.needsPaymentCheck ? (
                     <Button variant="highlight" size="lg" wrap="responsive" className="flex-1" asChild>
                       <Link href="/services#service-start" className="flex items-center gap-2">
                         교체서비스 시작하기

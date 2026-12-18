@@ -51,7 +51,7 @@ test("인가된 주문의 실제 패스만 최소 projection으로 조회한다"
   );
   required('collection("service_passes")');
   required("{ orderId: packageOrderObjectId, userId: packageOrderUserId }");
-  required("projection: { status: 1, remainingCount: 1, expiresAt: 1 }");
+  required("projection: { status: 1, remainingCount: 1, expiresAt: 1, orderId: 1, userId: 1, orderItemId: 1 }");
   assert.doesNotMatch(source, /projection:\s*\{[^}]*redemptions/);
 });
 
@@ -147,7 +147,8 @@ test("기존 접근 제어와 화면 주요 요소를 유지한다", () => {
   assert.match(source, /packageOrderFilter[\s\S]*= isAdmin\s*\?/);
   required("notFound()");
   required('qs.set("packageOrderId", packageOrderId)');
-  required("UnifiedPackageCard");
+  required("PaymentLifecycleSummary");
+  required("readPackagePaymentLifecycle(db, packageOrder, servicePass)");
   required("SummaryCard");
   required("신청자 정보");
   required("패키지권 확인");

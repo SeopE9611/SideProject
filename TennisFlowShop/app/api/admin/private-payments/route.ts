@@ -1,3 +1,4 @@
+import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { NextResponse } from "next/server";
 import { type Filter } from "mongodb";
 import { requireAdmin } from "@/lib/admin.guard";
@@ -89,7 +90,9 @@ export async function GET(req: Request) {
     ]);
   return NextResponse.json({
     ok: true,
-    items: items.map(serializePrivatePayment),
+    items: items.map((item) => ({ ...serializePrivatePayment(item),
+      paymentLifecycle: resolvePaymentLifecycle({ kind: "private_payment", record: item }, new Date()),
+    })),
     total,
     page,
     limit,

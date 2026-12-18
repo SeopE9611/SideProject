@@ -62,7 +62,7 @@ test("기존 패키지 성공 화면과 결제 표시 기능을 유지한다", (
   assert.match(source, /SummaryCard/);
   assert.match(source, /packageOrderId/);
   assert.match(source, /normalizedPaymentProvider === "nicepay"/);
-  assert.match(source, /normalizedPaymentProvider === "tosspayments"/);
+  assert.match(source, /\["tosspayments", "toss"\]\.includes\(normalizedPaymentProvider\)/);
   assert.match(source, /패키지권 확인/);
   assert.match(source, /신청자 정보/);
 });

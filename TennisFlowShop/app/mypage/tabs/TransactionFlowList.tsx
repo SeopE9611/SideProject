@@ -1,5 +1,10 @@
 "use client";
 
+import { paymentLifecycleBucket } from "@/lib/payments/payment-lifecycle-presentation";
+
+import { PaymentLifecycleBadge } from "@/components/payments/PaymentLifecycleSummary";
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
+
 import { collectionMethodLabel } from "@/app/features/stringing-applications/lib/fulfillment-labels";
 import OrdersScopeTabs, { parseOrdersScope } from "@/app/mypage/_components/OrdersScopeTabs";
 import {
@@ -74,6 +79,7 @@ type FlowType =
   | "application_only";
 
 type ActivityApplicationSummary = {
+  paymentLifecycle?: PaymentLifecycleView;
   cardCheckoutState?: string;
   id: string;
   createdAt?: string;
@@ -118,6 +124,7 @@ type ActivityGroup = {
     status: string;
     paymentStatus?: string | null;
     paymentStatusLabel?: string;
+    paymentLifecycle?: PaymentLifecycleView;
     paymentProvider?: string | null;
     paymentMethod?: string | null;
     shippingMethod?: string;
@@ -152,6 +159,7 @@ type ActivityGroup = {
     totalAmount?: number;
     paymentStatus?: string | null;
     paymentStatusLabel?: string;
+    paymentLifecycle?: PaymentLifecycleView;
     paymentProvider?: string | null;
     paymentMethod?: string | null;
     days?: number;
@@ -931,7 +939,12 @@ export default function TransactionFlowList() {
     return params.toString();
   }, [scope]);
 
+  const [paymentBucket, setPaymentBucket] = useState<"all" | ReturnType<typeof paymentLifecycleBucket>>("all");
   const items = useMemo(() => (data ? data.flatMap((d) => d.items) : []), [data]);
+  const visibleItems = items.filter((item) => {
+    const view = item.order?.paymentLifecycle ?? item.rental?.paymentLifecycle ?? item.application?.paymentLifecycle;
+    return paymentBucket === "all" || (view && paymentLifecycleBucket(view) === paymentBucket);
+  });
   const cancelOrderTarget = cancelOrderDialogId
     ? items.find((group) => {
         const id = group.order?.id ?? (group.kind === "order" ? group.detailTarget.id : undefined);
@@ -967,6 +980,16 @@ export default function TransactionFlowList() {
     <div className="space-y-4">
       {/* Enhanced Filter Tabs */}
       <OrdersScopeTabs activeScope={scope} />
+      <div role="group" aria-label="불러온 내역의 결제 상태" className="flex flex-wrap gap-2">
+        {([["all", "전체"], ["work", "일반 내역"], ["waiting", "결제 대기"], ["review", "확인할 결제"],
+          ["transfer", "입금 대기"], ["ended", "종료된 미결제 신청"]] as const).map(([key, label]) => (
+          <Button key={key} type="button" size="sm" variant={paymentBucket === key ? "secondary" : "outline"}
+            aria-pressed={paymentBucket === key} onClick={() => setPaymentBucket(key)}>{label}</Button>
+        ))}
+      </div>
+      {items.length > 0 && visibleItems.length === 0 ? (
+        <p role="status" className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">불러온 내역에 해당 상태가 없습니다.</p>
+      ) : null}
       {items.length === 0 ? (
         <EmptyState
           icon={<Package className="h-8 w-8" />}
@@ -989,7 +1012,7 @@ export default function TransactionFlowList() {
         />
       ) : (
         <div className="space-y-3">
-          {items.map((g) => {
+          {visibleItems.map((g) => {
             const orderId = g.order?.id ?? (g.kind === "order" ? g.detailTarget.id : undefined);
             const rentalId = g.rental?.id ?? (g.kind === "rental" ? g.detailTarget.id : undefined);
 
@@ -1135,6 +1158,7 @@ export default function TransactionFlowList() {
             const representativeStatusBadgeSpec = isCancelRequested
               ? getWorkflowMetaBadgeSpec("cancel_requested")
               : displayStatusBadgeSpec;
+            const lifecycle = g.order?.paymentLifecycle ?? g.rental?.paymentLifecycle ?? g.application?.paymentLifecycle;
             const paymentStatusLabel =
               displayKind === "order"
                 ? g.order?.paymentStatusLabel
@@ -1188,6 +1212,12 @@ export default function TransactionFlowList() {
                     >
                       {representativeStatusLabel}
                     </Badge>
+                  </div>
+
+                  <div className="md:hidden">
+                    {lifecycle ? <PaymentLifecycleBadge view={lifecycle} /> : paymentStatusLabel && paymentStatusBadgeSpec ? (
+                      <Badge variant={paymentStatusBadgeSpec.variant}>{paymentStatusLabel}</Badge>
+                    ) : null}
                   </div>
 
                   <p className="hidden break-keep text-ui-label font-medium text-muted-foreground md:block">
@@ -1797,7 +1827,7 @@ export default function TransactionFlowList() {
                         >
                           {representativeStatusLabel}
                         </Badge>
-                        {paymentStatusLabel && paymentStatusBadgeSpec ? (
+                        {lifecycle ? <PaymentLifecycleBadge view={lifecycle} /> : paymentStatusLabel && paymentStatusBadgeSpec ? (
                           <Badge
                             variant={paymentStatusBadgeSpec.variant}
                             className="shrink-0 whitespace-nowrap"

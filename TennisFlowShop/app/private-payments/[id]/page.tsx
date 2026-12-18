@@ -7,5 +7,5 @@ export default async function PrivatePaymentPage({ params }: { params: Promise<{
   const view = await getPublicPrivatePaymentView(id);
   if (!view) notFound();
 
-  return <PrivatePaymentClient item={view.item} isExpired={view.isExpired} />;
+  return <PrivatePaymentClient item={view.item} isExpired={view.isExpired} paymentLifecycle={view.paymentLifecycle} />;
 }

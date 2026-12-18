@@ -1,5 +1,8 @@
 "use client";
 
+import { PaymentLifecycleBadge, PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
+
 import { getDepositBanner } from "@/app/features/rentals/utils/ui";
 import MypageDetailCard from "@/app/mypage/_components/MypageDetailCard";
 import MypageInfoField from "@/app/mypage/_components/MypageInfoField";
@@ -50,6 +53,7 @@ const CancelRentalDialog = dynamic(
 );
 
 type Rental = {
+  paymentLifecycle?: PaymentLifecycleView;
   id: string;
   brand: string;
   model: string;
@@ -977,6 +981,7 @@ export default function RentalsDetailClient({ id, backUrl = "/mypage?tab=orders"
                 </MypageDetailCard>
               </section>
             ) : null}
+            {data.paymentLifecycle ? <PaymentLifecycleSummary view={data.paymentLifecycle} /> : null}
             <MypageDetailCard
               title="결제·보증금 정보"
               description="최종 결제 내역을 확인하세요."
@@ -985,12 +990,12 @@ export default function RentalsDetailClient({ id, backUrl = "/mypage?tab=orders"
             >
               <div className="space-y-4">
                 <div className="space-y-1 text-ui-body-sm">
-                  <Badge
+                  {data.paymentLifecycle ? <PaymentLifecycleBadge view={data.paymentLifecycle} /> : <Badge
                     variant={paymentStatusBadgeSpec.variant}
                     aria-label={`결제 상태: ${paymentStatusLabel}`}
                   >
                     {paymentStatusLabel}
-                  </Badge>
+                  </Badge>}
                   <p className="font-medium text-foreground">
                     결제수단: {paymentSummary.userLabel}
                   </p>

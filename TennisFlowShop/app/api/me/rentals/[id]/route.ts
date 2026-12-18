@@ -1,3 +1,4 @@
+import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { ObjectId } from "mongodb";
@@ -322,6 +323,7 @@ export async function GET(_: Request, ctx: { params: Promise<{ id: string }> }) 
     depositRefundedAt: doc.depositRefundedAt ?? null, // 보증금 환불 시각
     paymentStatus,
     paymentStatusLabel,
+    paymentLifecycle: resolvePaymentLifecycle({ kind: "rental", record: doc }, new Date()),
     paymentMethod,
     paymentProvider,
     paymentEasyPayProvider: nullableTrim(paymentInfo.easyPayProvider ?? paymentRawEasyPay.provider),

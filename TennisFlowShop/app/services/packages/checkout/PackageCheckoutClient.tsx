@@ -1,5 +1,7 @@
 "use client";
 
+import { PaymentActionPanel } from "@/components/payments/PaymentActionPanel";
+
 import TossPaymentWidget from "@/app/checkout/TossPaymentWidget";
 import {
   normalizePackageCardData,
@@ -1150,19 +1152,21 @@ export default function PackageCheckoutClient({
                   />
                 )}
                 {selectedPackage && nicePaymentsEnabled && paymentMethod === "nicepay" && (
-                  <PackageNiceCheckoutButton
-                    buttonId={PACKAGE_PRIMARY_PAY_BUTTON_ID}
-                    disabled={!canSubmit}
-                    payableAmount={Number(selectedPackage.price ?? 0)}
-                    packageId={selectedPackage.id}
-                    packageName={selectedPackage.title}
-                    name={name}
-                    phone={phone}
-                    email={email}
-                    serviceRequest={serviceRequest}
-                    onBeforeSuccessNavigation={() => setIsIntentionalSuccessNavigation(true)}
-                    onSuccessNavigationAbort={() => setIsIntentionalSuccessNavigation(false)}
-                  />
+                  <PaymentActionPanel amount={Number(selectedPackage.price ?? 0)}>
+                    <PackageNiceCheckoutButton
+                      buttonId={PACKAGE_PRIMARY_PAY_BUTTON_ID}
+                      disabled={!canSubmit}
+                      payableAmount={Number(selectedPackage.price ?? 0)}
+                      packageId={selectedPackage.id}
+                      packageName={selectedPackage.title}
+                      name={name}
+                      phone={phone}
+                      email={email}
+                      serviceRequest={serviceRequest}
+                      onBeforeSuccessNavigation={() => setIsIntentionalSuccessNavigation(true)}
+                      onSuccessNavigationAbort={() => setIsIntentionalSuccessNavigation(false)}
+                    />
+                  </PaymentActionPanel>
                 )}
                 <Button variant="outline" size="lg" wrap="responsive" className="w-full" asChild>
                   <Link href="/services/packages" onClick={onLeavePageClick}>

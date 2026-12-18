@@ -1,3 +1,4 @@
+import { TriangleAlert, CircleX } from "lucide-react";
 import Link from "next/link";
 
 import SiteContainer from "@/components/layout/SiteContainer";
@@ -37,9 +38,11 @@ export function PaymentFailureResult({
   const resolvedStatus = status ?? (guide.accent === "warning" ? "warning" : "error");
 
   return (
-    <SiteContainer className="flex min-h-[60vh] items-center">
+    <SiteContainer className="flex min-h-[60vh] items-center py-8">
       <ResultState
         status={resolvedStatus}
+        icon={resolvedStatus === "warning" ? <TriangleAlert className="size-5" /> : <CircleX className="size-5" />}
+        className="w-full max-w-3xl items-stretch rounded-2xl border border-border bg-card p-5 text-left shadow-sm bp-sm:p-7 bp-sm:[&>div:last-child]:ml-auto"
         title={guide.title}
         description={
           <ul className="space-y-1">

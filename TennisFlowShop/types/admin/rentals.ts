@@ -1,3 +1,4 @@
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
 export type AdminRentalServicePickupMethod = "SELF_SEND" | "COURIER_VISIT" | "SHOP_VISIT" | null;
 
 export type AdminRentalPaymentFilter = "all" | "unpaid" | "paid";
@@ -18,6 +19,7 @@ export interface AdminRentalsListRequestDto {
 }
 
 export interface AdminRentalListItemDto {
+  paymentLifecycle?: PaymentLifecycleView;
   portfolioDemoDataKind?: import("@/types/portfolio-demo").PortfolioDemoDataKind | null;
   servicePickupMethod?: AdminRentalServicePickupMethod;
   pickupMethodLabel?: string;

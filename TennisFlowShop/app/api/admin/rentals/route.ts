@@ -1,3 +1,4 @@
+import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { NextResponse } from "next/server";
 import { classifyPortfolioDemoData } from "@/lib/portfolio-demo/data-kind.server";
 import { getVerifiedPortfolioDemoTourContext } from "@/lib/portfolio-demo/tour.server";
@@ -360,6 +361,7 @@ export async function GET(req: Request) {
     );
 
     return {
+      paymentLifecycle: resolvePaymentLifecycle({ kind: "rental", record: rentalDoc }, new Date()),
       portfolioDemoDataKind: classifyPortfolioDemoData({ marker: rentalDoc, tourContext, ownerId: rentalDoc.userId }),
       id: rentalDoc._id?.toString(),
       racketId: rentalDoc.racketId?.toString(),

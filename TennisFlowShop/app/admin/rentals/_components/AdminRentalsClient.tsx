@@ -1,5 +1,7 @@
 "use client";
 
+import { paymentLifecycleLabel } from "@/lib/payments/payment-lifecycle-presentation";
+
 import { adminDataTable } from "@/components/admin/AdminDataTable";
 import AdminFilterBar from "@/components/admin/AdminFilterBar";
 import {
@@ -941,6 +943,7 @@ export default function AdminRentalsClient() {
               const rentalStatusSpec = getRentalStatusBadgeSpec(r.status);
               const overdueDays = getRentalOverdueDays(r.status, r.dueAt);
               const paymentLabel =
+                (r.paymentLifecycle ? paymentLifecycleLabel(r.paymentLifecycle) : undefined) ??
                 r.paymentStatusLabel ??
                 (derivePaymentStatus(r) === "paid" ? "결제완료" : "결제대기");
               const paymentSpec = getPaymentStatusBadgeSpec(paymentLabel);

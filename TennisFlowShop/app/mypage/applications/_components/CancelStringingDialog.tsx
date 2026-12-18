@@ -5,6 +5,7 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -24,7 +25,7 @@ import {
   useUnsavedChangesGuard,
 } from "@/lib/hooks/useUnsavedChangesGuard";
 import { showErrorToast } from "@/lib/toast";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface CancelStringingDialogProps {
   open: boolean;
@@ -37,7 +38,7 @@ interface CancelStringingDialogProps {
       account: string;
       holder: string;
     };
-  }) => void;
+  }) => void | Promise<void>;
   isSubmitting?: boolean;
   needsRefundAccount?: boolean;
   noRefundAccountMessage?: string;
@@ -51,6 +52,8 @@ const CancelStringingDialog = ({
   needsRefundAccount = true,
   noRefundAccountMessage = "카드 결제 취소는 환불계좌 없이 요청할 수 있습니다. 관리자 승인 후 결제사 취소 또는 주문 취소 흐름에 따라 처리됩니다.",
 }: CancelStringingDialogProps) => {
+  const trigger = useRef<HTMLElement | null>(null);
+  const confirming = useRef(false);
   // 로컬 상태: 사유 선택값, 기타 입력값
   const [selectedReason, setSelectedReason] = useState<string | undefined>();
   const [otherReason, setOtherReason] = useState("");
@@ -71,6 +74,7 @@ const CancelStringingDialog = ({
   // X/오버레이/ESC/닫기 버튼으로 “모달 자체”를 닫을 때도 입력 유실 방지
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) return onOpenChange(true);
+    if (isSubmitting || confirming.current) return;
     if (!isDirty) return onOpenChange(false);
     const ok = window.confirm(UNSAVED_CHANGES_MESSAGE);
     if (!ok) return; // 닫기 취소
@@ -88,7 +92,8 @@ const CancelStringingDialog = ({
     }
   }, [open]);
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (isSubmitting || confirming.current) return;
     if (!selectedReason) {
       showErrorToast("취소 사유를 선택해주세요.");
       return;
@@ -97,40 +102,43 @@ const CancelStringingDialog = ({
       showErrorToast("기타 사유를 입력해주세요.");
       return;
     }
-    if (needsRefundAccount) {
-      const refundValidation = validateRefundAccountInput({
-        bank: refundBank,
-        account: refundAccount,
-        holder: refundHolder,
-      });
-      if (!refundValidation.ok) {
-        showErrorToast(refundValidation.message);
-        return;
-      }
-
-      onConfirm({
-        reasonCode: selectedReason,
-        reasonText: selectedReason === "기타" ? otherReason.trim() : undefined,
-        refundAccount: {
-          bank: refundValidation.value.bank,
-          account: refundValidation.value.account,
-          holder: refundValidation.value.holder,
-        },
-      });
+    const refund = needsRefundAccount
+      ? validateRefundAccountInput({ bank: refundBank, account: refundAccount, holder: refundHolder })
+      : null;
+    if (refund && !refund.ok) {
+      showErrorToast(refund.message);
       return;
     }
 
-    onConfirm({
-      reasonCode: selectedReason,
-      reasonText: selectedReason === "기타" ? otherReason.trim() : undefined,
-    });
+    confirming.current = true;
+    try {
+      await onConfirm({
+        reasonCode: selectedReason,
+        reasonText: selectedReason === "기타" ? otherReason.trim() : undefined,
+        ...(refund?.ok ? { refundAccount: refund.value } : {}),
+      });
+    } finally {
+      confirming.current = false;
+    }
   };
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent>
+      <DialogContent
+        onOpenAutoFocus={() => { trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
+        onCloseAutoFocus={(event) => {
+          if (trigger.current?.isConnected) {
+            event.preventDefault();
+            trigger.current.focus({ preventScroll: true });
+          }
+        }}
+        onPointerDownOutside={(event) => {
+          if (event.detail.originalEvent.pointerType === "touch" || isSubmitting) event.preventDefault();
+        }}
+      >
         <DialogHeader>
-          <DialogTitle>신청 취소 요청을 보내시겠습니까?</DialogTitle>
+          <DialogTitle>신청 취소 요청</DialogTitle>
+          <DialogDescription>취소 사유를 선택해 주세요. 접수 후 기존 취소 절차에 따라 처리됩니다.</DialogDescription>
         </DialogHeader>
 
         {/* 사유 선택 */}
@@ -177,7 +185,7 @@ const CancelStringingDialog = ({
 
         <DialogFooter>
           <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={isSubmitting}>
-            닫기
+            돌아가기
           </Button>
           <Button variant="destructive" onClick={handleSubmit} disabled={isSubmitting}>
             {isSubmitting ? "요청 처리 중..." : "취소 요청하기"}

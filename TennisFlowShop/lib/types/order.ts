@@ -1,3 +1,4 @@
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
 export type OrderItem = {
   id: string;
   name: string;
@@ -93,6 +94,7 @@ export type Order = {
 };
 
 export type OrderWithType = Order & {
+  paymentLifecycle?: PaymentLifecycleView;
   niceStringingPaymentLabel?: string | null;
   __type: "order" | "stringing_application" | "rental_order";
   linkedOrderId?: string | null;
