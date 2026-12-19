@@ -143,7 +143,7 @@ function runCheckoutClick({ checkout, activeAttempt, preparation, resolveLater, 
     },
     setAttemptId: (id) => { calls.observed = id; context.attemptId = id; },
     onCheckoutResolved: noop,
-    setReleaseAttemptId: noop, setRetryBlocked: (flag) => { calls.blocked = flag; },
+    setReleaseAttemptId: noop, setRetryBlocked: (flag) => { calls.blocked = flag; context.retryBlocked = flag; },
     stringingPaymentMessage: (code) => code, PAYMENT_MESSAGES: {},
     finish: () => { busy.current = false; },
     resolveCheckout: checkout ? async () => { await resolveLater; return { id: "stored-id", niceCheckout: checkout }; } : undefined,
@@ -274,7 +274,7 @@ function checkoutLifecycle() {
     window: { AUTHNICE: { requestPay() {} } },
     fetch: (_url, init) => new Promise((respond) => requests.push({ ...JSON.parse(init.body), signal: init.signal, respond })),
   });
-  const render = (owner, pending, legacy, props) => {
+  const renderButton = (owner, pending, legacy, props, label) => {
     const key = vm.runInNewContext(identityExpression, { niceOwner: owner, resumeNice: pending ?? legacy });
     if (instance?.key !== key) {
       instance?.hooks.forEach((entry) => entry.cleanup?.());
@@ -283,14 +283,16 @@ function checkoutLifecycle() {
     const draw = () => { cursor = 0; frame = []; const tree = exports.default(props); frame.forEach((run) => run()); return tree; };
     draw();
     const tree = draw();
-    const findClick = (child) => {
-      if (Array.isArray(child)) return child.map(findClick).find(Boolean);
-      if (child?.type === "button" && child.props.onClick) return child.props.onClick;
-      return child?.props?.children ? findClick(child.props.children) : undefined;
+    const findButton = (child) => {
+      if (Array.isArray(child)) return child.map(findButton).find(Boolean);
+      if (child?.type === "button" && child.props.onClick &&
+          (!label || [child.props.children].flat().includes(label))) return child.props;
+      return child?.props?.children ? findButton(child.props.children) : undefined;
     };
-    return findClick(tree);
+    return findButton(tree);
   };
-  return { render, requests, opened };
+  const render = (...args) => renderButton(...args)?.onClick;
+  return { render, renderButton, requests, opened };
 }
 
 test("카드 버튼 생명주기는 계정·신청 키로 구분하고 레거시 이전은 같은 요청을 유지한다", async () => {
@@ -330,6 +332,85 @@ test("카드 버튼 생명주기는 계정·신청 키로 구분하고 레거시
   assert.deepEqual(opened, [32000]);
 });
 
+test("Prepare 차단과 금액 불일치 뒤 렌더링된 재조회 버튼은 안전한 최신 상태에서만 결제를 다시 활성화한다", async () => {
+  const { renderButton, requests, opened } = checkoutLifecycle();
+  const saved = { key: "saved", applicationId: "stored-id" };
+  const checkout = { state: "available", amount: 12000, readyAttemptId: "original" };
+  let lookupError;
+  let loseAccessDuringLookup = false;
+  let current = true;
+  const props = {
+    resolveCheckout: async () => {
+      if (lookupError) throw new Error(lookupError);
+      if (loseAccessDuringLookup) current = false;
+      return { id: saved.applicationId, niceCheckout: { ...checkout } };
+    },
+    isCheckoutCurrent: () => current,
+  };
+  const button = (label) => renderButton("member", saved, null, props, label);
+  const pay = () => button("카드 결제 이어가기");
+  const review = () => button("신청 상태 다시 확인");
+  const respondToPayment = async (payload) => {
+    const index = requests.length;
+    const payment = pay().onClick();
+    assert.equal(requests.length, index + 1);
+    requests[index].respond({ json: async () => payload });
+    await payment;
+  };
+
+  await button("저장된 신청 상태 확인").onClick();
+  assert.equal(review(), undefined);
+  await respondToPayment({ code: "PAYMENT_CHECK_REQUIRED" });
+  assert.equal(pay().disabled, true);
+  assert.equal(review().disabled, false);
+
+  for (const state of ["checking", "check_required"]) {
+    checkout.state = state;
+    await review().onClick();
+    assert.equal(pay(), undefined);
+    assert.equal(review().disabled, false);
+  }
+  checkout.state = "available";
+  checkout.readyAttemptId = "latest";
+  for (const failure of ["PAYMENT_CHECK_REQUIRED", "APPLICATION_ACCESS_REQUIRED"]) {
+    lookupError = failure;
+    await review().onClick();
+    assert.equal(pay(), undefined);
+    assert.equal(review().disabled, false);
+  }
+  lookupError = undefined;
+  loseAccessDuringLookup = true;
+  await review().onClick();
+  assert.equal(pay(), undefined);
+  loseAccessDuringLookup = false;
+  current = true;
+  checkout.amount = null;
+  await review().onClick();
+  assert.equal(pay(), undefined);
+  checkout.amount = 12000;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(opened, []);
+
+  await review().onClick();
+  assert.equal(pay().disabled, false);
+  assert.equal(review(), undefined);
+  assert.equal(requests.length, 1);
+  await respondToPayment({ success: true, nice: { amount: 13000, attemptId: "prepared" } });
+  assert.equal(requests[1].expectedAttemptId, "latest");
+  assert.equal(pay().disabled, true);
+  assert.equal(review().disabled, false);
+  assert.deepEqual(opened, []);
+
+  checkout.amount = 13000;
+  checkout.readyAttemptId = "prepared";
+  await review().onClick();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(opened, []);
+  await respondToPayment({ success: true, nice: { amount: 13000, attemptId: "new-attempt" } });
+  assert.equal(requests[2].expectedAttemptId, "prepared");
+  assert.deepEqual(opened, [13000]);
+});
+
 test("최초 신청 버튼은 제출 도중 applicationId가 채워져도 준비 요청을 이어간다", async () => {
   const { render, requests, opened } = checkoutLifecycle();
   let submit;
@@ -348,7 +429,17 @@ test("최초 신청 버튼은 제출 도중 applicationId가 채워져도 준비
 test("종료된 신청의 상태는 같은 계정에서 새 키가 관측되면 초기화된다", async () => {
   for (const state of ["paid", "canceled"]) {
     const { render, requests, opened } = checkoutLifecycle();
-    const closed = { resolveCheckout: async () => ({ id: "closed-app", niceCheckout: { state, amount: 12000 } }) };
+    let checkoutState = "checking";
+    let current = true;
+    const closed = {
+      resolveCheckout: async () => {
+        if (checkoutState !== "checking") current = false;
+        return { id: "closed-app", niceCheckout: { state: checkoutState, amount: 12000 } };
+      },
+      isCheckoutCurrent: () => current,
+    };
+    await render("member-a", { key: "closed" }, null, closed)();
+    checkoutState = state;
     await render("member-a", { key: "closed" }, null, closed)();
     assert.equal(render("member-a", { key: "closed" }, null, closed), undefined);
     assert.equal(requests.length, 0);
