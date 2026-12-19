@@ -6,7 +6,7 @@ import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view
 import { PaymentDeadline } from "@/components/payments/PaymentDeadline";
 
 import ApplicationNiceCheckoutButton from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
-import { stringingCheckoutLabel } from "@/app/services/apply/_components/stringing-payment-copy";
+import { stringingCheckoutCheckReason, stringingCheckoutLabel } from "@/app/services/apply/_components/stringing-payment-copy";
 import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 
 import ApplicationStatusBadge from "@/app/features/stringing-applications/components/ApplicationStatusBadge";
@@ -1691,11 +1691,6 @@ export default function StringingApplicationDetailClient({
                   payableAmount={data.niceCheckout.amount} readyAttemptId={data.niceCheckout.readyAttemptId}
                   visit={data.niceCheckout.visit} visitChangeRequired={data.niceCheckout.state === "visit_required"} onVisitChanged={() => void mutate()} />
               )}
-              {(data.niceCheckout?.state === "check_required" || data.niceCheckout?.state === "checking") && (
-                <p className="text-ui-label text-muted-foreground">
-                  {data.niceCheckout.state === "checking" ? "결제 확인 중입니다. 결과가 확인되기 전까지 다시 결제하지 마세요." : data.niceCheckout.reason === "missing_session" ? "이전 결제 기록을 확인할 수 없습니다. 다시 결제하지 말고 고객센터에 문의해 주세요." : "카드 승인 여부가 확인되기 전까지 중복 결제하지 말고 매장에 문의해 주세요."}
-                </p>
-              )}
               <Button
                 asChild
                 variant="outline"
@@ -1765,6 +1760,16 @@ export default function StringingApplicationDetailClient({
             </>
           }
         />
+      )}
+      {!isAdmin && (data.niceCheckout?.state === "check_required" || data.niceCheckout?.state === "checking") && (
+        <section className="my-4 space-y-2 rounded-xl border border-warning/40 bg-warning/10 p-4 text-ui-body-sm">
+          <h2 className="font-semibold">{stringingCheckoutLabel(data.niceCheckout.state)}</h2>
+          <p>{stringingCheckoutCheckReason(data.niceCheckout)}</p>
+          <p>다시 결제하지 말고 신청번호를 고객센터에 알려주세요.</p>
+          <Button asChild variant="outline" className="min-h-11">
+            <Link href="/support">고객센터 문의</Link>
+          </Button>
+        </section>
       )}
       {data.paymentLifecycle ? <PaymentLifecycleSummary view={data.paymentLifecycle} admin={isAdmin} /> : null}
       <StringingDetailShell isAdmin={isAdmin}>

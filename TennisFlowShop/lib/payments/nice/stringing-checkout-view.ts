@@ -11,6 +11,7 @@ export type StringingNiceCheckoutView = {
   reason?: "missing_session" | "session_mismatch" | "session_unavailable";
   amount: number | null;
   readyAttemptId?: string;
+  paymentWindow?: "unstarted" | "open" | "expired" | "retryable";
   paymentDeadline?: { expiresAt: string; serverTime: string; openedAt?: string };
   visit: boolean;
   preferredDate: string | null;
@@ -83,6 +84,11 @@ function toCheckoutView(app: Document, prior?: TossPaymentSession, conflict = fa
   const opened = expiry ? parsePaymentEventDate(prior?.createdAt) : null;
   return {
     state, reason,
+    ...(state === "available" && {
+      paymentWindow: attempt?.status === "unstarted" ? "unstarted"
+        : expiry ? expiry > now ? "open" : "expired"
+          : attempt?.status === "expired" ? "expired" : "retryable",
+    }),
     ...(expiry && expiry > now ? { paymentDeadline: { expiresAt: expiry.toISOString(), serverTime: now.toISOString(), openedAt: opened?.toISOString() } } : {}),
     amount: Number.isSafeInteger(app.totalPrice) && app.totalPrice > 0 ? app.totalPrice : null,
     readyAttemptId: state === "available" || state === "visit_required" ? readyAttemptId : undefined,
