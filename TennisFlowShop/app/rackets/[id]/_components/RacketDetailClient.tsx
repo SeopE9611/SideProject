@@ -30,6 +30,7 @@ import { TabsContent } from "@/components/ui/tabs";
 import { adminMutator } from "@/lib/admin/adminFetcher";
 import {
   commerceBadgeSpecs,
+  canPurchaseRacket,
   getRacketAvailabilityState,
   racketConditionBadgeSpec,
 } from "@/lib/badge-style";
@@ -70,7 +71,7 @@ interface RacketDetailClientProps {
   stock: {
     quantity: number;
     available: number;
-  };
+  } | null;
 }
 
 const RentDialog = dynamic(() => import("./RentDialog"), {
@@ -134,7 +135,6 @@ export default function RacketDetailClient({ racket, stock }: RacketDetailClient
     params.set("tab", tab);
     router.replace(`?${params.toString()}`, { scroll: false });
   };
-  const soldOut = stock.available <= 0;
 
   // 라켓 ID 정규화
   const racketId = String(racket?.id ?? racket?._id ?? "");
@@ -478,19 +478,22 @@ export default function RacketDetailClient({ racket, stock }: RacketDetailClient
     }
   };
 
-  // 대여중 수량(상세는 count를 굳이 안 받아도 quantity-available로 복원 가능)
-  const rentedCount = Math.max(0, stock.quantity - stock.available);
-
-  // 상태 구분
-  const isSold = stock.quantity <= 0; // 판매 완료(보유 0)
-  const isAllRented = !isSold && soldOut && rentedCount > 0; // 전량 대여중(임시 품절)
+  const quantity = stock?.quantity ?? 0;
+  const available = stock?.available ?? 0;
   const availabilityState = getRacketAvailabilityState({
-    ready: true,
-    quantity: stock.quantity,
-    available: stock.available,
-    rentedCount,
+    ready: stock !== null,
+    lookupFailed: stock === null,
+    quantity,
+    available,
+    rentedCount: Math.max(0, quantity - available),
     rentalEnabled: racket?.rental?.enabled,
   });
+  const canBuy = canPurchaseRacket(availabilityState);
+  const buyDisabledTitle =
+    availabilityState === "lookup_failed" ? "재고를 확인하지 못했습니다."
+    : availabilityState === "all_rented" ? "현재 전량 대여중이라 구매/대여가 불가합니다. 반납 시 다시 가능합니다."
+    : availabilityState === "sold" ? "판매가 종료된 상품입니다."
+    : canBuy ? undefined : "구매 가능 수량이 없습니다.";
   const marketingBadges = commerceBadgeSpecs(
     {
       isRecommended: racket?.marketing?.isFeatured,
@@ -685,24 +688,18 @@ export default function RacketDetailClient({ racket, stock }: RacketDetailClient
                         variant="highlight_soft"
                         className="min-h-12 w-full whitespace-nowrap px-3 bp-sm:min-h-14"
                         onClick={() => router.push(`/rackets/${racketId}/select-string`)}
-                        disabled={soldOut}
-                        title={
-                          soldOut
-                            ? isAllRented
-                              ? "현재 전량 대여중이라 구매/대여가 불가합니다. 반납 시 다시 가능합니다."
-                              : "판매가 종료된 상품입니다."
-                            : undefined
-                        }
+                        disabled={!canBuy}
+                        title={buyDisabledTitle}
                       >
                         <ShoppingCart className="mr-2 h-4 w-4 shrink-0" />
                         <span className="whitespace-nowrap">
-                          {soldOut ? "구매 불가" : "스트링 선택 후 구매"}
+                          {canBuy ? "스트링 선택 후 구매" : availabilityState === "lookup_failed" ? "재고 확인 실패" : "구매 불가"}
                         </span>
                       </Button>
                     }
                     secondary={
                       racket?.rental?.enabled ? (
-                        soldOut ? (
+                        !canBuy ? (
                           <Button
                             size="tall"
                             variant="secondary"

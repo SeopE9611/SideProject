@@ -272,3 +272,12 @@ test("결제 진행 UI는 기존 NICEPAY 버튼과 확정된 액션을 유지한
   const failure = readFileSync(new URL("../app/checkout/nice/fail/NiceCheckoutFailResult.tsx", import.meta.url), "utf8");
   assert.match(failure, /requiresPaymentCheck\s*\? paymentCheckAction/);
 });
+
+test("NICE 결과 제목과 재결제 방지는 서버 확인 분류를 공유한다", () => {
+  const page = readFileSync(new URL("../app/checkout/nice/fail/page.tsx", import.meta.url), "utf8");
+  const client = readFileSync(new URL("../app/checkout/nice/fail/NiceCheckoutFailResult.tsx", import.meta.url), "utf8");
+  assert.match(page, /async function generateMetadata[\s\S]*getFailureGuide[\s\S]*requiresPaymentCheck \? "결제 결과 확인" : "결제 실패"/);
+  assert.match(page, /function NiceCheckoutFailPage[\s\S]*requiresPaymentCheck \} = getFailureGuide\(sp\.code\)/);
+  assert.match(page, /requiresPaymentCheck: guide\.accent === "warning"/);
+  assert.match(client, /warningMessage="[^"]*반복 결제하지 마시고[^"]*고객센터/);
+});

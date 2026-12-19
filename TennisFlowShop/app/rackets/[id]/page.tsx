@@ -45,7 +45,7 @@ export default async function RacketDetailPage({ params }: { params: Promise<{ i
   // - 두 데이터는 서로 독립적이라 Promise.all 병렬 조회를 유지해 상세 체감 대기 시간을 줄인다.
   const [doc, stock] = await Promise.all([
     getRacketDetailPayload(id, viewer),
-    getRacketActiveCountPayload(id),
+    getRacketActiveCountPayload(id).catch(() => null),
   ]);
 
   if (!doc) {
@@ -62,8 +62,5 @@ export default async function RacketDetailPage({ params }: { params: Promise<{ i
     );
   }
 
-  const qty = Number(stock?.quantity ?? 1);
-  const avail = Number.isFinite(stock?.available) ? Math.max(0, Number(stock?.available)) : 0;
-
-  return <RacketDetailClient racket={doc} stock={{ quantity: qty, available: avail }} />;
+  return <RacketDetailClient racket={doc} stock={stock?.ok ? stock : null} />;
 }

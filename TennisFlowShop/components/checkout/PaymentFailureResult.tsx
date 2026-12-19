@@ -78,7 +78,7 @@ export function PaymentFailureResult({
       >
         <div className="space-y-3 text-ui-body-sm text-muted-foreground">
           {guide.accent === "warning" && warningMessage ? (
-            <p className="rounded-control border border-warning/30 bg-warning/10 p-3 text-warning">
+            <p className="rounded-control border border-warning/30 bg-warning/10 p-3 text-foreground">
               {warningMessage}
             </p>
           ) : null}

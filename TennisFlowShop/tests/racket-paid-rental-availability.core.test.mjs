@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { compileTsModule } from "./helpers/compile-ts-module.mjs";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
@@ -65,4 +66,24 @@ test("transaction retry마다 라켓과 active rental count를 새 snapshot에�
 test("레거시 단품은 available status만 1개로 계산한다", () => {
   assert.equal(calculateRacketAvailability({ status: "available" }, 0).available, 1);
   assert.equal(calculateRacketAvailability({ status: "rented" }, 0).available, 0);
+});
+
+test("라켓 구매 CTA는 정상 가용 재고가 확인된 경우에만 활성화된다", () => {
+  const { getRacketAvailabilityState, canPurchaseRacket } = compileTsModule("lib/badge-style.ts", {
+    "@/lib/order-shipping": {},
+  });
+  const stock = { quantity: 2, available: 2, rentedCount: 0, ready: true };
+  for (const [override, state, canBuy] of [
+    [{ ready: false }, "loading", false],
+    [{ lookupFailed: true }, "lookup_failed", false],
+    [{ available: NaN }, "lookup_failed", false],
+    [{ quantity: 0, available: 0 }, "sold", false],
+    [{ available: 0, rentedCount: 2 }, "all_rented", false],
+    [{ available: 1, rentedCount: 1 }, "low_stock", true],
+    [{}, "purchase_available", true],
+  ]) {
+    const actual = getRacketAvailabilityState({ ...stock, ...override });
+    assert.equal(actual, state);
+    assert.equal(canPurchaseRacket(actual), canBuy);
+  }
 });

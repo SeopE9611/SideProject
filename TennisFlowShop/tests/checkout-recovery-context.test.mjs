@@ -90,7 +90,9 @@ test("warning failure는 주문 내역 확인을 우선하고 일반 failure만 
     new URL("../app/checkout/nice/fail/NiceCheckoutFailResult.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(result, /requiresPaymentCheck[\s\S]*주문 내역 확인/);
+  const page = readFileSync(new URL("../app/checkout/nice/fail/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /const paymentCheckAction = isMember\s*\? \{ label: "주문 내역 확인"/);
+  assert.match(result, /requiresPaymentCheck\s*\? paymentCheckAction/);
   assert.match(result, /readCheckoutRecoveryContext\(sessionStorage\)/);
   assert.match(result, /validateCartCheckoutSelection/);
   assert.match(result, /isCheckoutIntentExpired\(buyNowExpiresAt\)/);

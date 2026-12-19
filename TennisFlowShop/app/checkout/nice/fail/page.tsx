@@ -3,10 +3,6 @@ import NiceCheckoutFailResult from "@/app/checkout/nice/fail/NiceCheckoutFailRes
 
 import type { Metadata } from "next";
 
-export const metadata: Metadata = {
-  title: "결제 실패",
-};
-
 const FAIL_GUIDE_MAP: Record<
   string,
   {
@@ -17,8 +13,7 @@ const FAIL_GUIDE_MAP: Record<
 > = {
   NICE_PAYMENT_STATE_CONFLICT: {
     title: "주문과 결제 상태를 확인해야 해요",
-    description: ["결제 승인 후 주문 또는 취소 상태가 변경되어 결과 확인이 필요합니다.",
-      "다시 결제하지 말고 주문 내역 또는 고객센터에서 먼저 확인해주세요."],
+    description: ["결제 승인 후 주문 또는 취소 상태가 변경되어 결과 확인이 필요합니다."],
     accent: "warning",
   },
   PAYMENT_PROVIDER_DISABLED: {
@@ -74,27 +69,23 @@ const FAIL_GUIDE_MAP: Record<
     title: "승인 후 주문 생성 중 오류가 발생했어요",
     description: [
       "결제 승인은 완료됐지만 주문 생성 단계에서 문제가 발생했어요.",
-      "중복 결제를 피하기 위해 주문 내역 또는 관리자 확인이 필요합니다.",
     ],
     accent: "warning",
   },
   PAYMENT_PROCESSING: {
     title: "결제 처리 결과를 확인하고 있어요",
-    description: ["결제가 진행 중이거나 승인 결과 확인이 필요합니다.",
-      "중복 결제하지 말고 주문 조회 또는 고객센터에서 먼저 확인해주세요."],
+    description: ["결제가 진행 중이거나 승인 결과 확인이 필요합니다."],
     accent: "warning",
   },
   PAYMENT_SESSION_ALREADY_PROCESSING: {
     title: "이미 결제를 처리하고 있어요",
-    description: ["같은 결제를 다시 요청하지 마세요.",
-      "주문 조회 또는 고객센터에서 처리 결과를 확인해주세요."],
+    description: ["현재 진행 중인 결제의 처리 결과를 확인해야 합니다."],
     accent: "warning",
   },
   PAYMENT_PROCESSING_FAILED: {
     title: "결제 처리 결과를 확인해야 해요",
     description: [
       "결제 처리 결과가 아직 명확하게 확정되지 않았어요.",
-      "반복 결제하지 말고 주문 내역 또는 고객센터에서 먼저 확인해주세요.",
     ],
     accent: "warning",
   },
@@ -104,17 +95,26 @@ const FAIL_GUIDE_MAP: Record<
   },
 };
 
-export default async function NiceCheckoutFailPage({
-  searchParams,
-}: {
+type NiceCheckoutFailProps = {
   searchParams: Promise<{ code?: string; message?: string }>;
-}) {
-  const sp = await searchParams;
-  const rawCode = (sp.code || "UNKNOWN").trim().toUpperCase();
-  const code = FAIL_GUIDE_MAP[rawCode] ? rawCode : "UNKNOWN";
+};
+
+function getFailureGuide(value?: string) {
+  const rawCode = (typeof value === "string" ? value : "UNKNOWN").trim().toUpperCase();
+  const code = Object.hasOwn(FAIL_GUIDE_MAP, rawCode) ? rawCode : "UNKNOWN";
   const guide = FAIL_GUIDE_MAP[code];
-  const rawMessage = (sp.message || "").trim();
-  const requiresPaymentCheck = guide.accent === "warning";
+  return { code, guide, requiresPaymentCheck: guide.accent === "warning" };
+}
+
+export async function generateMetadata({ searchParams }: NiceCheckoutFailProps): Promise<Metadata> {
+  const { requiresPaymentCheck } = getFailureGuide((await searchParams).code);
+  return { title: requiresPaymentCheck ? "결제 결과 확인" : "결제 실패" };
+}
+
+export default async function NiceCheckoutFailPage({ searchParams }: NiceCheckoutFailProps) {
+  const sp = await searchParams;
+  const { code, guide, requiresPaymentCheck } = getFailureGuide(sp.code);
+  const rawMessage = typeof sp.message === "string" ? sp.message.trim() : "";
 
   const isMember = requiresPaymentCheck && Boolean(await getCurrentUserId());
   const allowGuestLookup = (process.env.GUEST_ORDER_MODE ?? "on").trim() !== "off" &&

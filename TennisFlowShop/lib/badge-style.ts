@@ -751,10 +751,12 @@ export type RacketAvailabilityState =
   | "all_rented"
   | "sold"
   | "unavailable"
-  | "loading";
+  | "loading"
+  | "lookup_failed";
 
 export function getRacketAvailabilityState(input: {
   ready: boolean;
+  lookupFailed?: boolean;
   quantity: number;
   available: number;
   rentedCount?: number;
@@ -762,7 +764,9 @@ export function getRacketAvailabilityState(input: {
   status?: string | null;
   isVisible?: boolean;
 }): RacketAvailabilityState {
+  if (input.lookupFailed) return "lookup_failed";
   if (!input.ready) return "loading";
+  if (!Number.isFinite(input.quantity) || !Number.isFinite(input.available)) return "lookup_failed";
   const status = String(input.status ?? "").trim().toLowerCase();
   if (status === "sold") return "sold";
   if (status === "rented") return "all_rented";
@@ -773,6 +777,10 @@ export function getRacketAvailabilityState(input: {
   if (input.available <= 0) return (input.rentedCount ?? 0) > 0 ? "all_rented" : "unavailable";
   if (input.available === 1 && input.quantity > 1) return "low_stock";
   return input.rentalEnabled ? "purchase_rental_available" : "purchase_available";
+}
+
+export function canPurchaseRacket(state: RacketAvailabilityState) {
+  return state === "purchase_available" || state === "purchase_rental_available" || state === "low_stock";
 }
 
 const RACKET_CONDITION_META: Record<
@@ -801,6 +809,7 @@ const RACKET_AVAILABILITY_META: Record<
   sold: { label: "판매 완료", tone: "neutral", emphasis: "solid" },
   unavailable: { label: "현재 이용 불가", tone: "neutral", emphasis: "outline" },
   loading: { label: "상태 확인 중", tone: "neutral", emphasis: "outline" },
+  lookup_failed: { label: "재고 확인 실패", tone: "neutral", emphasis: "outline" },
 };
 
 export function racketConditionBadgeSpec(

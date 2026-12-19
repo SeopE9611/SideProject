@@ -105,7 +105,7 @@ test("마이페이지 교체서비스 상세는 연결 참조와 단독 신청�
 test("마이페이지 교체서비스 상세는 미해결 연결의 결제와 입금계좌를 확정하지 않는다", () => {
   assert.match(
     client,
-    /const paymentStatusLabel =[\s\S]*isResolvedOrderLinkedApplication[\s\S]*isResolvedRentalLinkedApplication[\s\S]*isUnresolvedLinkedApplication[\s\S]*\? "결제 상태 확인 중"[\s\S]*getCustomerTransactionPaymentStatusLabel/,
+    /const legacyPaymentStatusLabel =[\s\S]*isResolvedOrderLinkedApplication[\s\S]*isResolvedRentalLinkedApplication[\s\S]*isUnresolvedLinkedApplication[\s\S]*\? "결제 상태 확인 중"[\s\S]*getCustomerTransactionPaymentStatusLabel/,
   );
   assert.match(
     client,
@@ -113,7 +113,7 @@ test("마이페이지 교체서비스 상세는 미해결 연결의 결제와 �
   );
   assert.match(
     client,
-    /shouldShowCustomerBankAccount =[\s\S]*isStandaloneApplication[\s\S]*!isUnresolvedLinkedApplication[\s\S]*totalPrice !== null[\s\S]*totalPrice > 0[\s\S]*isBankTransferMethod[\s\S]*paymentStatusLabel === "입금 확인 대기"/,
+    /shouldShowCustomerBankAccount =[\s\S]*isStandaloneApplication[\s\S]*!isUnresolvedLinkedApplication[\s\S]*totalPrice !== null[\s\S]*totalPrice > 0[\s\S]*isBankTransferMethod[\s\S]*legacyPaymentStatusLabel === "입금 확인 대기"/,
   );
 });
 
@@ -160,4 +160,11 @@ test("마이페이지 교체서비스 상세는 고객 상태 별칭에 맞는 �
     client,
     /const applicationStatusBadgeSpec = getCustomerStringingStatusBadgeSpec\(data\.status\)/,
   );
+});
+
+test("교체서비스 결제 표기는 서버 표시 모델을 우선하고 기존 업무 조건을 보존한다", () => {
+  assert.match(client, /const paymentStatusLabel = data\.paymentLifecycle\s*\? paymentLifecycleLabel\(data\.paymentLifecycle\)\s*:\s*legacyPaymentStatusLabel/);
+  assert.match(client, /lifecycleStatusLabel=\{data\.paymentLifecycle \? paymentStatusLabel : undefined\}/);
+  assert.match(client, /const paymentStatus = legacyPaymentStatusLabel/);
+  assert.match(client, /!data\.paymentLifecycle\?\.needsPaymentCheck[^\n]*\n\s*<ApplicationNiceCheckoutButton/);
 });
