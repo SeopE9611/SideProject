@@ -10,6 +10,7 @@ interface PaymentMethodDetailProps {
   paymentProvider?: string | null;
   easyPayProvider?: string | null;
   paymentStatus?: string | null;
+  lifecycleStatusLabel?: string;
   paymentTid?: string | null;
   paymentCardDisplayName?: string | null;
   paymentCardCompany?: string | null;
@@ -44,6 +45,7 @@ export default function PaymentMethodDetail({
   paymentProvider,
   easyPayProvider,
   paymentStatus,
+  lifecycleStatusLabel,
   paymentTid,
   paymentCardDisplayName,
   paymentCardCompany,
@@ -78,7 +80,7 @@ export default function PaymentMethodDetail({
   const canceledAtLabel = formatApprovedAt(paymentNiceSync?.canceledAt);
   const lastSyncedAtLabel = formatApprovedAt(paymentNiceSync?.lastSyncedAt);
   const shouldShowBankBox = !isPackagePayment && !isTossPayment && !isNicePayment && !!bankInfo;
-  const paymentStatusLabel = paymentStatus ? getMypagePaymentStatusLabel(paymentStatus) : null;
+  const paymentStatusLabel = lifecycleStatusLabel ?? (paymentStatus ? getMypagePaymentStatusLabel(paymentStatus) : null);
 
   return (
     <div className="space-y-2">

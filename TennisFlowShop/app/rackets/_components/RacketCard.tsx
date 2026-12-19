@@ -12,6 +12,7 @@ import { Briefcase, Eye, ShoppingCart } from "lucide-react";
 import useSWR from "swr";
 import { racketBrandLabel } from "@/lib/constants";
 import {
+  canPurchaseRacket,
   commerceBadgeSpecs,
   getRacketAvailabilityState,
 } from "@/lib/badge-style";
@@ -22,7 +23,14 @@ const RentDialog = dynamic(() => import("@/app/rackets/[id]/_components/RentDial
   loading: () => null,
 });
 
-const fetcher = (url: string) => fetch(url, { credentials: "include" }).then((r) => r.json());
+async function fetchAvailability(url: string) {
+  const response = await fetch(url, { credentials: "include" });
+  const data = response.ok ? await response.json() : null;
+  if (data?.ok !== true || !Number.isFinite(data.quantity) || !Number.isFinite(data.available)) {
+    throw new Error("라켓 재고를 확인하지 못했습니다.");
+  }
+  return data;
+}
 
 type RacketItem = {
   id: string;
@@ -56,76 +64,40 @@ type Props = {
   isApplyFlow?: boolean;
 };
 
-function useRacketAvailability(id: string) {
-  const { data } = useSWR<{
-    ok: boolean;
-    count: number;
-    quantity: number;
-    available: number;
-  }>(`/api/rentals/active-count/${id}`, fetcher, { dedupingInterval: 5000 });
+function useRacketAvailability(id: string, rentalEnabled?: boolean) {
+  const { data, error } = useSWR<{ quantity: number; available: number }>(
+    `/api/rentals/active-count/${id}`, fetchAvailability, { dedupingInterval: 5000 },
+  );
 
-  // qty: 보유 수량, count: 대여중 수량, avail: 현재 가용(보유 - 대여중)
-  const qty = Number(data?.quantity ?? 1);
-  const count = Number(data?.count ?? 0);
-
-  const availRaw = data?.available;
-  const avail = Number.isFinite(availRaw)
-    ? Math.max(0, Number(availRaw))
-    : Math.max(0, qty - count);
-
-  const rentedCount = Math.min(qty, Math.max(0, count));
-  const isSold = qty <= 0; // 판매 완료(보유 0)
-  const isAllRented = !isSold && avail <= 0 && rentedCount > 0; // 전량 대여중
-
-  return {
-    qty,
-    count,
-    avail,
-    rentedCount,
-    isSold,
-    isAllRented,
+  const quantity = data?.quantity ?? 0;
+  const available = data?.available ?? 0;
+  return getRacketAvailabilityState({
     ready: data !== undefined,
-  };
-}
-
-type RacketAvailabilityState = ReturnType<typeof useRacketAvailability>;
-
-type RacketAvailBadgeProps = Pick<
-  RacketAvailabilityState,
-  "qty" | "avail" | "rentedCount" | "isSold" | "isAllRented" | "ready"
-> & { rentalEnabled?: boolean };
-
-function RacketAvailBadge({
-  qty,
-  avail,
-  rentedCount,
-  ready,
-  rentalEnabled,
-}: RacketAvailBadgeProps) {
-  const state = getRacketAvailabilityState({
-    ready,
-    quantity: qty,
-    available: avail,
-    rentedCount,
+    lookupFailed: Boolean(error),
+    quantity,
+    available,
+    rentedCount: Math.max(0, quantity - available),
     rentalEnabled,
   });
-  return <RacketBadge kind="availability" state={state} />;
 }
 
 const RacketCard = React.memo(
   function RacketCard({ racket, viewMode, brandLabel, isApplyFlow = false }: Props) {
-    const availability = useRacketAvailability(racket.id);
-    const { avail, isSold, ready } = availability;
-    const canBuy = ready ? !isSold && avail > 0 : true; // 로딩 중엔 일단 true(서버에서 최종 검증)
-    const canRent = racket.rental?.enabled ? (ready ? !isSold && avail > 0 : true) : false;
-    const buyDisabledTitle = !canBuy
-      ? isSold
-        ? "판매가 종료된 상품입니다."
-        : "현재 전량 대여중이라 구매가 불가합니다."
-      : undefined;
+    const availability = useRacketAvailability(racket.id, racket.rental?.enabled);
+    const canBuy = canPurchaseRacket(availability);
+    const isSold = availability === "sold";
+    const canRent = Boolean(racket.rental?.enabled && (availability === "loading" || canBuy));
+    const buyDisabledTitle =
+      availability === "loading" ? "재고를 확인하고 있습니다."
+      : availability === "lookup_failed" ? "재고를 확인하지 못했습니다."
+      : availability === "sold" ? "판매가 종료된 상품입니다."
+      : availability === "all_rented" ? "현재 전량 대여중이라 구매가 불가합니다."
+      : canBuy ? undefined : "구매 가능 수량이 없습니다.";
     const rentDisabledTitle = !canRent
       ? racket.rental?.enabled
-        ? isSold
+        ? availability === "lookup_failed"
+          ? "재고를 확인하지 못했습니다."
+          : isSold
           ? "판매가 종료된 상품입니다."
           : "현재 전량 대여중이라 대여가 불가합니다."
         : "대여 불가 상태입니다"
@@ -205,7 +177,7 @@ const RacketCard = React.memo(
       ) : (
         <Button size="sm" className={disabledButtonClassName} disabled title={buyDisabledTitle}>
           <ShoppingCart className={iconClassName} />
-          구매 불가
+          {availability === "loading" ? "재고 확인 중" : availability === "lookup_failed" ? "재고 확인 실패" : "구매 불가"}
         </Button>
       );
       const rentButton =
@@ -294,7 +266,7 @@ const RacketCard = React.memo(
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           {ratingBadge}
           <RacketBadge kind="condition" state={racket.condition} />
-          <RacketAvailBadge {...availability} rentalEnabled={racket.rental?.enabled} />
+          <RacketBadge kind="availability" state={availability} />
         </div>
       </div>
     );

@@ -25,7 +25,8 @@ import {
   useUnsavedChangesGuard,
 } from "@/lib/hooks/useUnsavedChangesGuard";
 import { showErrorToast } from "@/lib/toast";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 interface CancelStringingDialogProps {
   open: boolean;
@@ -54,6 +55,7 @@ const CancelStringingDialog = ({
 }: CancelStringingDialogProps) => {
   const trigger = useRef<HTMLElement | null>(null);
   const confirming = useRef(false);
+  const overlayPressed = useRef(false);
   // 로컬 상태: 사유 선택값, 기타 입력값
   const [selectedReason, setSelectedReason] = useState<string | undefined>();
   const [otherReason, setOtherReason] = useState("");
@@ -75,11 +77,21 @@ const CancelStringingDialog = ({
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) return onOpenChange(true);
     if (isSubmitting || confirming.current) return;
-    if (!isDirty) return onOpenChange(false);
-    const ok = window.confirm(UNSAVED_CHANGES_MESSAGE);
-    if (!ok) return; // 닫기 취소
-    onOpenChange(false);
+    if (isDirty && !window.confirm(UNSAVED_CHANGES_MESSAGE)) return;
+
+    const previousTrigger = trigger.current;
+    trigger.current = null;
+    flushSync(() => onOpenChange(false));
+    if (previousTrigger?.isConnected) previousTrigger.focus({ preventScroll: true });
   };
+
+  useLayoutEffect(() => {
+    if (open) return;
+    const previousTrigger = trigger.current;
+    trigger.current = null;
+    overlayPressed.current = false;
+    if (previousTrigger?.isConnected) previousTrigger.focus({ preventScroll: true });
+  }, [open]);
 
   // 모달이 닫힐 때마다 선택값 초기화
   useEffect(() => {
@@ -122,76 +134,96 @@ const CancelStringingDialog = ({
     }
   };
 
+  if (!open) return null;
+
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent
-        onOpenAutoFocus={() => { trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
-        onCloseAutoFocus={(event) => {
-          if (trigger.current?.isConnected) {
-            event.preventDefault();
-            trigger.current.focus({ preventScroll: true });
-          }
+    <Dialog open onOpenChange={handleOpenChange}>
+      <div
+        onPointerDownCapture={(event) => {
+          overlayPressed.current =
+            event.pointerType !== "touch" &&
+            event.button === 0 &&
+            !event.ctrlKey &&
+            event.target instanceof Element &&
+            event.target.matches('[data-slot="dialog-overlay"]');
         }}
-        onPointerDownOutside={(event) => {
-          if (event.detail.originalEvent.pointerType === "touch" || isSubmitting) event.preventDefault();
+        onClickCapture={(event) => {
+          const pressedOverlay = overlayPressed.current;
+          overlayPressed.current = false;
+          if (!pressedOverlay || !(event.target instanceof Element) ||
+              !event.target.matches('[data-slot="dialog-overlay"]')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          handleOpenChange(false);
         }}
       >
-        <DialogHeader>
-          <DialogTitle>신청 취소 요청</DialogTitle>
-          <DialogDescription>취소 사유를 선택해 주세요. 접수 후 기존 취소 절차에 따라 처리됩니다.</DialogDescription>
-        </DialogHeader>
+        <DialogContent
+          onOpenAutoFocus={() => {
+            trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          }}
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          onPointerDownOutside={(event) => {
+            // 클릭이 끝날 때까지 오버레이를 유지해 배경 버튼 실행을 막습니다.
+            event.preventDefault();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>신청 취소 요청</DialogTitle>
+            <DialogDescription>취소 사유를 선택해 주세요. 접수 후 기존 취소 절차에 따라 처리됩니다.</DialogDescription>
+          </DialogHeader>
 
-        {/* 사유 선택 */}
-        <div className="space-y-2 py-4">
-          <Label>취소 사유</Label>
-          <Select value={selectedReason} onValueChange={setSelectedReason}>
-            <SelectTrigger>
-              <SelectValue placeholder="사유 선택" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="단순 변심">단순 변심</SelectItem>
-              <SelectItem value="상품 정보와 다름">상품 정보와 다름</SelectItem>
-              <SelectItem value="배송 지연">배송 지연</SelectItem>
-              <SelectItem value="다른 상품으로 대체">다른 상품으로 대체</SelectItem>
-              <SelectItem value="기타">기타</SelectItem>
-            </SelectContent>
-          </Select>
+          {/* 사유 선택 */}
+          <div className="space-y-2 py-4">
+            <Label>취소 사유</Label>
+            <Select value={selectedReason} onValueChange={setSelectedReason}>
+              <SelectTrigger>
+                <SelectValue placeholder="사유 선택" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="단순 변심">단순 변심</SelectItem>
+                <SelectItem value="상품 정보와 다름">상품 정보와 다름</SelectItem>
+                <SelectItem value="배송 지연">배송 지연</SelectItem>
+                <SelectItem value="다른 상품으로 대체">다른 상품으로 대체</SelectItem>
+                <SelectItem value="기타">기타</SelectItem>
+              </SelectContent>
+            </Select>
 
-          {selectedReason === "기타" && (
-            <Textarea
-              className="mt-2"
-              placeholder="기타 사유를 입력해주세요"
-              value={otherReason}
-              onChange={(e) => setOtherReason(e.target.value)}
-            />
-          )}
-          {needsRefundAccount ? (
-            <RefundAccountFields
-              bank={refundBank}
-              account={refundAccount}
-              holder={refundHolder}
-              onBankChange={setRefundBank}
-              onAccountChange={setRefundAccount}
-              onHolderChange={setRefundHolder}
-              description="취소 승인 시 환불에 사용할 계좌입니다."
-              disabled={isSubmitting}
-            />
-          ) : (
-            <div className="rounded-md border border-border/60 bg-muted/30 p-3 text-ui-body-sm text-muted-foreground">
-              {noRefundAccountMessage}
-            </div>
-          )}
-        </div>
+            {selectedReason === "기타" && (
+              <Textarea
+                className="mt-2"
+                placeholder="기타 사유를 입력해주세요"
+                value={otherReason}
+                onChange={(e) => setOtherReason(e.target.value)}
+              />
+            )}
+            {needsRefundAccount ? (
+              <RefundAccountFields
+                bank={refundBank}
+                account={refundAccount}
+                holder={refundHolder}
+                onBankChange={setRefundBank}
+                onAccountChange={setRefundAccount}
+                onHolderChange={setRefundHolder}
+                description="취소 승인 시 환불에 사용할 계좌입니다."
+                disabled={isSubmitting}
+              />
+            ) : (
+              <div className="rounded-md border border-border/60 bg-muted/30 p-3 text-ui-body-sm text-muted-foreground">
+                {noRefundAccountMessage}
+              </div>
+            )}
+          </div>
 
-        <DialogFooter>
-          <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={isSubmitting}>
-            돌아가기
-          </Button>
-          <Button variant="destructive" onClick={handleSubmit} disabled={isSubmitting}>
-            {isSubmitting ? "요청 처리 중..." : "취소 요청하기"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={isSubmitting}>
+              돌아가기
+            </Button>
+            <Button variant="destructive" onClick={handleSubmit} disabled={isSubmitting}>
+              {isSubmitting ? "요청 처리 중..." : "취소 요청하기"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </div>
     </Dialog>
   );
 };

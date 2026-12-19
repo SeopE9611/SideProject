@@ -1,5 +1,6 @@
 "use client";
 
+import { paymentLifecycleLabel } from "@/lib/payments/payment-lifecycle-presentation";
 import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
 import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
 import { PaymentDeadline } from "@/components/payments/PaymentDeadline";
@@ -1196,7 +1197,7 @@ export default function StringingApplicationDetailClient({
           : isUnresolvedLinkedApplication
             ? "연결 결제 확인 필요"
             : "단독 신청서 결제";
-  const paymentStatusLabel = packageApplied
+  const legacyPaymentStatusLabel = packageApplied
     ? "결제 불필요"
     : isResolvedOrderLinkedApplication && linkedOrderSummary
       ? getCustomerTransactionPaymentStatusLabel({
@@ -1220,6 +1221,9 @@ export default function StringingApplicationDetailClient({
               paymentProvider: applicationPaymentProvider,
               totalPrice,
             });
+  const paymentStatusLabel = data.paymentLifecycle
+    ? paymentLifecycleLabel(data.paymentLifecycle)
+    : legacyPaymentStatusLabel;
   const serviceAmount = totalPrice;
   const transactionPaymentAmount = packageApplied
     ? null
@@ -1248,7 +1252,7 @@ export default function StringingApplicationDetailClient({
         : transactionPaymentAmount === null
           ? "금액 확인 중"
           : `${transactionPaymentAmount.toLocaleString()}원`;
-  const paymentStatus = paymentStatusLabel;
+  const paymentStatus = legacyPaymentStatusLabel;
   const linkedPaymentContextLabel = paymentContextLabel;
   const applicationStatusLabel = getCustomerApplicationStatusLabel(data.status);
   const applicationStatusBadgeSpec = getCustomerStringingStatusBadgeSpec(data.status);
@@ -1406,7 +1410,7 @@ export default function StringingApplicationDetailClient({
     totalPrice !== null &&
     totalPrice > 0 &&
     isBankTransferMethod(paymentMethodForDisplay) &&
-    paymentStatusLabel === "입금 확인 대기";
+    legacyPaymentStatusLabel === "입금 확인 대기";
 
   // 관리자용 취소 요청 정보 (주문 상세와 동일 패턴)
   const cancelInfo = buildAdminCancelRequestView(data.cancelRequest, "application");
@@ -1682,7 +1686,7 @@ export default function StringingApplicationDetailClient({
           actions={
             <>
               {data.niceCheckout?.paymentDeadline && !readOnly ? <PaymentDeadline key={data.niceCheckout.paymentDeadline.expiresAt} {...data.niceCheckout.paymentDeadline} /> : null}
-              {!readOnly && (data.niceCheckout?.state === "available" || data.niceCheckout?.state === "visit_required") && data.niceCheckout.amount !== null && (
+              {!readOnly && !data.paymentLifecycle?.needsPaymentCheck && (data.niceCheckout?.state === "available" || data.niceCheckout?.state === "visit_required") && data.niceCheckout.amount !== null && (
                 <ApplicationNiceCheckoutButton key={data.id} applicationId={data.id}
                   payableAmount={data.niceCheckout.amount} readyAttemptId={data.niceCheckout.readyAttemptId}
                   visit={data.niceCheckout.visit} visitChangeRequired={data.niceCheckout.state === "visit_required"} onVisitChanged={() => void mutate()} />
@@ -3390,6 +3394,7 @@ export default function StringingApplicationDetailClient({
                                 paymentProvider={linkedPayment?.provider}
                                 easyPayProvider={linkedPayment?.easyPayProvider}
                                 paymentStatus={paymentStatus}
+                                lifecycleStatusLabel={data.paymentLifecycle ? paymentStatusLabel : undefined}
                                 paymentTid={linkedPayment?.tid}
                                 paymentCardDisplayName={linkedPayment?.cardDisplayName}
                                 paymentCardCompany={linkedPayment?.cardCompany}
