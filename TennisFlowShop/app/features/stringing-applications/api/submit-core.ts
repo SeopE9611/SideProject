@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import type { ClientSession, Db, Document, ObjectId } from "mongodb";
 import { ObjectId as MongoObjectId } from "mongodb";
 
+import {
+  finalizeMemberIntent, getMemberIntentMode, intentError, isMemberIntentId, readMemberIntent,
+} from "@/app/features/stringing-applications/api/member-submission-intent";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import {
   applyPackageToServiceFee,
@@ -52,6 +55,7 @@ export async function saveStringingParentOrder(
 export type StringingApplicationInput = {
   applicationId?: string;
   niceSubmissionKey?: string;
+  niceSubmissionIntentId?: string;
   niceSubmissionOwner?: string;
   recoverNiceSubmission?: boolean;
   orderId?: string;
@@ -266,6 +270,40 @@ export async function submitStringingApplicationCore({
     lines,
   } = input;
 
+  const hashSubmissionRequest = () => createHash("sha256").update(JSON.stringify([
+    name, phone, email, shippingInfo, racketType, stringTypes, customStringName, preferredDate, preferredTime,
+    requirements, packageOptOut, paymentMethod, selectedGauge, selectedColor, selectedColorLabel, selectedColorHex,
+    selectedColorImage, lines,
+  ])).digest("hex");
+  let memberIntent: Awaited<ReturnType<typeof readMemberIntent>> | undefined;
+  if (input.niceSubmissionIntentId !== undefined) {
+    if (!userId) throw intentError("MEMBER_REQUIRED", "로그인 후 이용해 주세요.", 401);
+    if (input.niceSubmissionOwner !== `member:${userId}`) {
+      throw intentError("OWNER_CHANGED", "로그인 상태를 다시 확인해 주세요.", 403);
+    }
+    if (!isMemberIntentId(input.niceSubmissionIntentId) || bodyAppId !== undefined ||
+        orderId || rentalId || input.niceSubmissionKey !== undefined || input.recoverNiceSubmission ||
+        paymentMethod !== "nicepay") {
+      throw intentError("INVALID_INTENT", "단독 카드 신청 의도를 확인해 주세요.", 400);
+    }
+    memberIntent = await readMemberIntent(db, userId, new MongoObjectId(input.niceSubmissionIntentId), session);
+    if (memberIntent.status === "submitted") {
+      if (memberIntent.requestHash !== hashSubmissionRequest() || !memberIntent.applicationId?.equals(memberIntent._id)) {
+        throw intentError("INTENT_CONFLICT", "이미 저장된 신청과 요청이 다릅니다.");
+      }
+      const saved = await db.collection("stringing_applications").findOne({
+        _id: memberIntent.applicationId, userId, niceSubmissionIntentId: memberIntent._id,
+        orderId: null, rentalId: null, paymentMethod: "nicepay", status: { $ne: "draft" },
+      }, { session, projection: { _id: 1 } });
+      if (!saved) throw intentError("INTENT_CONFLICT", "저장된 신청을 확인할 수 없습니다.");
+      return { applicationId: saved._id, orderObjectId: null, rentalObjectId: null, stringingSubmitted: true, replayed: true };
+    }
+    if (memberIntent.status !== "editing") throw intentError("INTENT_CONFLICT", "종료된 신청 의도입니다.");
+    if (await getMemberIntentMode(db, session) !== "enabled") {
+      throw intentError("INTENT_DISABLED", "새 카드 신청을 저장할 수 없습니다.", 503);
+    }
+  }
+
   let niceSubmission: { id: ObjectId; hash: string; requestHash: string } | undefined;
   if (input.niceSubmissionKey !== undefined || input.recoverNiceSubmission) {
     const key = input.niceSubmissionKey;
@@ -278,11 +316,7 @@ export async function submitStringingApplicationCore({
       throw Object.assign(new Error("현재 로그인 상태를 다시 확인해주세요."), { status: 403 });
     }
     const hash = createHash("sha256").update(`stringing-nice:${key}`).digest("hex");
-    const requestHash = createHash("sha256").update(JSON.stringify([
-      name, phone, email, shippingInfo, racketType, stringTypes, customStringName, preferredDate, preferredTime,
-      requirements, packageOptOut, paymentMethod, selectedGauge, selectedColor, selectedColorLabel, selectedColorHex,
-      selectedColorImage, lines,
-    ])).digest("hex");
+    const requestHash = hashSubmissionRequest();
     niceSubmission = { id: new MongoObjectId(hash.slice(0, 24)), hash, requestHash };
     const saved = await db.collection("stringing_applications").findOne({
       _id: niceSubmission.id, niceSubmissionKeyHash: hash, orderId: null, rentalId: null,
@@ -435,7 +469,7 @@ export async function submitStringingApplicationCore({
   )) {
     throw Object.assign(new Error("이미 제출되었거나 변경된 신청서입니다."), { status: 409 });
   }
-  const applicationId: ObjectId = canonicalApplication?._id ?? bodyApplicationObjectId ?? niceSubmission?.id ?? new MongoObjectId();
+  const applicationId: ObjectId = canonicalApplication?._id ?? bodyApplicationObjectId ?? niceSubmission?.id ?? memberIntent?._id ?? new MongoObjectId();
   const targetId = applicationId;
   if (canonicalApplication) {
     const claimed = await db.collection("stringing_applications").updateOne({
@@ -577,8 +611,14 @@ export async function submitStringingApplicationCore({
         ? "nicepay"
         : "bank_transfer"
       : null;
-  if (niceSubmission && standalonePaymentMethod !== "nicepay") {
+  if ((niceSubmission || memberIntent) && standalonePaymentMethod !== "nicepay") {
     throw Object.assign(new Error("적용할 결제수단을 다시 확인해주세요."), { status: 409 });
+  }
+  if (memberIntent && (!Number.isSafeInteger(totalPrice) || totalPrice <= 0)) {
+    throw intentError("INTENT_CONFLICT", "카드로 결제할 서비스 금액을 확인해 주세요.");
+  }
+  if (userId && standalonePaymentMethod === "nicepay" && !memberIntent && await getMemberIntentMode(db, session) !== "legacy") {
+    throw intentError("INTENT_REQUIRED", "최신 신청 상태를 확인하고 새 카드 신청을 시작해 주세요.");
   }
   const standalonePaymentInfo = standalonePaymentMethod
     ? {
@@ -979,13 +1019,19 @@ export async function submitStringingApplicationCore({
     }
   }
 
+  if (memberIntent) await finalizeMemberIntent(db, memberIntent, targetId, hashSubmissionRequest(), session);
   const updateResult = await db.collection("stringing_applications").updateOne(
-    { _id: targetId, ...(niceSubmission ? { niceSubmissionKeyHash: niceSubmission.hash, submittedAt: { $exists: false } } : {}) },
+    {
+      _id: targetId,
+      ...(niceSubmission ? { niceSubmissionKeyHash: niceSubmission.hash, submittedAt: { $exists: false } } : {}),
+      ...(memberIntent ? { niceSubmissionIntentId: memberIntent._id, submittedAt: { $exists: false } } : {}),
+    },
     {
       $unset: { expireAt: "" },
       $set: updateDoc,
       $setOnInsert: {
         createdAt: new Date(), servicePaid: false,
+        ...(memberIntent ? { niceSubmissionIntentId: memberIntent._id } : {}),
         ...(niceSubmission ? { niceSubmissionKeyHash: niceSubmission.hash, niceSubmissionRequestHash: niceSubmission.requestHash } : {}),
         ...(standalonePaymentMethod === "nicepay" && !packageApplied
           ? {

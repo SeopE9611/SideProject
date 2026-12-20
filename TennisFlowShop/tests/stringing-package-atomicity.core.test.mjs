@@ -17,14 +17,14 @@ test.mock.method(globalThis, "fetch", blockLive);
 test.mock.method(Socket.prototype, "connect", blockLive);
 test.after(() => assert.equal(liveAttempts, 0));
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-function load(path, stubs = {}) {
+function load(path, stubs = {}, env = {}) {
   const { outputText } = ts.transpileModule(read(path), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
   const compiledModule = { exports: {} };
   vm.runInNewContext(`(function(require,module,exports){${outputText}\n})`, {
     Response, Request, URL, URLSearchParams, Date, console: { error() {}, warn() {}, log() {} },
-    process: { env: { NICEPAY_CLIENT_KEY: "synthetic", NICEPAY_SECRET_KEY: "synthetic" } },
+    process: { env: { NICEPAY_CLIENT_KEY: "synthetic", NICEPAY_SECRET_KEY: "synthetic", ...env } },
   })((id) => {
     assert.ok(Object.hasOwn(stubs, id), `unstubbed dependency: ${id}`);
     return stubs[id];
@@ -245,10 +245,16 @@ function handlers(m) {
     },
   }));
 }
-function submit(m) {
+const memberIntentPath = "app/features/stringing-applications/api/member-submission-intent.ts";
+const memberIntentImport = "@/app/features/stringing-applications/api/member-submission-intent";
+const loadMemberIntent = (enabled = false) => load(memberIntentPath, { mongodb: { ObjectId } },
+  { STRINGING_MEMBER_INTENTS_ENABLED: String(enabled) });
+
+function submit(m, memberIntents = loadMemberIntent()) {
   const path = "app/features/stringing-applications/api/submit-core.ts";
   return load(path, stubImports(path, {
     mongodb: { ObjectId }, "node:crypto": { createHash },
+    [memberIntentImport]: memberIntents,
     "@/lib/orders/cancel-write-guard": load("lib/orders/cancel-write-guard.ts", {
       "@/lib/orders/cancel-finalization": load("lib/orders/cancel-finalization.ts"),
       "@/lib/status/flow-status": load("lib/status/flow-status.ts"),
@@ -256,7 +262,11 @@ function submit(m) {
     "@/app/features/stringing-applications/lib/collection": { normalizeCollection: (v) => v },
     "@/app/features/stringing-applications/lib/package-pricing": load("app/features/stringing-applications/lib/package-pricing.ts"),
     "@/app/features/stringing-applications/lib/slotEngine": { ...slotEngine, loadStringingSettings: async () => ({}), resolveDaySchedule: () => ({ interval: 30 }) },
-    "@/app/features/stringing-applications/lib/visitReservationGuard": { guardVisitReservation: async (p) => { assert.ok(p.session.inTransaction()); m.slots.push(p); } },
+    "@/app/features/stringing-applications/lib/visitReservationGuard": { guardVisitReservation: async (p) => {
+      assert.ok(p.session.inTransaction());
+      if (m.slotUnavailable) throw Object.assign(new Error("VISIT_SLOT_UNAVAILABLE"), { status: 409, code: "VISIT_SLOT_UNAVAILABLE" });
+      m.slots.push(p);
+    } },
     "@/lib/passes.service": passes,
     "@/lib/pricing": { calcStringingTotal: async () => 10000, calcStringingMountingFeeByProductId: async () => 10000 },
     "@/lib/portfolio-demo/interactive.server": { shouldPreservePortfolioDemoInventory: () => false },
@@ -1102,6 +1112,130 @@ test("재요청 키는 저장된 카드 신청을 재사용하고 다른 계정�
     paymentMethod: "nicepay", niceSubmissionKey: "47e38152-f836-4b15-a4d7-62477be81233", recoverNiceSubmission: true,
   } });
   assert.equal(String(guestReplay.applicationId), String(other.applicationId));
+});
+
+test("회원 신청 의도 API는 인증·출처·계정 전환을 검증하고 조회 중 생성하지 않는다", async () => {
+  const m = model({ stringing_nice_intent_heads: [{ _id: "policy", version: 1 }] });
+  const intents = loadMemberIntent(true);
+  let currentUser = null;
+  const endpoint = load("app/api/applications/stringing/intents/route.ts", {
+    [memberIntentImport]: intents,
+    "@/lib/auth.utils": { verifyAccessToken: () => currentUser ? { sub: String(currentUser) } : null },
+    "@/lib/mongodb": { getDb: async () => m.db },
+    mongodb: { ObjectId }, "next/headers": { cookies: async () => ({ get: () => ({ value: "fixture" }) }) },
+    "next/server": { NextResponse: Response },
+  });
+  const url = "https://synthetic.invalid/api/applications/stringing/intents";
+  const owner = `member:${userId}`;
+  const post = (data, origin = "https://synthetic.invalid") => endpoint.POST(new Request(url, {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(data),
+  }));
+  assert.equal((await post({ owner, expectedVersion: 0 })).status, 401);
+  currentUser = userId;
+  assert.equal((await post({ owner, expectedVersion: 0 }, "https://other.invalid")).status, 403);
+  assert.equal((await post({ owner, expectedVersion: -1 })).status, 400);
+  const initial = await (await endpoint.GET(new Request(url))).json();
+  assert.equal(initial.version, 0);
+  assert.equal(initial.intent, null);
+  assert.equal(m.data.stringing_nice_intent_heads.length, 1);
+  const created = await post({ owner, expectedVersion: 0 });
+  assert.equal(created.status, 201);
+  const first = await created.json();
+  assert.equal((await post({ owner, expectedVersion: 0 })).status, 200);
+  currentUser = new ObjectId();
+  assert.equal((await endpoint.GET(new Request(`${url}?intentId=${first.intent.id}`))).status, 404);
+  assert.equal((await post({ owner, expectedVersion: first.version })).status, 403);
+});
+
+test("회원 카드 의도는 다른 기기의 시작 경쟁과 제출 재전송을 한 신청으로 수렴시킨다", async () => {
+  const m = model(seed(false));
+  const service = loadMemberIntent(true);
+  const run = submit(m, service);
+  const card = { ...input, applicationId: undefined, paymentMethod: "nicepay", packageOptOut: true };
+  const legacyKey = "47e38152-f836-4b15-a4d7-62477be81234";
+  const legacy = await submit(m)({ db: m.db, userId, input: { ...card, niceSubmissionKey: legacyKey } });
+  m.data.stringing_nice_intent_heads = [{ _id: "policy", version: 1 }];
+  await assert.rejects(run({ db: m.db, userId, input: card }), { code: "INTENT_REQUIRED" });
+  await assert.rejects(run({ db: m.db, userId, input: {
+    ...card, niceSubmissionKey: "47e38152-f836-4b15-a4d7-62477be81235",
+  } }), { code: "INTENT_REQUIRED" });
+  await assert.rejects(run({ db: m.db, userId, input: {
+    ...card, applicationId: String(appId),
+  } }), { status: 409 });
+  assert.equal(String((await run({ db: m.db, userId, input: { ...card, niceSubmissionKey: legacyKey } })).applicationId),
+    String(legacy.applicationId));
+  assert.equal(String((await run({ db: m.db, userId, input: {
+    ...card, niceSubmissionKey: legacyKey, recoverNiceSubmission: true,
+  } })).applicationId), String(legacy.applicationId));
+
+  const [first, rival] = await Promise.all([
+    service.startMemberIntent(m.db, userId, 0), service.startMemberIntent(m.db, userId, 0),
+  ]);
+  assert.equal(first.intent.id, rival.intent.id);
+  assert.equal(Number(first.started) + Number(rival.started), 1);
+  assert.equal((await service.startMemberIntent(m.db, userId, 0)).intent.id, first.intent.id);
+  const fields = { ...card, niceSubmissionIntentId: first.intent.id, niceSubmissionOwner: `member:${userId}` };
+  await assert.rejects(run({ db: m.db, userId: null, input: fields }), { status: 401 });
+  const otherUser = new ObjectId();
+  await assert.rejects(run({ db: m.db, userId: otherUser, input: {
+    ...fields, niceSubmissionOwner: `member:${otherUser}`,
+  } }), { status: 404 });
+  const [saved, replayed] = await Promise.all([
+    run({ db: m.db, userId, input: fields }), run({ db: m.db, userId, input: fields }),
+  ]);
+  assert.equal(String(saved.applicationId), String(replayed.applicationId));
+  assert.equal(Number(Boolean(saved.replayed)) + Number(Boolean(replayed.replayed)), 1);
+  await assert.rejects(run({ db: m.db, userId, input: { ...fields, requirements: "changed" } }), { status: 409 });
+  const stale = await service.startMemberIntent(m.db, userId, first.version);
+  assert.equal(stale.started, false);
+  assert.equal(stale.intent.status, "submitted");
+  const next = await service.startMemberIntent(m.db, userId, stale.version);
+  const nextFields = { ...fields, niceSubmissionIntentId: next.intent.id };
+
+  const appA = m.data.stringing_applications.find((record) => record._id.equals(saved.applicationId));
+  appA.nicePaymentAttempt = { status: "approval_unknown" };
+  const appB = await run({ db: m.db, userId, input: nextFields });
+  assert.notEqual(String(appB.applicationId), String(saved.applicationId));
+  assert.equal(m.data.stringing_applications.find((record) => record._id.equals(saved.applicationId)).nicePaymentAttempt.status, "approval_unknown");
+  assert.equal((await service.readMemberIntentState(m.db, userId, new ObjectId(first.intent.id))).intent.applicationId, String(saved.applicationId));
+
+  const paused = loadMemberIntent();
+  assert.equal(await paused.getMemberIntentMode(m.db), "paused");
+  await assert.rejects(submit(m, paused)({ db: m.db, userId, input: card }), { code: "INTENT_REQUIRED" });
+  assert.equal((await submit(m, paused)({ db: m.db, userId, input: fields })).replayed, true);
+  assert.ok(await run({ db: m.db, userId: null, input: card }));
+  assert.ok(await run({ db: m.db, userId, input: { ...card, paymentMethod: "bank_transfer" } }));
+  assert.ok(await run({ db: m.db, userId, input: { ...card, packageOptOut: false } }));
+
+  const latest = await service.readMemberIntentState(m.db, userId);
+  const draft = await service.startMemberIntent(m.db, userId, latest.version);
+  m.data.stringing_nice_submission_intents.find((intent) => String(intent._id) === draft.intent.id).status = "discarded";
+  await assert.rejects(run({ db: m.db, userId, input: {
+    ...fields, niceSubmissionIntentId: draft.intent.id,
+  } }), { code: "INTENT_CONFLICT" });
+});
+
+test("방문 슬롯과 신청서 저장 실패에서 회원 의도 확정이 함께 롤백된다", async () => {
+  const m = model({ stringing_nice_intent_heads: [{ _id: "policy", version: 1 }] });
+  const service = loadMemberIntent(true);
+  const run = submit(m, service);
+  const current = await service.startMemberIntent(m.db, userId, 0);
+  const fields = { ...input, applicationId: undefined, paymentMethod: "nicepay", packageOptOut: true,
+    niceSubmissionIntentId: current.intent.id, niceSubmissionOwner: `member:${userId}`,
+    shippingInfo: { collectionMethod: "visit" }, preferredDate: "2099-04-01", preferredTime: "11:00" };
+  m.slotUnavailable = true;
+  await assert.rejects(run({ db: m.db, userId, input: fields }), { code: "VISIT_SLOT_UNAVAILABLE" });
+  m.slotUnavailable = false;
+  m.fail = (name) => name === "stringing_applications";
+  await assert.rejects(run({ db: m.db, userId, input: fields }), /SYNTHETIC_WRITE_FAILURE/);
+  const state = await service.readMemberIntentState(m.db, userId);
+  assert.equal(state.intent.status, "editing");
+  assert.equal(state.intent.applicationId, null);
+  assert.equal(state.version, current.version);
+  assert.equal(m.data.stringing_applications?.length ?? 0, 0);
+  m.fail = null;
+  const saved = await run({ db: m.db, userId, input: fields });
+  assert.equal((await service.readMemberIntentState(m.db, userId)).intent.applicationId, String(saved.applicationId));
 });
 
 test("만료·Prepare·늦은 Return 경합에서 이전 결제 시도는 승인되지 않는다", async () => {
