@@ -1,7 +1,7 @@
 import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
 import { PaymentDeadline } from "@/components/payments/PaymentDeadline";
-import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
-import { PAYMENT_MESSAGES, stringingCheckoutLabel } from "@/app/services/apply/_components/stringing-payment-copy";
+import { resolvePaymentLifecycle, type PaymentLifecycleInput } from "@/lib/payments/payment-lifecycle-view";
+import { stringingCheckoutCheckReason, stringingCheckoutLabel } from "@/app/services/apply/_components/stringing-payment-copy";
 import ApplicationNiceCheckoutButton, { CompletedNiceSubmission } from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
 import { getStringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import { getNiceStringingPaymentLabel, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
@@ -14,10 +14,8 @@ import {
 import BackButtonGuard from "@/app/services/_components/BackButtonGuard";
 import SiteContainer from "@/components/layout/SiteContainer";
 import LoginGate from "@/components/system/LoginGate";
-import { ResultState, SummaryCard } from "@/components/public";
 import { SemanticBadge as Badge } from "@/components/badges/SemanticBadge";
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
 import {
   verifyAccessToken,
   verifyApplicationAccessToken,
@@ -28,26 +26,10 @@ import { bankLabelMap, racketBrandLabel } from "@/lib/constants";
 import { hasGuestRentalCookieAccess } from "@/lib/auth/guest-resource-access.server";
 import clientPromise from "@/lib/mongodb";
 import { formatKoreanPhone } from "@/lib/phone";
-import jwt from "jsonwebtoken";
-import {
-  Award,
-  Calendar,
-  CheckCircle,
-  Clock,
-  CreditCard,
-  FileText,
-  Home,
-  Mail,
-  MapPin,
-  Package,
-  Phone,
-  Rocket as Racquet,
-  Shield,
-  Ticket,
-  User,
-  Zap,
-} from "lucide-react";
-import { ObjectId } from "mongodb";
+import { CheckCircle, FileText } from "lucide-react";
+import { isStringingCanceledStatus } from "@/lib/status/flow-status";
+import type { ReactNode } from "react";
+import { ObjectId, type Document } from "mongodb";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import RacketCareSuccessFeedback from "@/app/checkout/success/_components/RacketCareSuccessFeedback";
@@ -56,13 +38,22 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "서비스 신청 완료",
+  title: "교체서비스 신청 결과",
 };
 
 interface Props {
   searchParams: Promise<{
     applicationId?: string;
   }>;
+}
+
+function ResultField({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0 space-y-1">
+      <dt className="text-ui-body-sm text-muted-foreground">{label}</dt>
+      <dd className="break-words [overflow-wrap:anywhere] font-ui-medium">{children}</dd>
+    </div>
+  );
 }
 
 function isValidObjectId(id: string | undefined): boolean {
@@ -301,15 +292,18 @@ export default async function StringServiceSuccessPage(props: Props) {
       ? stringDetails.racketLines
       : [];
 
-  // (통합결제) 주문 금액(라켓+스트링)까지 함께 보여주기 위한 주문 조회
-  const orderObjectId =
-    application.orderId && ObjectId.isValid(String(application.orderId))
-      ? new ObjectId(String(application.orderId))
-      : null;
+  const paymentSource = typeof application.paymentSource === "string" ? application.paymentSource.trim() : "";
+  const hasLinkedPayment = Boolean(ownerOrderId || ownerRentalId || /^(order|rental):/.test(paymentSource));
+  const canReadParent = (kind: "order" | "rental", id: string | null, otherId: string | null): id is string =>
+    Boolean(id && !otherId && ObjectId.isValid(id) && (!paymentSource || paymentSource === `${kind}:${id}`));
+  const ownsParent = (record: Document) => ownerUserId
+    ? String(record.userId ?? "") === ownerUserId
+    : record.userId === null || (record.userId === undefined && Boolean(record.guestInfo));
 
-  const order = orderObjectId
-    ? await db.collection("orders").findOne({ _id: orderObjectId })
+  const orderRecord = canReadParent("order", ownerOrderId, ownerRentalId)
+    ? await db.collection("orders").findOne({ _id: new ObjectId(ownerOrderId) }).catch(() => null)
     : null;
+  const order = orderRecord && ownsParent(orderRecord) ? orderRecord : null;
   const orderHasRacket =
     Array.isArray((order as any)?.items) &&
     (order as any).items.some((it: any) =>
@@ -355,11 +349,10 @@ export default async function StringServiceSuccessPage(props: Props) {
 
   // (대여 기반 신청서) rentalId가 있으면 대여 주문을 조회해서
   // 결제 요약을 '대여 결제 완료 금액' 기준으로 표시한다.
-  const rentalIdStr = application.rentalId ? String(application.rentalId) : "";
-  const rentalObjectId = ObjectId.isValid(rentalIdStr) ? new ObjectId(rentalIdStr) : null;
-  const rental = rentalObjectId
-    ? await db.collection("rental_orders").findOne({ _id: rentalObjectId })
+  const rentalRecord = canReadParent("rental", ownerRentalId, ownerOrderId)
+    ? await db.collection("rental_orders").findOne({ _id: new ObjectId(ownerRentalId) }).catch(() => null)
     : null;
+  const rental = rentalRecord && ownsParent(rentalRecord) ? rentalRecord : null;
 
   const rentalDeposit = rental ? Number(rental.amount?.deposit ?? 0) : 0;
   const rentalFee = rental ? Number(rental.amount?.fee ?? 0) : 0;
@@ -373,17 +366,18 @@ export default async function StringServiceSuccessPage(props: Props) {
 
   const displayTotal = rental ? rentalTotal : Number(order ? combinedTotal : serviceSubtotal);
 
-  // 무통장 입금 정보 우선순위:
-  // 1) 대여 기반 신청서면 rental.payment 우선
-  // 2) 통합결제(구매+서비스)면 order.payment/paymentInfo 우선
-  // 3) 그 외에는 신청서 shippingInfo 기준
-  const orderBankKey = (order as any)?.payment?.bank ?? (order as any)?.paymentInfo?.bank ?? null;
-  const orderDepositor =
-    (order as any)?.payment?.depositor ?? (order as any)?.paymentInfo?.depositor ?? null;
-
-  const bankKey = rental?.payment?.bank ?? orderBankKey ?? shippingInfo?.bank ?? null;
-  const depositor = rental?.payment?.depositor ?? orderDepositor ?? shippingInfo?.depositor ?? null; // 신청서에도 depositor가 있으면 보조신청서에도 depositor가 있으면 보조
+  const parentRecord = rental ?? order;
+  const bankRecord = hasLinkedPayment ? parentRecord : application;
+  const bankKey = bankRecord?.payment?.bank ?? bankRecord?.paymentInfo?.bank ??
+    (!hasLinkedPayment ? shippingInfo?.bank : null);
+  const depositor = bankRecord?.payment?.depositor ?? bankRecord?.paymentInfo?.depositor ??
+    (!hasLinkedPayment ? shippingInfo?.depositor : null);
   const bankInfo = bankKey ? (bankLabelMap as any)[bankKey] : null;
+  const depositDate = hasLinkedPayment && parentRecord?.createdAt
+    ? new Date(parentRecord.createdAt)
+    : hasLinkedPayment ? null : createdAtDate;
+  const depositDateLabel = depositDate && Number.isFinite(depositDate.getTime())
+    ? depositDate.toLocaleDateString("ko-KR") : null;
   const isNicePayment =
     (application as any)?.paymentInfo?.provider === "nicepay" ||
     (application as any)?.paymentMethod === "nicepay";
@@ -395,7 +389,18 @@ export default async function StringServiceSuccessPage(props: Props) {
     !needsStandaloneCardPaymentCheck;
   const isCanceledStandaloneCard = needsStandaloneCardPaymentCheck && application.status === "취소";
   const niceCheckout = await getStringingNiceCheckoutView(db, application);
-  const paymentLifecycleView = resolvePaymentLifecycle({ kind: "stringing", record: application, stringingCheckout: niceCheckout }, new Date());
+  // 대여 신청의 무통장입금 대기는 부모 거래의 pending 상태에 기록된다.
+  const rentalBankPending = rental?.status === "pending" && rental.payment?.method === "bank_transfer" &&
+    !rental.paymentStatus && !rental.paymentInfo?.status && !rental.paidAt;
+  const parent: PaymentLifecycleInput["parent"] = rental
+    ? { kind: "rental", record: rentalBankPending ? { ...rental, paymentStatus: "입금대기" } : rental }
+    : order ? { kind: orderHasRacket ? "racket_stringing_order" : "product_stringing_order", record: order } : undefined;
+  const paymentLifecycleView = resolvePaymentLifecycle({
+    kind: "stringing",
+    record: hasLinkedPayment ? { ...application, userId: ownerUserId } : application,
+    stringingCheckout: niceCheckout,
+    parent,
+  }, new Date());
   const nicePaymentLabel = stringingCheckoutLabel(niceCheckout?.state) ?? getNiceStringingPaymentLabel(application);
   const canContinueNicePayment = niceCheckout?.state === "available" || niceCheckout?.state === "visit_required";
 
@@ -415,21 +420,6 @@ export default async function StringServiceSuccessPage(props: Props) {
       : applicationFlowHref;
   const shippingRegisterHref = `/services/applications/${applicationId}/shipping?return=${encodeURIComponent(mypageFlowHref)}`;
   const progressGuide = (() => {
-    if (needsStandaloneCardPaymentCheck) {
-      return {
-        status: isCanceledStandaloneCard ? "신청 취소" : (nicePaymentLabel ?? "카드 결제 확인 필요"),
-        todo: isCanceledStandaloneCard
-          ? "신청 내역에서 취소 및 결제 상태를 확인해주세요."
-          : canContinueNicePayment
-            ? "아래 결제 안내에서 현재 상태를 확인해주세요."
-            : "결제 결과를 확인할 때까지 중복 결제하지 마세요.",
-        next: isCanceledStandaloneCard
-          ? "다음 안내는 신청 내역에서 확인할 수 있습니다."
-          : "결제 확인 후 방문 또는 라켓 발송 안내를 확인해주세요.",
-        primaryLabel: "마이페이지 > 주문/신청 내역 확인",
-        primaryHref: mypageFlowHref,
-      };
-    }
     if (isRentalBasedApplication) {
       return {
         status: "대여 라켓 준비 중",
@@ -484,770 +474,270 @@ export default async function StringServiceSuccessPage(props: Props) {
     };
   })();
 
-  const resultTitle = isCanceledStandaloneCard
-    ? "신청이 취소되었습니다"
-    : (isNicePayment || needsStandaloneCardPaymentCheck) && !isNicePaymentConfirmed
-      ? "신청서가 저장되었습니다"
-      : "신청이 완료되었습니다";
-  const applicationStatusLabel = needsStandaloneCardPaymentCheck ? progressGuide.status : "접수 완료";
-
-  // 로그인 여부 확인
-  const refreshToken = cookieStore.get("refreshToken")?.value;
-  let isLoggedIn = false;
-  if (refreshToken) {
-    try {
-      jwt.verify(refreshToken, process.env.REFRESH_TOKEN_SECRET!);
-      isLoggedIn = true;
-    } catch {}
-  }
+  const paymentState = paymentLifecycleView.paymentState;
+  const applicationCanceled = isCanceledStandaloneCard || isStringingCanceledStatus(application.status);
+  const canceled = applicationCanceled || niceCheckout?.state === "canceled" || paymentState === "canceled";
+  const refunded = paymentState === "refunded" || paymentState === "partial_cancel";
+  const cardCanContinue = !canceled && !refunded && !hasLinkedPayment && !application.packageApplied && isNicePayment &&
+    !isNicePaymentConfirmed && application.status !== "취소" && canContinueNicePayment;
+  const cardNeedsReview = !canceled && !refunded && !isNicePaymentConfirmed &&
+    (isNicePayment || needsStandaloneCardPaymentCheck) && !cardCanContinue;
+  const depositAmount = paymentLifecycleView.amount;
+  const bankAwaitingPayment = !canceled && !application.packageApplied && !isNicePayment && Boolean(bankInfo) &&
+    paymentState === "transfer" && depositAmount !== null && depositAmount > 0;
+  const paymentNeedsReview = !canceled && !refunded && !cardCanContinue && !bankAwaitingPayment &&
+    (cardNeedsReview || paymentState === "checking" || paymentState === "transfer" ||
+      (hasLinkedPayment && paymentState !== "paid" && paymentState !== "not_applicable"));
+  const resultTitle = applicationCanceled ? "신청이 취소되었습니다"
+    : canceled ? "결제가 취소되었습니다"
+      : refunded || paymentNeedsReview || cardCanContinue || bankAwaitingPayment ? "신청서가 저장되었습니다"
+        : "신청이 완료되었습니다";
+  const statusLabel = canceled ? (applicationCanceled ? "신청 취소" : "결제 취소")
+    : refunded ? (paymentState === "refunded" ? "환불 완료" : "부분 취소")
+      : paymentNeedsReview ? (niceCheckout?.state === "checking" ? "승인 결과 확인 중" : "결제 확인 필요")
+        : isNicePaymentConfirmed ? "카드/간편결제 완료"
+          : cardCanContinue ? (nicePaymentLabel ?? "카드 결제 대기")
+            : bankAwaitingPayment ? "입금 대기"
+              : !hasLinkedPayment && paymentState === "paid" && !isNicePayment ? "결제 완료"
+                : application.packageApplied ? "패키지 적용"
+                : rental ? "대여 연계" : order ? "구매 연계" : progressGuide.status;
+  const showFulfillmentGuide = !canceled && !refunded && !paymentNeedsReview && !cardCanContinue && !bankAwaitingPayment;
+  const trackingAction = showFulfillmentGuide && !needsStandaloneCardPaymentCheck && needsInboundTracking && !hasTracking;
+  const sectionClass = "min-w-0 space-y-4 rounded-panel border border-border bg-card p-4 bp-sm:p-6";
+  const headingClass = "text-ui-section-title font-ui-medium";
 
   return (
     <>
       <BackButtonGuard />
-
-      <div className="min-h-full bg-background text-foreground">
-        <div className="bg-background py-8 bp-md:py-12">
-          <SiteContainer>
-            <ResultState
-              status={needsStandaloneCardPaymentCheck ? "info" : "success"}
-              title={resultTitle}
-              description="현재 상태와 다음 단계, 필요한 작업을 확인해주세요."
-              icon={needsStandaloneCardPaymentCheck ? <FileText className="h-6 w-6" /> : <CheckCircle className="h-6 w-6" />}
-              className="py-8 bp-sm:py-10"
-            >
-              <div className="mx-auto inline-flex items-center gap-2 rounded-control border border-border/70 bg-muted/20 px-3 py-2 text-ui-body-sm font-medium text-foreground">
-                <Calendar className="h-4 w-4 text-muted-foreground" />
-                신청일: {createdAtLabel}
+      <SiteContainer className="py-6 bp-md:py-10">
+        <div className="mx-auto grid max-w-5xl gap-5 bp-md:gap-6">
+          <div data-cy="service-success-summary-card" className="grid gap-5 bp-md:gap-6">
+            <header className="space-y-4">
+              <div className="flex flex-wrap items-start gap-3 bp-sm:items-center">
+                <span className={`grid size-10 shrink-0 place-items-center rounded-control ${isNicePaymentConfirmed && showFulfillmentGuide ? "bg-success/10 text-success" : "bg-muted text-foreground"}`}>
+                  {isNicePaymentConfirmed && showFulfillmentGuide ? <CheckCircle className="size-5" aria-hidden="true" /> : <FileText className="size-5" aria-hidden="true" />}
+                </span>
+                <div className="min-w-0 space-y-2">
+                  <h1 className="text-ui-page-title font-ui-medium">{resultTitle}</h1>
+                  <Badge variant={canceled || refunded ? "neutral" : paymentNeedsReview ? "warning" : isNicePaymentConfirmed ? "success" : "info"} wrap="normal">
+                    {statusLabel}
+                  </Badge>
+                </div>
               </div>
-            </ResultState>
-            <div className="mx-auto mt-6 max-w-4xl">
-              <RacketCareSuccessFeedback
-                enabled={expectedRacketCareProductIds.length > 0}
-                expectedProductIds={expectedRacketCareProductIds}
-              />
-            </div>
-          </SiteContainer>
-        </div>
-
-        <SiteContainer className="py-8 bp-md:py-16">
-          <div className="mx-auto max-w-5xl">
-            <div data-cy="service-success-summary-card" className="mb-8">
-              <SummaryCard
-                variant="feature"
-                className="overflow-hidden"
-                contentClassName="p-0"
-                footer={
-                  <div className="flex w-full flex-col gap-3 bp-sm:flex-row">
-                    <Button
-                      variant={needsInboundTracking && !hasTracking ? "highlight_soft" : "highlight"}
-                      size="lg"
-                      className="flex-1"
-                      wrap="responsive"
-                      asChild
-                    >
-                      <Link data-cy="service-success-application-link" href={mypageFlowHref}>
-                        <FileText className="h-5 w-5 mr-2" />
-                        주문/신청 내역 보기
-                      </Link>
-                    </Button>
-                    <Button variant="outline" size="lg" className="flex-1" wrap="responsive" asChild>
-                      <Link href="/">
-                        <Home className="h-5 w-5 mr-2" />
-                        홈으로 돌아가기
-                      </Link>
-                    </Button>
-                  </div>
-                }
-              >
-                <div className="border-b border-border/80 bg-muted/20 p-4 bp-sm:p-5 bp-md:p-6">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 className="text-ui-section-title font-ui-medium text-foreground flex items-center">
-                        <FileText className="h-6 w-6 mr-3 text-primary" />
-                        신청 정보
-                      </h2>
-                      <p className="mt-2 text-ui-body-sm text-muted-foreground">
-                        신청 번호:{" "}
-                        <span className="break-all font-mono">{application._id.toString()}</span>
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <Badge variant={needsStandaloneCardPaymentCheck ? "secondary" : "success"} className="px-4 py-2 text-ui-body-sm font-medium">
-                        {!needsStandaloneCardPaymentCheck && <CheckCircle className="h-4 w-4 mr-2" />}
-                        {applicationStatusLabel}
-                      </Badge>
-                    </div>
-                  </div>
+              <dl className="grid gap-3 border-t border-border pt-3 bp-sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                <div data-cy="service-success-amount-card">
+                  <ResultField label="신청일">{createdAtLabel}</ResultField>
                 </div>
+                <ResultField label="신청번호">
+                  <span className="font-mono">{String(application._id)}</span>
+                </ResultField>
+              </dl>
+            </header>
 
-                <div className="p-4 bp-sm:p-5 bp-md:p-6">
-                  <div className="mb-6 border-b border-border/70 py-4 bp-md:p-5">
-                    <h3 className="text-ui-body-lg font-ui-medium text-foreground">
-                      현재 상태와 다음 단계
-                    </h3>
-                    <div className="mt-3 grid gap-0 divide-y divide-border/70 text-ui-body-sm leading-relaxed bp-md:grid-cols-3 bp-md:divide-x bp-md:divide-y-0">
-                      <div className="p-3">
-                        <p className="font-ui-medium text-foreground">현재 상태</p>
-                        <p className="mt-1 text-muted-foreground">{progressGuide.status}</p>
-                      </div>
-                      <div className="p-3">
-                        <p className="font-ui-medium text-foreground">지금 할 일</p>
-                        <p className="mt-1 text-muted-foreground">{progressGuide.todo}</p>
-                      </div>
-                      <div className="p-3">
-                        <p className="font-ui-medium text-foreground">다음 단계</p>
-                        <p className="mt-1 text-muted-foreground">{progressGuide.next}</p>
-                      </div>
-                    </div>
-                    {!needsStandaloneCardPaymentCheck && needsInboundTracking && !hasTracking && (
-                      <div className="mt-4 flex flex-col gap-2 bp-sm:flex-row">
-                        <Button asChild variant="highlight" size="lg" className="flex-1" wrap="responsive">
-                          <Link href={progressGuide.primaryHref}>{progressGuide.primaryLabel}</Link>
-                        </Button>
-                        <Button asChild variant="outline" size="lg" className="flex-1" wrap="responsive">
-                          <Link href="/support">고객센터 문의하기</Link>
-                        </Button>
-                      </div>
-                    )}
+            <section aria-labelledby="service-next-title" className={sectionClass}>
+              <div className="space-y-2">
+                <h2 id="service-next-title" className={headingClass}>
+                  {canceled || refunded ? "결제 내역 확인"
+                    : paymentNeedsReview ? (niceCheckout?.state === "checking" ? "결제 결과를 확인 중입니다" : "결제 결과 확인이 필요합니다")
+                      : cardCanContinue ? (niceCheckout?.state === "visit_required" ? "방문 시간을 다시 선택해 주세요" : "카드/간편결제를 진행해 주세요")
+                        : bankAwaitingPayment ? "무통장 입금 안내" : "다음 단계"}
+                </h2>
+                {canceled || refunded ? (
+                  <p className="text-ui-body-sm text-muted-foreground">신청 내역에서 취소 및 환불 상태를 확인해 주세요.</p>
+                ) : paymentNeedsReview ? (
+                  <div className="space-y-1 text-ui-body-sm text-muted-foreground">
+                    <p>{cardNeedsReview && niceCheckout ? stringingCheckoutCheckReason(niceCheckout) : "신청 내역에서 결제 상태와 다음 안내를 확인해 주세요."}</p>
+                    <p>결제 결과를 확인할 때까지 같은 신청을 다시 결제하지 마세요. 추가 입금도 하지 마세요.</p>
                   </div>
-                </div>
-              </SummaryCard>
-
-              <div className="mt-8 space-y-8">
-                  <section aria-labelledby="service-payment-title">
-                    <h2
-                      id="service-payment-title"
-                      className="mb-4 text-ui-section-title font-ui-medium text-foreground"
-                    >
-                      결제·패키지 적용 정보
-                    </h2>
-                  <div className="grid grid-cols-1 divide-y divide-border/70 bp-sm:grid-cols-2 bp-sm:divide-x bp-sm:divide-y-0 bp-lg:grid-cols-4">
-                    <div
-                      data-cy="service-success-amount-card"
-                      className="border-b border-border/70 py-4"
-                    >
-                      <div className="flex items-center mb-3">
-                        <Calendar className="h-6 w-6 text-primary mr-3" />
-                        <h3 className="font-ui-medium text-foreground">신청일자</h3>
-                      </div>
-                      <p className="text-ui-card-title-lg font-ui-medium text-foreground">
-                        {createdAtLabel}
-                      </p>
-                    </div>
-
-                    <div
-                      data-cy="service-success-collection-card"
-                      className="border-b border-border/70 py-4 bp-lg:col-span-2"
-                    >
-                      <div className="flex items-center mb-3">
-                        <CreditCard className="h-6 w-6 text-primary mr-3" />
-                        <h3 className="font-ui-medium text-foreground">결제 요약</h3>
-                      </div>
-
-                      <div className="rounded-control bg-surface-inverse px-3 py-2 text-surface-inverse-foreground">
-                        <p className="text-ui-card-title-lg font-ui-medium text-brand-highlight tabular-nums">
-                          {Number(displayTotal).toLocaleString()}원
-                        </p>
-                      </div>
-
-                      {/* order가 있으면 상세 breakdown 유지 */}
-                      {rental ? (
-                        <div className="divide-y divide-border/60 [&>*]:py-2">
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">보증금</span>
-                            <span>{rentalDeposit.toLocaleString()}원</span>
-                          </div>
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">대여료</span>
-                            <span>{rentalFee.toLocaleString()}원</span>
-                          </div>
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">스트링 상품</span>
-                            <span>{rentalStringPrice.toLocaleString()}원</span>
-                          </div>
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">교체서비스</span>
-                            <span>{rentalStringingFee.toLocaleString()}원</span>
-                          </div>
-                          <div className="flex justify-between items-center border-t pt-3">
-                            <span className="font-ui-medium">합계</span>
-                            <span className="font-ui-medium text-foreground">
-                              {Number(displayTotal).toLocaleString()}원
-                            </span>
-                          </div>
-                        </div>
-                      ) : order ? (
-                        <p className="mt-2 text-ui-body-sm text-muted-foreground">
-                          {[
-                            racketSubtotal > 0 ? `라켓 ${racketSubtotal.toLocaleString()}원` : null,
-                            stringSubtotal > 0
-                              ? `스트링 ${stringSubtotal.toLocaleString()}원`
-                              : null,
-                            `교체비 ${serviceSubtotal.toLocaleString()}원`,
-                          ]
-                            .filter(Boolean)
-                            .join(" + ")}
-                        </p>
-                      ) : (
-                        <p className="mt-2 text-ui-body-sm text-muted-foreground">
-                          교체서비스 비용 기준
-                        </p>
-                      )}
-                      {application.packageApplied ? (
-                        <p className="mt-2 text-ui-body-sm text-foreground">
-                          패키지 적용으로 입금 불필요
-                        </p>
-                      ) : isNicePayment ? (
-                        <p className="mt-2 text-ui-body-sm text-foreground">
-                          {isNicePaymentConfirmed ? "카드/간편결제 완료 · 추가 입금 불필요" : "카드/간편결제 상태 확인 필요"}
-                        </p>
-                      ) : null}
-                    </div>
-
-                    <div className="border-b border-border/70 py-4">
-                      <div className="flex items-center mb-3">
-                        {needsStandaloneCardPaymentCheck ? <FileText className="h-6 w-6 text-muted-foreground mr-3" /> : <CheckCircle className="h-6 w-6 text-primary mr-3" />}
-                        <h3 className="font-ui-medium text-foreground">현재 상태</h3>
-                      </div>
-                      <p className="text-ui-card-title-lg font-ui-medium text-foreground">
-                        {applicationStatusLabel}
-                      </p>
-                    </div>
-
-                    <div className="border-b border-border/70 py-4">
-                      <div className="flex items-center mb-3">
-                        <Package className="h-6 w-6 text-primary mr-3" />
-                        <h3 className="font-ui-medium text-foreground">수령 방식</h3>
-                      </div>
-                      <p className="text-ui-card-title-lg font-ui-medium text-foreground">
-                        {shippingSectionTitle}
-                      </p>
-                    </div>
-
-                    <div className="border-b border-border/70 py-4">
-                      <div className="flex items-center mb-3">
-                        <Racquet className="h-6 w-6 text-primary mr-3" />
-                        <h3 className="font-ui-medium text-foreground">총 작업 수</h3>
-                      </div>
-                      <p className="text-ui-card-title-lg font-ui-medium text-foreground">
-                        {racketLines.length}자루
-                      </p>
-                    </div>
-
-                    <div className="border-b border-border/70 py-4 bp-lg:col-span-2">
-                      <div className="flex items-center mb-3">
-                        <Clock className="h-6 w-6 text-primary mr-3" />
-                        <h3 className="font-ui-medium text-foreground">희망 일시</h3>
-                      </div>
-                      <p className="text-ui-card-title-lg font-ui-medium text-foreground">
-                        {visitTimeLabel}
-                      </p>
-                    </div>
+                ) : cardCanContinue && niceCheckout?.state === "visit_required" ? (
+                  <p className="text-ui-body-sm text-muted-foreground">새 방문 시간을 저장한 뒤 결제를 이어갈 수 있습니다.</p>
+                ) : showFulfillmentGuide ? (
+                  <div className="space-y-1 text-ui-body-sm">
+                    {isNicePaymentConfirmed && <p>카드/간편결제가 정상 승인되었습니다. 추가 입금은 필요하지 않습니다.</p>}
+                    <p>{progressGuide.todo}</p>
+                    <p className="text-muted-foreground">{progressGuide.next}</p>
                   </div>
-                  </section>
-                  {rental && (
-                    <div className="mb-6 bp-md:mb-8">
-                      <h3 className="text-ui-section-title font-ui-medium text-foreground mb-4 flex items-center">
-                        <Package className="h-6 w-6 mr-3 text-primary" />
-                        대여 정보
-                      </h3>
-
-                      <div className="grid gap-3">
-                        {/* 상단: 대여 번호 */}
-                        <div className="border-b border-border/70 py-4">
-                          <p className="text-ui-body-sm text-muted-foreground">대여 번호</p>
-                          <p className="break-all font-mono font-ui-medium text-foreground">
-                            {String(rental._id)}
-                          </p>
-                        </div>
-
-                        {/* 라켓 정보 */}
-                        <div className="border-b border-border/70 py-4">
-                          <p className="text-ui-body-sm text-muted-foreground mb-1">대여 라켓</p>
-                          <p className="font-ui-medium text-foreground">
-                            {rental.brand
-                              ? `${racketBrandLabel(rental.brand)} ${rental.model ?? ""}`
-                              : "라켓 정보 없음"}
-                          </p>
-                          <div className="mt-2 flex items-center gap-2">
-                            <Badge variant="info">대여 {Number(rental.days ?? 0)}일</Badge>
-                          </div>
-                        </div>
-
-                        {/* 금액 breakdown: RentalsSuccessClient 구조 그대로 */}
-                        <div className="divide-y divide-border/60 [&>*]:py-2">
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">대여 수수료</span>
-                            <span>{rentalFee.toLocaleString()}원</span>
-                          </div>
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">보증금</span>
-                            <span>{rentalDeposit.toLocaleString()}원</span>
-                          </div>
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">스트링 상품</span>
-                            <span>{rentalStringPrice.toLocaleString()}원</span>
-                          </div>
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">교체서비스</span>
-                            <span>{rentalStringingFee.toLocaleString()}원</span>
-                          </div>
-
-                          <div className="mt-4 border-t border-border pt-4">
-                            <div className="flex justify-between items-center font-ui-medium">
-                              <span className="text-foreground">총 결제 금액</span>
-                              <span className="text-foreground">
-                                {Number(displayTotal).toLocaleString()}원
-                              </span>
-                            </div>
-                            <p className="text-ui-label text-muted-foreground mt-1">
-                              * 반납 완료 후 보증금 환불 (연체/파손 시 차감)
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {order && !rental && (
-                    <div className="mb-6 bp-md:mb-8">
-                      <h3 className="text-ui-section-title font-ui-medium text-foreground mb-4 flex items-center">
-                        <Package className="h-6 w-6 mr-3 text-primary" />
-                        구매 정보
-                      </h3>
-
-                      <div className="grid gap-3">
-                        {/* 상단: 주문 번호 */}
-                        <div className="border-b border-border/70 py-4">
-                          <p className="text-ui-body-sm text-muted-foreground">주문 번호</p>
-                          <p className="break-all font-mono font-ui-medium text-foreground">
-                            {String(order._id)}
-                          </p>
-                        </div>
-
-                        {/* 금액 breakdown: 대여 카드 톤에 맞춰 동일 패턴 */}
-                        <div className="space-y-3">
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">라켓</span>
-                            <span>{Number(racketSubtotal).toLocaleString()}원</span>
-                          </div>
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">스트링</span>
-                            <span>{Number(stringSubtotal).toLocaleString()}원</span>
-                          </div>
-                          <div className="flex justify-between text-ui-body-sm">
-                            <span className="text-muted-foreground">교체서비스</span>
-                            <span>{Number(serviceSubtotal).toLocaleString()}원</span>
-                          </div>
-
-                          <div className="mt-4 border-t border-border pt-4">
-                            <div className="flex justify-between items-center font-ui-medium">
-                              <span className="text-foreground">총 결제 금액</span>
-                              <span className="text-foreground">
-                                {Number(displayTotal).toLocaleString()}원
-                              </span>
-                            </div>
-                            <p className="text-ui-label text-muted-foreground mt-1">
-                              * 라켓/스트링/교체비 합산 기준
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {application.packageApplied ? (
-                    // ===== 패키지 적용 카드 =====
-                    <div className="mb-6 bp-md:mb-8">
-                      <h3 className="text-ui-section-title font-ui-medium text-foreground mb-4 flex items-center">
-                        <Ticket className="h-6 w-6 mr-3 text-primary" />
-                        패키지 적용됨
-                      </h3>
-
-                      <div className="rounded-control border border-info/30 bg-info/10 p-4 bp-md:p-5">
-                        <div className="flex items-start gap-4">
-                          <div className="grid h-10 w-10 shrink-0 place-content-center rounded-full border border-border/70 bg-muted/20 text-foreground">
-                            <Ticket className="h-5 w-5" />
-                          </div>
-
-                          <div className="flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-ui-medium text-foreground">
-                                교체 패키지가 자동 적용되었습니다.
-                              </span>
-                              <Badge variant="info">입금 불필요</Badge>
-                            </div>
-
-                            <p className="mt-1 text-ui-body-sm text-foreground">
-                              교체비는 <span className="font-ui-medium text-foreground">0원</span>{" "}
-                              으로 처리 됩니다.
-                            </p>
-
-                            {/* 잔여/만료 pill */}
-                            <div className="mt-3 flex flex-wrap gap-2">
-                              <Badge variant="neutral">
-                                잔여 {appliedPass?.remainingCount ?? "-"}회
-                              </Badge>
-                              <Badge variant="neutral">
-                                만료일{" "}
-                                {appliedPass?.expiresAt
-                                  ? new Date(appliedPass.expiresAt).toLocaleDateString("ko-KR")
-                                  : "-"}
-                              </Badge>
-                            </div>
-
-                            {/* 잔여 게이지 */}
-                            {appliedPass?.packageSize
-                              ? (() => {
-                                  const total = appliedPass.packageSize as number;
-                                  const remaining = appliedPass.remainingCount as number;
-                                  const used = Math.max(0, total - remaining);
-                                  const remainPct = Math.round((remaining / total) * 100);
-                                  return (
-                                    <div className="mt-4">
-                                      <div className="flex items-center justify-between text-ui-label text-muted-foreground mb-1">
-                                        <span>
-                                          총 {total}회 중{" "}
-                                          <span className="font-medium text-foreground">
-                                            {used}
-                                          </span>
-                                          회 사용
-                                        </span>
-                                        <span className="tabular-nums">{remainPct}%</span>
-                                      </div>
-                                      <div className="h-2 w-full bg-muted rounded-full overflow-hidden">
-                                        <div
-                                          className="h-full bg-primary"
-                                          style={{ width: `${remainPct}%` }}
-                                        />
-                                      </div>
-                                      <div className="mt-1 text-ui-label text-muted-foreground">
-                                        잔여{" "}
-                                        <span className="font-medium text-foreground">
-                                          {remaining}
-                                        </span>
-                                        회
-                                      </div>
-                                    </div>
-                                  );
-                                })()
-                              : null}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ) : isNicePayment ? (
-                    // ===== 카드/간편결제 완료 안내 =====
-                    <div className="mb-6 bp-md:mb-8">
-                      <h3 className="text-ui-section-title font-ui-medium text-foreground mb-4 flex items-center">
-                        <CreditCard className="h-6 w-6 mr-3 text-primary" />
-                        {isNicePaymentConfirmed ? "카드/간편결제 완료" : "카드/간편결제 상태 확인 필요"}
-                      </h3>
-                      <div className={`rounded-control border px-3 py-3 bp-md:px-4 ${needsStandaloneCardPaymentCheck ? "border-border bg-muted/20" : "border-success/30 bg-success/10"}`}>
-                        <p className="font-ui-medium text-foreground">
-                          {isNicePaymentConfirmed ? "카드/간편결제가 완료되었습니다." : "신청 내역에서 결제 상태를 확인해주세요."}
-                        </p>
-                        <p className="mt-2 text-ui-body-sm text-foreground">
-                          {isNicePaymentConfirmed
-                            ? "결제가 정상 승인되었습니다. 추가 입금은 필요하지 않습니다."
-                            : niceCheckout?.reason === "missing_session" ? PAYMENT_MESSAGES.PAYMENT_SESSION_MISSING : "결제 결과를 확인할 때까지 중복 결제하지 마세요."}
-                        </p>
-                        {nicePaymentLabel && <p className="mt-2 text-ui-body-sm">{nicePaymentLabel}</p>}
-                        {isNicePaymentConfirmed || application.status === "취소" ? (
-                          <CompletedNiceSubmission applicationId={ownerApplicationId} owner={ownerUserId ? `member:${ownerUserId}` : "guest"} />
-                        ) : canContinueNicePayment ? (
-                          <div className="mt-3">
-                            <div className="mb-3 space-y-3">
-                              <PaymentLifecycleSummary view={paymentLifecycleView} />
-                              {niceCheckout.paymentDeadline ? <PaymentDeadline {...niceCheckout.paymentDeadline} /> : null}
-                            </div>
-                            <ApplicationNiceCheckoutButton key={ownerApplicationId} applicationId={ownerApplicationId} payableAmount={application.totalPrice}
-                              readyAttemptId={niceCheckout.readyAttemptId} visit={niceCheckout.visit} visitChangeRequired={niceCheckout.state === "visit_required"} />
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                  ) : (
-                    // ===== 기존 입금 계좌 정보 (패키지·카드결제 미적용 시에만 노출) =====
-                    bankInfo && (
-                      <div className="mb-6 bp-md:mb-8">
-                        <h3 className="text-ui-section-title font-ui-medium text-foreground mb-4 flex items-center">
-                          <CreditCard className="h-6 w-6 mr-3 text-primary" />
-                          무통장 입금 안내
-                        </h3>
-
-                        <div className="rounded-control border border-border/70 bg-muted/20 p-4">
-                          <p className="mb-4 text-ui-body-sm text-muted-foreground">
-                            아래 계좌로 입금해 주세요. 입금 확인 후 결제완료로 상태가 변경됩니다.
-                          </p>
-
-                          <div className="grid grid-cols-1 gap-3 bp-md:grid-cols-4">
-                            <div className="border-b border-border/70 py-3">
-                              <p className="text-ui-body-sm text-muted-foreground mb-1">은행</p>
-                              <p className="font-ui-medium text-ui-card-title-lg text-foreground">
-                                {bankInfo.label}
-                              </p>
-                            </div>
-                            <div className="border-b border-border/70 py-3">
-                              <p className="text-ui-body-sm text-muted-foreground mb-1">계좌번호</p>
-                              <p className="font-mono font-ui-medium text-ui-card-title-lg text-foreground break-all tabular-nums">
-                                {bankInfo.account}
-                              </p>
-                            </div>
-                            <div className="border-b border-border/70 py-3">
-                              <p className="text-ui-body-sm text-muted-foreground mb-1">예금주</p>
-                              <p className="font-ui-medium text-ui-card-title-lg text-foreground">
-                                {bankInfo.holder}
-                              </p>
-                            </div>
-                            <div className="border-b border-border/70 py-3">
-                              <p className="text-ui-body-sm text-muted-foreground mb-1">
-                                입금 금액
-                              </p>
-                              <p className="font-ui-medium text-ui-card-title-lg text-foreground">
-                                {Number(displayTotal).toLocaleString()}원
-                              </p>
-                            </div>
-                          </div>
-
-                          {depositor && (
-                            <div className="mt-4 border-b border-border/70 py-3">
-                              <p className="text-ui-body-sm text-muted-foreground mb-1">입금자명</p>
-                              <p className="font-ui-medium text-foreground">{String(depositor)}</p>
-                            </div>
-                          )}
-
-                          <div className="mt-4 border-l-2 border-destructive/50 bg-destructive/10 px-3 py-3 dark:bg-destructive/15">
-                            <div className="flex items-center">
-                              <Zap className="h-5 w-5 text-destructive mr-2" />
-                              <p className="font-ui-medium text-destructive">
-                                입금 기한: {createdAtLabel} 23:59까지
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    )
-                  )}
-
-                  <Separator className="my-6 bp-md:my-8" />
-
-                  <div className="grid grid-cols-1 bp-lg:grid-cols-2 gap-6 bp-md:gap-8">
-                    <div className="space-y-6">
-                      <h3 className="text-ui-section-title font-ui-medium text-foreground flex items-center">
-                        <User className="h-6 w-6 mr-3 text-primary" />
-                        신청자 정보
-                      </h3>
-                      <div className="grid gap-3">
-                        <div className="flex items-center border-b border-border/70 py-4">
-                          <User className="h-5 w-5 text-muted-foreground mr-3" />
-                          <div>
-                            <p className="text-ui-body-sm text-muted-foreground">이름</p>
-                            <p className="font-ui-medium text-foreground">{application.name}</p>
-                          </div>
-                        </div>
-                        <div className="flex items-center border-b border-border/70 py-4">
-                          <Mail className="h-5 w-5 text-muted-foreground mr-3" />
-                          <div>
-                            <p className="text-ui-body-sm text-muted-foreground">이메일</p>
-                            <p className="break-all font-ui-medium text-foreground">
-                              {application.email}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="flex items-center border-b border-border/70 py-4">
-                          <Phone className="h-5 w-5 text-muted-foreground mr-3" />
-                          <div>
-                            <p className="text-ui-body-sm text-muted-foreground">연락처</p>
-                            <p className="font-ui-medium text-foreground">
-                              {formatKoreanPhone(application.phone) || application.phone}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="space-y-6">
-                      <h3 className="text-ui-section-title font-ui-medium text-foreground flex items-center">
-                        <MapPin className="h-6 w-6 mr-3 text-foreground" />
-                        {shippingSectionTitle}
-                      </h3>
-                      <div className="grid gap-3">
-                        <div className="border-b border-border/70 py-4">
-                          <p className="text-ui-body-sm text-muted-foreground mb-1">
-                            {shippingPrimaryLabel}
-                          </p>
-                          <p className="break-words font-ui-medium text-foreground">
-                            {shippingPrimaryValue}
-                          </p>
-                          {!isVisit && shippingInfo?.addressDetail && (
-                            <p className="mt-1 break-words text-foreground">
-                              {shippingInfo.addressDetail}
-                            </p>
-                          )}
-                        </div>
-                        <div className="border-b border-border/70 py-4">
-                          <p className="text-ui-body-sm text-muted-foreground mb-1">
-                            {shippingSecondaryLabel}
-                          </p>
-                          <p className="font-ui-medium text-foreground">{shippingSecondaryValue}</p>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <Separator className="my-6 bp-md:my-8" />
-
-                  <div className="space-y-6">
-                    <h3 className="text-ui-section-title font-ui-medium text-foreground flex items-center">
-                      <Racquet className="h-6 w-6 mr-3 text-primary" />
-                      작업 요청사항
-                    </h3>
-
-                    {stringDetails?.requirements && (
-                      <div className="border-b border-border/70 py-4 bp-md:p-5">
-                        <div className="flex items-start mb-3">
-                          <FileText className="h-5 w-5 text-primary mr-2 mt-0.5" />
-                          <p className="text-ui-body-sm font-medium text-muted-foreground">
-                            요청사항
-                          </p>
-                        </div>
-                        <p className="text-foreground leading-relaxed">
-                          {String(stringDetails.requirements)}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                  {racketLines.length > 0 && (
-                    <div className="mt-6 bp-md:mt-8">
-                      <div className="mb-4 flex flex-col gap-2 bp-sm:flex-row bp-sm:items-center bp-sm:justify-between">
-                        <h3 className="text-ui-section-title font-ui-medium text-foreground flex items-center">
-                          <Racquet className="h-6 w-6 mr-3 text-primary" />
-                          라켓·스트링별 작업 정보
-                        </h3>
-                        <Badge variant="neutral">총 작업 수: {racketLines.length}자루</Badge>
-                      </div>
-
-                      <div className="grid gap-3">
-                        {racketLines.map((line: any, idx: number) => (
-                          <div
-                            key={line.id ?? idx}
-                            className="border-b border-border/70 py-4"
-                          >
-                            <div className="space-y-3">
-                              <p className="text-ui-label text-muted-foreground mb-1">
-                                라켓 {line.racketType || line.racketLabel || `${idx + 1}번`}
-                              </p>
-
-                              <p className="font-ui-medium text-foreground">
-                                스트링: {line.stringName || "스트링명 미입력"}
-                              </p>
-
-                              <div className="grid grid-cols-1 gap-2 text-ui-body-sm text-foreground">
-                                {(line.tensionMain || line.tensionCross) && (
-                                  <p>
-                                    텐션{" "}
-                                    <span className="font-medium">
-                                      메인 {line.tensionMain ? `${line.tensionMain}LB` : "-"} /
-                                      크로스 {line.tensionCross ? `${line.tensionCross}LB` : "-"}
-                                    </span>
-                                  </p>
-                                )}
-                                {typeof line.mountingFee === "number" && (
-                                  <p className="text-muted-foreground">
-                                    장착비: {line.mountingFee.toLocaleString("ko-KR")}원
-                                  </p>
-                                )}
-                                {line.note && (
-                                  <p className="text-muted-foreground break-words">
-                                    메모: {line.note}
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                ) : null}
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 bp-lg:grid-cols-2 gap-6 bp-md:gap-8">
-              <SummaryCard
-                variant="feature"
-                title={
-                  <span className="flex items-center">
-                    <Shield className="h-6 w-6 mr-3 text-primary" />
-                    신청 안내사항
-                  </span>
-                }
-              >
-                <ul className="space-y-3">
-                  <li className="flex items-start">
-                    <CheckCircle className="h-5 w-5 text-primary mr-3 mt-0.5 flex-shrink-0" />
-                    <span className="text-foreground">
-                      신청 정보를 정확히 입력했는지 다시 확인해주세요.
-                    </span>
-                  </li>
-                  <li className="flex items-start">
-                    <CheckCircle className="h-5 w-5 text-primary mr-3 mt-0.5 flex-shrink-0" />
-                    <span className="text-foreground">
-                      {needsStandaloneCardPaymentCheck
-                        ? "진행 상태는 신청 내역에서 확인할 수 있습니다."
-                        : "신청서에 따라 장착 담당자가 확인 후 연락드릴 예정입니다."}
-                    </span>
-                  </li>
-                  <li className="flex items-start">
-                    <CheckCircle className="h-5 w-5 text-primary mr-3 mt-0.5 flex-shrink-0" />
-                    <span className="text-foreground">
-                      문의 사항은 <Link href="/support" className="underline underline-offset-2">고객센터</Link>로 연락 주세요.
-                    </span>
-                  </li>
-                </ul>
-              </SummaryCard>
-
-              <SummaryCard
-                variant="feature"
-                title={
-                  <span className="flex items-center">
-                    <Award className="h-6 w-6 mr-3 text-foreground" />
-                    서비스 특징
-                  </span>
-                }
-              >
-                <div className="space-y-4">
-                  <div className="flex items-center border-b border-border/70 py-3">
-                    <Shield className="h-6 w-6 text-primary mr-3" />
-                    <div>
-                      <p className="font-ui-medium text-foreground">정품 보장</p>
-                      <p className="text-ui-body-sm text-muted-foreground">
-                        100% 정품 스트링만 사용
-                      </p>
+              {application.packageApplied ? null : isNicePayment ? (
+                isNicePaymentConfirmed || application.status === "취소" ? (
+                  <CompletedNiceSubmission applicationId={ownerApplicationId} owner={ownerUserId ? `member:${ownerUserId}` : "guest"} />
+                ) : cardCanContinue && niceCheckout ? (
+                  <div className="space-y-3">
+                    {niceCheckout.paymentDeadline ? <PaymentDeadline {...niceCheckout.paymentDeadline} /> : null}
+                    <div className="bp-sm:flex bp-sm:justify-end">
+                      <ApplicationNiceCheckoutButton key={ownerApplicationId} applicationId={ownerApplicationId} payableAmount={application.totalPrice}
+                        readyAttemptId={niceCheckout.readyAttemptId} visit={niceCheckout.visit} visitChangeRequired={niceCheckout.state === "visit_required"} />
                     </div>
                   </div>
-                  <div className="flex items-center border-b border-border/70 py-3">
-                    <Clock className="h-6 w-6 text-foreground mr-3" />
-                    <div>
-                      <p className="font-ui-medium text-foreground">철저한 예약 장착 완료</p>
-                      <p className="text-ui-body-sm text-muted-foreground">
-                        빠르고 정확한 장착 서비스
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center border-b border-border/70 py-3">
-                    <Award className="h-6 w-6 text-foreground mr-3" />
-                    <div>
-                      <p className="font-ui-medium text-foreground">전문가 상담</p>
-                      <p className="text-ui-body-sm text-muted-foreground">전문가가 직접 상담</p>
-                    </div>
-                  </div>
+                ) : null
+              ) : bankAwaitingPayment ? (
+                <div className="space-y-3 text-ui-body-sm">
+                  <p className="text-muted-foreground">아래 계좌로 입금해 주세요. 입금을 확인하면 결제 상태가 갱신됩니다.</p>
+                  <dl className="grid gap-3 rounded-control bg-muted/40 p-3 bp-sm:grid-cols-2">
+                    <ResultField label="은행">{bankInfo.label}</ResultField>
+                    <ResultField label="계좌번호"><span className="font-mono">{bankInfo.account}</span></ResultField>
+                    <ResultField label="예금주">{bankInfo.holder}</ResultField>
+                    <ResultField label="입금 금액">{depositAmount?.toLocaleString()}원</ResultField>
+                    {depositor && <ResultField label="입금자명">{String(depositor)}</ResultField>}
+                  </dl>
+                  {depositDateLabel && <p className="text-warning">입금 기한 {depositDateLabel} 23:59까지</p>}
                 </div>
-              </SummaryCard>
-            </div>
+              ) : null}
+
+              <div className="flex flex-col gap-2 bp-sm:flex-row bp-sm:flex-wrap bp-sm:justify-end">
+                {trackingAction && (
+                  <Button asChild variant="highlight" size="lg" wrap="responsive">
+                    <Link href={progressGuide.primaryHref}>{progressGuide.primaryLabel}</Link>
+                  </Button>
+                )}
+                <Button asChild variant={trackingAction || cardCanContinue ? "outline" : "highlight"} size="lg" wrap="responsive">
+                  <Link data-cy="service-success-application-link" href={mypageFlowHref}>주문/신청 내역 보기</Link>
+                </Button>
+                {(paymentNeedsReview || trackingAction) && (
+                  <Button asChild variant="outline" size="lg" wrap="responsive"><Link href="/support">고객센터 문의</Link></Button>
+                )}
+              </div>
+            </section>
           </div>
-        </SiteContainer>
-      </div>
+
+          <RacketCareSuccessFeedback enabled={expectedRacketCareProductIds.length > 0} expectedProductIds={expectedRacketCareProductIds}
+            title={!showFulfillmentGuide ? "라켓 케어" : undefined} />
+
+          <section aria-labelledby="service-payment-title" className={sectionClass}>
+            <h2 id="service-payment-title" className={headingClass}>신청 및 결제 요약</h2>
+            <div data-cy="service-success-collection-card" className="grid gap-4 bp-md:grid-cols-2">
+              {cardCanContinue ? (
+                <div className="[&_dl>div:first-child>dd]:text-ui-page-title">
+                  <PaymentLifecycleSummary view={paymentLifecycleView} />
+                </div>
+              ) : (
+                <dl className="space-y-3 rounded-control bg-muted/40 p-4">
+                  <div>
+                    <dt className="text-ui-body-sm text-muted-foreground">
+                      {rental || order ? "합계" : "서비스 금액"}
+                    </dt>
+                    <dd className="break-words [overflow-wrap:anywhere] text-ui-page-title font-ui-medium tabular-nums">
+                      {Number(displayTotal).toLocaleString()}원
+                    </dd>
+                  </div>
+                  {(!rental && !order) && (application.packageApplied || isNicePayment || bankInfo) && (
+                    <ResultField label="결제수단">{application.packageApplied ? "교체 패키지" : isNicePayment ? "카드/간편결제" : "무통장입금"}</ResultField>
+                  )}
+                </dl>
+              )}
+              <dl className="grid content-start gap-3 bp-sm:grid-cols-2">
+                <ResultField label="수령·접수 방식">{shippingSectionTitle}</ResultField>
+                <ResultField label="작업 수">{racketLines.length}자루</ResultField>
+                {isVisit && <ResultField label="방문 희망 일시">{visitTimeLabel}</ResultField>}
+              </dl>
+            </div>
+          </section>
+
+          {(rental || order) && (
+            <section className={sectionClass}>
+              <h2 className={headingClass}>{rental ? "대여 정보" : "구매 정보"}</h2>
+              <dl className="grid gap-4 bp-sm:grid-cols-2">
+                <ResultField label={rental ? "대여 번호" : "주문 번호"}>
+                  <span className="font-mono">{String(rental?._id ?? order?._id)}</span>
+                </ResultField>
+                {rental ? (
+                  <>
+                    <ResultField label="대여 라켓">
+                      {rental.brand ? `${racketBrandLabel(rental.brand)} ${rental.model ?? ""}` : "라켓 정보 없음"}
+                      <span className="ml-2 text-muted-foreground">대여 {Number(rental.days ?? 0)}일</span>
+                    </ResultField>
+                    <ResultField label="대여료">{rentalFee.toLocaleString()}원</ResultField>
+                    <ResultField label="보증금">{rentalDeposit.toLocaleString()}원</ResultField>
+                    <ResultField label="스트링 상품">{rentalStringPrice.toLocaleString()}원</ResultField>
+                    <ResultField label="교체서비스">{rentalStringingFee.toLocaleString()}원</ResultField>
+                  </>
+                ) : (
+                  <>
+                    <ResultField label="라켓">{racketSubtotal.toLocaleString()}원</ResultField>
+                    <ResultField label="스트링">{stringSubtotal.toLocaleString()}원</ResultField>
+                    <ResultField label="교체서비스">{serviceSubtotal.toLocaleString()}원</ResultField>
+                  </>
+                )}
+              </dl>
+              {rental && <p className="text-ui-body-sm text-muted-foreground">반납 완료 후 보증금을 환불합니다. 연체 또는 파손 시 차감될 수 있습니다.</p>}
+            </section>
+          )}
+
+          {application.packageApplied && (
+            <section className={sectionClass}>
+              <h2 className={headingClass}>패키지 적용 정보</h2>
+              <p className="text-ui-body-sm">패키지로 교체비 0원이 적용되어 교체비 입금이 필요하지 않습니다.</p>
+              <dl className="grid gap-3 bp-sm:grid-cols-2">
+                {appliedPass?.packageSize && (
+                  <ResultField label="사용 횟수">총 {appliedPass.packageSize}회 중 {Math.max(0, Number(appliedPass.packageSize) - Number(appliedPass.remainingCount))}회 사용</ResultField>
+                )}
+                <ResultField label="잔여 횟수">{appliedPass?.remainingCount ?? "-"}회</ResultField>
+                <ResultField label="만료일">{appliedPass?.expiresAt ? new Date(appliedPass.expiresAt).toLocaleDateString("ko-KR") : "-"}</ResultField>
+              </dl>
+            </section>
+          )}
+
+          <div className="grid gap-5 bp-md:grid-cols-2 bp-md:gap-6">
+            <section className={sectionClass}>
+              <h2 className={headingClass}>신청자 정보</h2>
+              <dl className="grid gap-3">
+                <ResultField label="이름">{application.name}</ResultField>
+                <ResultField label="이메일">{application.email}</ResultField>
+                <ResultField label="연락처">{formatKoreanPhone(application.phone) || application.phone}</ResultField>
+              </dl>
+            </section>
+            <section className={sectionClass}>
+              <h2 className={headingClass}>{shippingSectionTitle}</h2>
+              <dl className="grid gap-3">
+                <ResultField label={shippingPrimaryLabel}>
+                  {shippingPrimaryValue}
+                  {!isVisit && shippingInfo?.addressDetail && <span className="mt-1 block">{shippingInfo.addressDetail}</span>}
+                </ResultField>
+                <ResultField label={shippingSecondaryLabel}>{shippingSecondaryValue}</ResultField>
+              </dl>
+            </section>
+          </div>
+
+          {racketLines.length > 0 && (
+            <section className={sectionClass}>
+              <h2 className={headingClass}>라켓·스트링별 작업 정보</h2>
+              <ul className="grid gap-3 bp-md:grid-cols-2">
+                {racketLines.map((line: any, idx: number) => (
+                  <li key={line.id ?? idx} className="min-w-0 space-y-3 rounded-control bg-muted/40 p-3">
+                    <h3 className="break-words [overflow-wrap:anywhere] font-ui-medium">라켓 {line.racketType || line.racketLabel || `${idx + 1}번`}</h3>
+                    <dl className="grid gap-2 text-ui-body-sm">
+                      <ResultField label="스트링">{line.stringName || "스트링명 미입력"}</ResultField>
+                      {(line.tensionMain || line.tensionCross) && (
+                        <ResultField label="텐션">
+                          메인 {line.tensionMain ? `${line.tensionMain}LB` : "-"} / 크로스 {line.tensionCross ? `${line.tensionCross}LB` : "-"}
+                        </ResultField>
+                      )}
+                      {typeof line.mountingFee === "number" && <ResultField label="장착비">{line.mountingFee.toLocaleString("ko-KR")}원</ResultField>}
+                      {line.note && <ResultField label="메모"><span className="whitespace-pre-wrap">{line.note}</span></ResultField>}
+                    </dl>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {stringDetails?.requirements && (
+            <section className={sectionClass}>
+              <h2 className={headingClass}>추가 요청사항</h2>
+              <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{String(stringDetails.requirements)}</p>
+            </section>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-ui-body-sm">
+            {!paymentNeedsReview && !trackingAction && (
+              <p className="text-muted-foreground">문의 사항은 <Link href="/support" className="underline underline-offset-2">고객센터</Link>로 연락해 주세요.</p>
+            )}
+            <Button asChild variant="outline" className="ml-auto"><Link href="/">홈으로 돌아가기</Link></Button>
+          </div>
+        </div>
+      </SiteContainer>
     </>
   );
 }

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import { compileTsModule } from "./helpers/compile-ts-module.mjs";
 
 const read = (path) => fs.readFileSync(path, "utf8");
 
@@ -40,7 +41,153 @@ test("단독 신청 결제 오류 화면은 결과 확인 전 재결제를 안�
   const success = read("app/services/success/page.tsx");
   assert.match(apply, /결과를 확인할 때까지 중복 결제하지 마세요/);
   assert.match(success, /isNicePaymentConfirmed = isNicePayment && application\.servicePaid === true/);
-  assert.match(success, /isNicePaymentConfirmed \? "카드\/간편결제 완료" : "카드\/간편결제 상태 확인 필요"/);
+  assert.match(success, /isNicePaymentConfirmed \? "카드\/간편결제 완료"/);
+  assert.match(success, /결제 결과를 확인할 때까지 같은 신청을 다시 결제하지 마세요/);
+  assert.match(success, /isNicePaymentConfirmed \|\| application.status === "취소" \? \(\s*<CompletedNiceSubmission/);
+  assert.match(success, /cardCanContinue && niceCheckout \? \([\s\S]*<PaymentDeadline[\s\S]*<ApplicationNiceCheckoutButton/);
+  assert.match(success, /visitChangeRequired=\{niceCheckout.state === "visit_required"\}/);
+  assert.match(success, /<PaymentLifecycleSummary view=\{paymentLifecycleView\}/);
+});
+
+test("신청 결과는 결제 상태에 따라 제목과 주요 행동을 구분한다", () => {
+  const success = read("app/services/success/page.tsx");
+  const presentation = success.slice(success.indexOf("  const paymentState ="), success.indexOf("  const sectionClass ="));
+  const stateFor = (state, overrides = {}) => vm.runInNewContext(
+    `${presentation} ({ resultTitle, statusLabel, cardCanContinue, cardNeedsReview, trackingAction })`,
+    {
+      application: { status: "검토 중", packageApplied: false }, isCanceledStandaloneCard: false,
+      isNicePayment: true, isNicePaymentConfirmed: state === "paid", needsStandaloneCardPaymentCheck: state !== "paid",
+      niceCheckout: state ? { state } : null, canContinueNicePayment: ["available", "visit_required"].includes(state),
+      nicePaymentLabel: state === "visit_required" ? "방문 시간 변경 필요" : null,
+      isStringingCanceledStatus: (status) => status === "취소", bankInfo: null,
+      paymentLifecycleView: { paymentState: state === "paid" ? "paid" : "waiting", amount: 12000 },
+      hasLinkedPayment: false, rental: null, order: null, needsInboundTracking: false,
+      hasTracking: false, progressGuide: { status: "접수 완료" }, ...overrides,
+    },
+  );
+  for (const state of ["checking", "check_required"]) {
+    const view = stateFor(state);
+    assert.equal(view.resultTitle, "신청서가 저장되었습니다");
+    assert.equal(view.cardNeedsReview, true);
+    assert.equal(view.cardCanContinue, false);
+  }
+  assert.equal(stateFor("checking").statusLabel, "승인 결과 확인 중");
+  assert.equal(stateFor("check_required").statusLabel, "결제 확인 필요");
+  assert.equal(stateFor("available").cardCanContinue, true);
+  assert.equal(stateFor("visit_required").statusLabel, "방문 시간 변경 필요");
+  assert.equal(stateFor("paid", { needsInboundTracking: true }).trackingAction, true);
+  assert.equal(stateFor("paid").statusLabel, "카드/간편결제 완료");
+  assert.equal(stateFor("canceled", { application: { status: "취소" } }).resultTitle, "신청이 취소되었습니다");
+  const nonCard = { isNicePayment: false, needsStandaloneCardPaymentCheck: false };
+  assert.equal(stateFor(null, { ...nonCard, bankInfo: {}, paymentLifecycleView: { paymentState: "transfer", amount: 12000 } }).statusLabel, "입금 대기");
+  assert.equal(stateFor(null, {
+    ...nonCard, application: { packageApplied: true }, paymentLifecycleView: { paymentState: "package_applied" },
+  }).statusLabel, "패키지 적용");
+  const paidParent = {
+    ...nonCard, hasLinkedPayment: true, paymentLifecycleView: { paymentState: "paid", amount: 12000 },
+  };
+  assert.equal(stateFor(null, {
+    ...paidParent, application: { orderId: "order", paymentSource: "order:order" }, order: { _id: "order" },
+  }).statusLabel, "구매 연계");
+  assert.equal(stateFor(null, {
+    ...paidParent, application: { rentalId: "rental", paymentSource: "rental:rental" }, rental: { _id: "rental" },
+  }).statusLabel, "대여 연계");
+});
+
+test("결제 모델을 통과한 입금 대기에서만 계좌와 기한을 렌더링한다", () => {
+  const success = read("app/services/success/page.tsx");
+  const date = compileTsModule("lib/date/payment-event-date.ts");
+  const flowStatus = compileTsModule("lib/status/flow-status.ts");
+  const { resolvePaymentLifecycle } = compileTsModule("lib/payments/payment-lifecycle-view.ts", {
+    "@/lib/date/payment-event-date": date,
+    "@/lib/orders/cancel-finalization": compileTsModule("lib/orders/cancel-finalization.ts"),
+    "@/lib/status/flow-status": flowStatus,
+    "@/lib/payments/nice/session-evidence": compileTsModule("lib/payments/nice/session-evidence.ts", {
+      "@/lib/date/payment-event-date": date,
+    }),
+    "@/lib/payments/nice/stringing-payment-policy": compileTsModule("lib/payments/nice/stringing-payment-policy.ts", {
+      "@/lib/date/payment-event-date": date,
+    }),
+  });
+  const lifecycle = success.slice(success.indexOf("  const rentalBankPending ="), success.indexOf("  const nicePaymentLabel ="));
+  const presentation = success.slice(success.indexOf("  const paymentState ="), success.indexOf("  const sectionClass ="));
+  const sectionStart = success.indexOf('<section aria-labelledby="service-next-title"');
+  const section = success.slice(sectionStart, success.indexOf("</section>", sectionStart) + "</section>".length);
+  const { outputText } = ts.transpileModule(
+    `${lifecycle}
+${presentation}
+exports.result = { paymentState, statusLabel, trackingAction, section: (${section}) };`,
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } },
+  );
+  const render = (application, parent = {}) => {
+    const exports = {};
+    const fields = [];
+    const links = [];
+    const text = [];
+    const collect = (value) => {
+      if (Array.isArray(value)) value.forEach(collect);
+      else if (typeof value === "string") text.push(value);
+      else if (value && typeof value === "object") {
+        if (value.type === "ResultField") fields.push(value.props.label);
+        if (value.type === "Link") links.push(value.props.href);
+        collect(value.children);
+      }
+    };
+    vm.runInNewContext(outputText, {
+      exports, resolvePaymentLifecycle, isStringingCanceledStatus: flowStatus.isStringingCanceledStatus,
+      React: { createElement: (type, props, ...children) => ({ type, props, children }) },
+      ResultField: "ResultField", Button: "Button", Link: "Link",
+      application, ownerUserId: application.userId, hasLinkedPayment: Boolean(application.orderId || application.rentalId),
+      order: null, rental: null, orderHasRacket: false, ...parent,
+      niceCheckout: null, isNicePayment: false, isNicePaymentConfirmed: false,
+      isCanceledStandaloneCard: false, canContinueNicePayment: false, needsStandaloneCardPaymentCheck: false,
+      bankInfo: { label: "은행", account: "계좌", holder: "예금주" }, depositDateLabel: "2026. 12. 20.",
+      depositor: null, needsInboundTracking: true, hasTracking: false, sectionClass: "", headingClass: "",
+      mypageFlowHref: "/mypage", progressGuide: { status: "접수 완료", primaryHref: "/shipping" },
+    });
+    collect(exports.result.section);
+    return { ...exports.result, fields, links, content: text.join("") };
+  };
+  const app = { _id: "app", userId: "member", totalPrice: 12000, status: "검토 중",
+    paymentMethod: "bank_transfer", paymentStatus: "결제대기" };
+  const transfer = render(app);
+  assert.equal(transfer.paymentState, "transfer");
+  assert.ok(transfer.fields.includes("계좌번호"));
+  assert.ok(transfer.fields.includes("입금 금액"));
+  assert.match(transfer.content, /입금 기한/);
+  assert.equal(transfer.links.includes("/shipping"), false);
+
+  const paid = render({ ...app, paymentStatus: "입금완료" });
+  assert.equal(paid.paymentState, "paid");
+  assert.equal(paid.links.includes("/shipping"), true);
+  const order = { _id: "order", userId: "member", totalPrice: 12000, paymentStatus: "입금완료",
+    paymentInfo: { method: "무통장 입금", status: "paid", total: 12000 } };
+  const rental = { _id: "rent", userId: "member", amount: { total: 12000 },
+    payment: { method: "bank_transfer" }, status: "paid", paymentStatus: "결제완료" };
+  const linkedOrder = { ...app, orderId: "order", paymentSource: "order:order" };
+  const linkedRental = { ...app, rentalId: "rent", paymentSource: "rental:rent" };
+  const paidOrder = render(linkedOrder, { order });
+  const paidRental = render(linkedRental, { rental });
+  assert.equal(paidOrder.paymentState, "paid");
+  assert.equal(paidRental.paymentState, "paid");
+  assert.equal(render(linkedRental, { rental: { ...rental, status: "pending", paymentStatus: undefined } }).paymentState, "transfer");
+
+  const missingParent = render(linkedOrder);
+  const wrongOwner = render(linkedOrder, { order: { ...order, userId: "other" } });
+  const uncertain = render({ ...app, paymentInfo: { status: "입금완료" } });
+  for (const result of [missingParent, wrongOwner, uncertain]) {
+    assert.equal(result.paymentState, "checking");
+    assert.equal(result.statusLabel, "결제 확인 필요");
+    assert.equal(result.links.includes("/shipping"), false);
+    assert.equal(result.links.includes("/support"), true);
+  }
+  const reversals = ["환불완료", "취소", "부분취소"].map((status) => render({ ...app, status, paymentStatus: status }));
+  assert.deepEqual(reversals.map((result) => result.paymentState), ["refunded", "canceled", "partial_cancel"]);
+  assert.ok(reversals.every((result) => !result.links.includes("/shipping")));
+  for (const result of [paid, paidOrder, paidRental, missingParent, wrongOwner, uncertain, ...reversals]) {
+    assert.equal(result.fields.includes("계좌번호"), false);
+    assert.doesNotMatch(result.content, /입금 기한/);
+  }
 });
 
 test("카드 재시도는 저장된 신청서를 사용하고 슬롯 오류에서만 시간을 초기화한다", () => {
