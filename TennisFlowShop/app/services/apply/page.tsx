@@ -1850,7 +1850,7 @@ export default function StringServiceApplyPage() {
 
       {/* Main */}
       <SiteContainer variant="wide" className={`pt-6 bp-sm:pt-8 bp-lg:pb-8 ${
-        currentStep === totalSteps && (showCardCheckout || submittedNiceId) ? "pb-52 bp-sm:pb-48" : "pb-36 bp-sm:pb-40"
+        currentStep === totalSteps && (showCardCheckout || submittedNiceId) ? "pb-8" : "pb-36 bp-sm:pb-40"
       }`}>
         <div className="mx-auto max-w-[1280px]">
           {/* Progress Steps */}
@@ -1999,11 +1999,12 @@ export default function StringServiceApplyPage() {
                       compactSummary={compactSummaryText}
                       handleSubmit={() => void doSubmit(true)}
                       finalAction={
-                        showCardCheckout || submittedNiceId ? (
+                        showCardCheckout || submittedNiceId ? (renderActions) => (
                           <ApplicationNiceCheckoutButton
                             key={niceOwner ?? "checking"}
                             disabled={Boolean(niceCheckoutDisabledReason)}
                             disabledReason={niceCheckoutDisabledReason}
+                            renderActions={renderActions}
                             payableAmount={checkoutTotal}
                             submitApplication={() => doSubmit(false)}
                             applicationId={submittedNiceId ?? undefined}

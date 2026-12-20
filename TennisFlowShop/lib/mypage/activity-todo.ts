@@ -9,6 +9,7 @@ import {
 
 export type MypageTodoReasonCode =
   | "application_card_payment"
+  | "application_payment_check"
   | "application_visit_change"
   | "application_inbound_tracking"
   | "order_confirm"
@@ -30,6 +31,7 @@ export type MypageTodoReasonMeta = {
 
 export const MYPAGE_TODO_REASON_META: Record<MypageTodoReasonCode, MypageTodoReasonMeta> = {
   application_card_payment: { kind: "required", label: "다음 조치", message: "신청 상세에서 카드 결제를 완료해 주세요." },
+  application_payment_check: { kind: "required", label: "다음 조치", message: "결제 결과 확인이 필요합니다. 같은 신청을 다시 결제하지 말고 신청 상세에서 상태와 안내를 확인해 주세요." },
   application_visit_change: { kind: "required", label: "다음 조치", message: "신청 상세에서 새 방문 시간을 선택해 주세요." },
   application_inbound_tracking: {
     kind: "required",
@@ -185,6 +187,7 @@ export function resolveApplicationTodoReason(
 
   if (app.cardCheckoutState === "available") return "application_card_payment";
   if (app.cardCheckoutState === "visit_required") return "application_visit_change";
+  if (app.cardCheckoutState === "check_required") return "application_payment_check";
   if (app.cardCheckoutState && app.cardCheckoutState !== "paid") return null;
 
   if (app.needsInboundTracking && !app.hasTracking) return "application_inbound_tracking";
