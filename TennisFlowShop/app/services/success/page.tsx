@@ -1,6 +1,6 @@
 import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
 import { PaymentDeadline } from "@/components/payments/PaymentDeadline";
-import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
+import { resolvePaymentLifecycle, type PaymentLifecycleInput } from "@/lib/payments/payment-lifecycle-view";
 import { stringingCheckoutCheckReason, stringingCheckoutLabel } from "@/app/services/apply/_components/stringing-payment-copy";
 import ApplicationNiceCheckoutButton, { CompletedNiceSubmission } from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
 import { getStringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
@@ -29,7 +29,7 @@ import { formatKoreanPhone } from "@/lib/phone";
 import { CheckCircle, FileText } from "lucide-react";
 import { isStringingCanceledStatus } from "@/lib/status/flow-status";
 import type { ReactNode } from "react";
-import { ObjectId } from "mongodb";
+import { ObjectId, type Document } from "mongodb";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import RacketCareSuccessFeedback from "@/app/checkout/success/_components/RacketCareSuccessFeedback";
@@ -292,15 +292,18 @@ export default async function StringServiceSuccessPage(props: Props) {
       ? stringDetails.racketLines
       : [];
 
-  // (통합결제) 주문 금액(라켓+스트링)까지 함께 보여주기 위한 주문 조회
-  const orderObjectId =
-    application.orderId && ObjectId.isValid(String(application.orderId))
-      ? new ObjectId(String(application.orderId))
-      : null;
+  const paymentSource = typeof application.paymentSource === "string" ? application.paymentSource.trim() : "";
+  const hasLinkedPayment = Boolean(ownerOrderId || ownerRentalId || /^(order|rental):/.test(paymentSource));
+  const canReadParent = (kind: "order" | "rental", id: string | null, otherId: string | null): id is string =>
+    Boolean(id && !otherId && ObjectId.isValid(id) && (!paymentSource || paymentSource === `${kind}:${id}`));
+  const ownsParent = (record: Document) => ownerUserId
+    ? String(record.userId ?? "") === ownerUserId
+    : record.userId === null || (record.userId === undefined && Boolean(record.guestInfo));
 
-  const order = orderObjectId
-    ? await db.collection("orders").findOne({ _id: orderObjectId })
+  const orderRecord = canReadParent("order", ownerOrderId, ownerRentalId)
+    ? await db.collection("orders").findOne({ _id: new ObjectId(ownerOrderId) }).catch(() => null)
     : null;
+  const order = orderRecord && ownsParent(orderRecord) ? orderRecord : null;
   const orderHasRacket =
     Array.isArray((order as any)?.items) &&
     (order as any).items.some((it: any) =>
@@ -346,11 +349,10 @@ export default async function StringServiceSuccessPage(props: Props) {
 
   // (대여 기반 신청서) rentalId가 있으면 대여 주문을 조회해서
   // 결제 요약을 '대여 결제 완료 금액' 기준으로 표시한다.
-  const rentalIdStr = application.rentalId ? String(application.rentalId) : "";
-  const rentalObjectId = ObjectId.isValid(rentalIdStr) ? new ObjectId(rentalIdStr) : null;
-  const rental = rentalObjectId
-    ? await db.collection("rental_orders").findOne({ _id: rentalObjectId })
+  const rentalRecord = canReadParent("rental", ownerRentalId, ownerOrderId)
+    ? await db.collection("rental_orders").findOne({ _id: new ObjectId(ownerRentalId) }).catch(() => null)
     : null;
+  const rental = rentalRecord && ownsParent(rentalRecord) ? rentalRecord : null;
 
   const rentalDeposit = rental ? Number(rental.amount?.deposit ?? 0) : 0;
   const rentalFee = rental ? Number(rental.amount?.fee ?? 0) : 0;
@@ -364,17 +366,18 @@ export default async function StringServiceSuccessPage(props: Props) {
 
   const displayTotal = rental ? rentalTotal : Number(order ? combinedTotal : serviceSubtotal);
 
-  // 무통장 입금 정보 우선순위:
-  // 1) 대여 기반 신청서면 rental.payment 우선
-  // 2) 통합결제(구매+서비스)면 order.payment/paymentInfo 우선
-  // 3) 그 외에는 신청서 shippingInfo 기준
-  const orderBankKey = (order as any)?.payment?.bank ?? (order as any)?.paymentInfo?.bank ?? null;
-  const orderDepositor =
-    (order as any)?.payment?.depositor ?? (order as any)?.paymentInfo?.depositor ?? null;
-
-  const bankKey = rental?.payment?.bank ?? orderBankKey ?? shippingInfo?.bank ?? null;
-  const depositor = rental?.payment?.depositor ?? orderDepositor ?? shippingInfo?.depositor ?? null; // 신청서에도 depositor가 있으면 보조신청서에도 depositor가 있으면 보조
+  const parentRecord = rental ?? order;
+  const bankRecord = hasLinkedPayment ? parentRecord : application;
+  const bankKey = bankRecord?.payment?.bank ?? bankRecord?.paymentInfo?.bank ??
+    (!hasLinkedPayment ? shippingInfo?.bank : null);
+  const depositor = bankRecord?.payment?.depositor ?? bankRecord?.paymentInfo?.depositor ??
+    (!hasLinkedPayment ? shippingInfo?.depositor : null);
   const bankInfo = bankKey ? (bankLabelMap as any)[bankKey] : null;
+  const depositDate = hasLinkedPayment && parentRecord?.createdAt
+    ? new Date(parentRecord.createdAt)
+    : hasLinkedPayment ? null : createdAtDate;
+  const depositDateLabel = depositDate && Number.isFinite(depositDate.getTime())
+    ? depositDate.toLocaleDateString("ko-KR") : null;
   const isNicePayment =
     (application as any)?.paymentInfo?.provider === "nicepay" ||
     (application as any)?.paymentMethod === "nicepay";
@@ -386,7 +389,18 @@ export default async function StringServiceSuccessPage(props: Props) {
     !needsStandaloneCardPaymentCheck;
   const isCanceledStandaloneCard = needsStandaloneCardPaymentCheck && application.status === "취소";
   const niceCheckout = await getStringingNiceCheckoutView(db, application);
-  const paymentLifecycleView = resolvePaymentLifecycle({ kind: "stringing", record: application, stringingCheckout: niceCheckout }, new Date());
+  // 대여 신청의 무통장입금 대기는 부모 거래의 pending 상태에 기록된다.
+  const rentalBankPending = rental?.status === "pending" && rental.payment?.method === "bank_transfer" &&
+    !rental.paymentStatus && !rental.paymentInfo?.status && !rental.paidAt;
+  const parent: PaymentLifecycleInput["parent"] = rental
+    ? { kind: "rental", record: rentalBankPending ? { ...rental, paymentStatus: "입금대기" } : rental }
+    : order ? { kind: orderHasRacket ? "racket_stringing_order" : "product_stringing_order", record: order } : undefined;
+  const paymentLifecycleView = resolvePaymentLifecycle({
+    kind: "stringing",
+    record: hasLinkedPayment ? { ...application, userId: ownerUserId } : application,
+    stringingCheckout: niceCheckout,
+    parent,
+  }, new Date());
   const nicePaymentLabel = stringingCheckoutLabel(niceCheckout?.state) ?? getNiceStringingPaymentLabel(application);
   const canContinueNicePayment = niceCheckout?.state === "available" || niceCheckout?.state === "visit_required";
 
@@ -460,27 +474,35 @@ export default async function StringServiceSuccessPage(props: Props) {
     };
   })();
 
-  const canceled = isCanceledStandaloneCard || niceCheckout?.state === "canceled" ||
-    isStringingCanceledStatus(application.status);
-  const cardCanContinue = !application.packageApplied && isNicePayment &&
+  const paymentState = paymentLifecycleView.paymentState;
+  const applicationCanceled = isCanceledStandaloneCard || isStringingCanceledStatus(application.status);
+  const canceled = applicationCanceled || niceCheckout?.state === "canceled" || paymentState === "canceled";
+  const refunded = paymentState === "refunded" || paymentState === "partial_cancel";
+  const cardCanContinue = !canceled && !refunded && !hasLinkedPayment && !application.packageApplied && isNicePayment &&
     !isNicePaymentConfirmed && application.status !== "취소" && canContinueNicePayment;
-  const cardNeedsReview = !canceled && !isNicePaymentConfirmed &&
+  const cardNeedsReview = !canceled && !refunded && !isNicePaymentConfirmed &&
     (isNicePayment || needsStandaloneCardPaymentCheck) && !cardCanContinue;
-  const bankAwaitingPayment = !canceled && !application.packageApplied && !isNicePayment && bankInfo &&
-    paymentLifecycleView.paymentState !== "paid";
-  const resultTitle = canceled ? "신청이 취소되었습니다"
-    : cardNeedsReview || cardCanContinue || bankAwaitingPayment ? "신청서가 저장되었습니다"
-      : "신청이 완료되었습니다";
-  const statusLabel = canceled ? "신청 취소"
-    : isNicePaymentConfirmed ? "카드/간편결제 완료"
-      : niceCheckout?.state === "checking" ? "승인 결과 확인 중"
-        : cardNeedsReview ? "결제 확인 필요"
+  const depositAmount = paymentLifecycleView.amount;
+  const bankAwaitingPayment = !canceled && !application.packageApplied && !isNicePayment && Boolean(bankInfo) &&
+    paymentState === "transfer" && depositAmount !== null && depositAmount > 0;
+  const paymentNeedsReview = !canceled && !refunded && !cardCanContinue && !bankAwaitingPayment &&
+    (cardNeedsReview || paymentState === "checking" || paymentState === "transfer" ||
+      (hasLinkedPayment && paymentState !== "paid" && paymentState !== "not_applicable"));
+  const resultTitle = applicationCanceled ? "신청이 취소되었습니다"
+    : canceled ? "결제가 취소되었습니다"
+      : refunded || paymentNeedsReview || cardCanContinue || bankAwaitingPayment ? "신청서가 저장되었습니다"
+        : "신청이 완료되었습니다";
+  const statusLabel = canceled ? (applicationCanceled ? "신청 취소" : "결제 취소")
+    : refunded ? (paymentState === "refunded" ? "환불 완료" : "부분 취소")
+      : paymentNeedsReview ? (niceCheckout?.state === "checking" ? "승인 결과 확인 중" : "결제 확인 필요")
+        : isNicePaymentConfirmed ? "카드/간편결제 완료"
           : cardCanContinue ? (nicePaymentLabel ?? "카드 결제 대기")
-            : application.packageApplied ? "패키지 적용"
-              : rental ? "대여 연계" : order ? "구매 연계"
-                : bankAwaitingPayment ? "입금 대기" : progressGuide.status;
-  const trackingAction = !canceled && !needsStandaloneCardPaymentCheck && needsInboundTracking && !hasTracking;
-  const showFulfillmentGuide = !canceled && !cardNeedsReview && !cardCanContinue && !bankAwaitingPayment;
+            : bankAwaitingPayment ? "입금 대기"
+              : !hasLinkedPayment && paymentState === "paid" && !isNicePayment ? "결제 완료"
+                : application.packageApplied ? "패키지 적용"
+                : rental ? "대여 연계" : order ? "구매 연계" : progressGuide.status;
+  const showFulfillmentGuide = !canceled && !refunded && !paymentNeedsReview && !cardCanContinue && !bankAwaitingPayment;
+  const trackingAction = showFulfillmentGuide && !needsStandaloneCardPaymentCheck && needsInboundTracking && !hasTracking;
   const sectionClass = "min-w-0 space-y-4 rounded-panel border border-border bg-card p-4 bp-sm:p-6";
   const headingClass = "text-ui-section-title font-ui-medium";
 
@@ -492,12 +514,12 @@ export default async function StringServiceSuccessPage(props: Props) {
           <div data-cy="service-success-summary-card" className="grid gap-5 bp-md:gap-6">
             <header className="space-y-4">
               <div className="flex flex-wrap items-start gap-3 bp-sm:items-center">
-                <span className={`grid size-10 shrink-0 place-items-center rounded-control ${isNicePaymentConfirmed && !canceled ? "bg-success/10 text-success" : "bg-muted text-foreground"}`}>
-                  {isNicePaymentConfirmed && !canceled ? <CheckCircle className="size-5" aria-hidden="true" /> : <FileText className="size-5" aria-hidden="true" />}
+                <span className={`grid size-10 shrink-0 place-items-center rounded-control ${isNicePaymentConfirmed && showFulfillmentGuide ? "bg-success/10 text-success" : "bg-muted text-foreground"}`}>
+                  {isNicePaymentConfirmed && showFulfillmentGuide ? <CheckCircle className="size-5" aria-hidden="true" /> : <FileText className="size-5" aria-hidden="true" />}
                 </span>
                 <div className="min-w-0 space-y-2">
                   <h1 className="text-ui-page-title font-ui-medium">{resultTitle}</h1>
-                  <Badge variant={canceled ? "neutral" : cardNeedsReview ? "warning" : isNicePaymentConfirmed ? "success" : "info"} wrap="normal">
+                  <Badge variant={canceled || refunded ? "neutral" : paymentNeedsReview ? "warning" : isNicePaymentConfirmed ? "success" : "info"} wrap="normal">
                     {statusLabel}
                   </Badge>
                 </div>
@@ -515,17 +537,17 @@ export default async function StringServiceSuccessPage(props: Props) {
             <section aria-labelledby="service-next-title" className={sectionClass}>
               <div className="space-y-2">
                 <h2 id="service-next-title" className={headingClass}>
-                  {canceled ? "취소된 신청 내역"
-                    : cardNeedsReview ? (niceCheckout?.state === "checking" ? "결제 결과를 확인 중입니다" : "결제 결과 확인이 필요합니다")
+                  {canceled || refunded ? "결제 내역 확인"
+                    : paymentNeedsReview ? (niceCheckout?.state === "checking" ? "결제 결과를 확인 중입니다" : "결제 결과 확인이 필요합니다")
                       : cardCanContinue ? (niceCheckout?.state === "visit_required" ? "방문 시간을 다시 선택해 주세요" : "카드/간편결제를 진행해 주세요")
                         : bankAwaitingPayment ? "무통장 입금 안내" : "다음 단계"}
                 </h2>
-                {canceled ? (
-                  <p className="text-ui-body-sm text-muted-foreground">신청 내역에서 취소 및 결제 상태를 확인해 주세요.</p>
-                ) : cardNeedsReview ? (
+                {canceled || refunded ? (
+                  <p className="text-ui-body-sm text-muted-foreground">신청 내역에서 취소 및 환불 상태를 확인해 주세요.</p>
+                ) : paymentNeedsReview ? (
                   <div className="space-y-1 text-ui-body-sm text-muted-foreground">
-                    <p>{niceCheckout ? stringingCheckoutCheckReason(niceCheckout) : "저장된 신청의 카드 승인 결과를 확인해야 합니다."}</p>
-                    <p>결제 결과를 확인할 때까지 같은 신청을 다시 결제하지 마세요.</p>
+                    <p>{cardNeedsReview && niceCheckout ? stringingCheckoutCheckReason(niceCheckout) : "신청 내역에서 결제 상태와 다음 안내를 확인해 주세요."}</p>
+                    <p>결제 결과를 확인할 때까지 같은 신청을 다시 결제하지 마세요. 추가 입금도 하지 마세요.</p>
                   </div>
                 ) : cardCanContinue && niceCheckout?.state === "visit_required" ? (
                   <p className="text-ui-body-sm text-muted-foreground">새 방문 시간을 저장한 뒤 결제를 이어갈 수 있습니다.</p>
@@ -557,9 +579,10 @@ export default async function StringServiceSuccessPage(props: Props) {
                     <ResultField label="은행">{bankInfo.label}</ResultField>
                     <ResultField label="계좌번호"><span className="font-mono">{bankInfo.account}</span></ResultField>
                     <ResultField label="예금주">{bankInfo.holder}</ResultField>
+                    <ResultField label="입금 금액">{depositAmount?.toLocaleString()}원</ResultField>
                     {depositor && <ResultField label="입금자명">{String(depositor)}</ResultField>}
                   </dl>
-                  <p className="text-warning">입금 기한 {createdAtLabel} 23:59까지</p>
+                  {depositDateLabel && <p className="text-warning">입금 기한 {depositDateLabel} 23:59까지</p>}
                 </div>
               ) : null}
 
@@ -572,14 +595,15 @@ export default async function StringServiceSuccessPage(props: Props) {
                 <Button asChild variant={trackingAction || cardCanContinue ? "outline" : "highlight"} size="lg" wrap="responsive">
                   <Link data-cy="service-success-application-link" href={mypageFlowHref}>주문/신청 내역 보기</Link>
                 </Button>
-                {(cardNeedsReview || trackingAction) && (
+                {(paymentNeedsReview || trackingAction) && (
                   <Button asChild variant="outline" size="lg" wrap="responsive"><Link href="/support">고객센터 문의</Link></Button>
                 )}
               </div>
             </section>
           </div>
 
-          <RacketCareSuccessFeedback enabled={expectedRacketCareProductIds.length > 0} expectedProductIds={expectedRacketCareProductIds} />
+          <RacketCareSuccessFeedback enabled={expectedRacketCareProductIds.length > 0} expectedProductIds={expectedRacketCareProductIds}
+            title={!showFulfillmentGuide ? "라켓 케어" : undefined} />
 
           <section aria-labelledby="service-payment-title" className={sectionClass}>
             <h2 id="service-payment-title" className={headingClass}>신청 및 결제 요약</h2>
@@ -592,7 +616,7 @@ export default async function StringServiceSuccessPage(props: Props) {
                 <dl className="space-y-3 rounded-control bg-muted/40 p-4">
                   <div>
                     <dt className="text-ui-body-sm text-muted-foreground">
-                      {rental || order ? "합계" : bankAwaitingPayment ? "입금 금액" : "서비스 금액"}
+                      {rental || order ? "합계" : "서비스 금액"}
                     </dt>
                     <dd className="break-words [overflow-wrap:anywhere] text-ui-page-title font-ui-medium tabular-nums">
                       {Number(displayTotal).toLocaleString()}원
@@ -707,7 +731,7 @@ export default async function StringServiceSuccessPage(props: Props) {
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-ui-body-sm">
-            {!cardNeedsReview && !trackingAction && (
+            {!paymentNeedsReview && !trackingAction && (
               <p className="text-muted-foreground">문의 사항은 <Link href="/support" className="underline underline-offset-2">고객센터</Link>로 연락해 주세요.</p>
             )}
             <Button asChild variant="outline" className="ml-auto"><Link href="/">홈으로 돌아가기</Link></Button>
