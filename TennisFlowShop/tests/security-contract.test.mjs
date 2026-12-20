@@ -23,7 +23,10 @@ test("회원 신청 의도 변경은 정확한 배포 출처와 개발 루프백
   const primary = "https://www.dokkaebitennis.com";
   const demo = "https://demo.dokkaebitennis.com";
   const preview = "https://tennisflow-fixture.vercel.app";
-  const policy = (env) => loadSecurityTs(source, { mongodb: {} }, { process: { env } }).isMemberIntentMutation;
+  const policy = (env) => loadSecurityTs(source, {
+    mongodb: {},
+    "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
+  }, { process: { env } }).isMemberIntentMutation;
   const production = policy({ NODE_ENV: "production", STRINGING_MEMBER_INTENTS_ORIGIN: primary });
   const request = (target, origin, hints = {}, contentType = "application/json") => new Request(`${target}/api/applications/stringing/intents`, {
     method: "POST",
