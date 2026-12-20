@@ -23,7 +23,8 @@ function load(path, stubs = {}, env = {}) {
   });
   const compiledModule = { exports: {} };
   vm.runInNewContext(`(function(require,module,exports){${outputText}\n})`, {
-    Response, Request, URL, URLSearchParams, Date, console: { error() {}, warn() {}, log() {} },
+    // 모듈 간에 전달되는 오류는 같은 Error 생성자로 판별한다.
+    Response, Request, URL, URLSearchParams, Date, Error, console: { error() {}, warn() {}, log() {} },
     process: { env: { NICEPAY_CLIENT_KEY: "synthetic", NICEPAY_SECRET_KEY: "synthetic", ...env } },
   })((id) => {
     assert.ok(Object.hasOwn(stubs, id), `unstubbed dependency: ${id}`);
@@ -1130,21 +1131,34 @@ test("회원 신청 의도 API는 인증·출처·계정 전환을 검증하고 
   const post = (data, origin = "https://synthetic.invalid") => endpoint.POST(new Request(url, {
     method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(data),
   }));
-  assert.equal((await post({ owner, expectedVersion: 0 })).status, 401);
+  const expectError = async (response, status, code) => {
+    assert.equal(response.status, status);
+    assert.equal((await response.json()).code, code);
+  };
+  await expectError(await post({ owner, expectedVersion: 0 }), 401, "MEMBER_REQUIRED");
   currentUser = userId;
-  assert.equal((await post({ owner, expectedVersion: 0 }, "https://other.invalid")).status, 403);
-  assert.equal((await post({ owner, expectedVersion: -1 })).status, 400);
+  await expectError(await post({ owner, expectedVersion: 0 }, "https://other.invalid"), 403, "INVALID_ORIGIN");
+  await expectError(await post({ owner, expectedVersion: -1 }), 400, "INVALID_INTENT");
   const initial = await (await endpoint.GET(new Request(url))).json();
   assert.equal(initial.version, 0);
   assert.equal(initial.intent, null);
   assert.equal(m.data.stringing_nice_intent_heads.length, 1);
+  assert.equal(m.data.stringing_nice_submission_intents?.length ?? 0, 0);
   const created = await post({ owner, expectedVersion: 0 });
   assert.equal(created.status, 201);
   const first = await created.json();
-  assert.equal((await post({ owner, expectedVersion: 0 })).status, 200);
+  assert.equal(first.started, true);
+  const beforeReplay = JSON.stringify(m.data);
+  const duplicate = await post({ owner, expectedVersion: 0 });
+  assert.equal(duplicate.status, 200);
+  const replayed = await duplicate.json();
+  assert.equal(replayed.started, false);
+  assert.equal(replayed.version, first.version);
+  assert.equal(replayed.intent.id, first.intent.id);
   currentUser = new ObjectId();
-  assert.equal((await endpoint.GET(new Request(`${url}?intentId=${first.intent.id}`))).status, 404);
-  assert.equal((await post({ owner, expectedVersion: first.version })).status, 403);
+  await expectError(await endpoint.GET(new Request(`${url}?intentId=${first.intent.id}`)), 404, "INTENT_NOT_FOUND");
+  await expectError(await post({ owner, expectedVersion: first.version }), 403, "OWNER_CHANGED");
+  assert.equal(JSON.stringify(m.data), beforeReplay);
 });
 
 test("회원 카드 의도는 다른 기기의 시작 경쟁과 제출 재전송을 한 신청으로 수렴시킨다", async () => {
