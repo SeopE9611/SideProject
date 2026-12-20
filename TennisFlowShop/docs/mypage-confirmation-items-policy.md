@@ -20,6 +20,9 @@
 
 | code                              | kind     | label     | 메시지                                               |
 | --------------------------------- | -------- | --------- | ---------------------------------------------------- |
+| `application_card_payment` | required | 다음 조치 | 신청 상세에서 카드 결제를 완료해 주세요. |
+| `application_visit_change` | required | 다음 조치 | 신청 상세에서 새 방문 시간을 선택해 주세요. |
+| `application_payment_check` | required | 다음 조치 | 결제 결과 확인이 필요합니다. 같은 신청을 다시 결제하지 말고 신청 상세에서 상태와 안내를 확인해 주세요. |
 | `application_inbound_tracking`    | required | 다음 조치 | 라켓 발송 운송장을 등록해주세요.                     |
 | `order_confirm`                   | required | 다음 조치 | 상품을 받으셨다면 구매 확정을 진행해주세요.          |
 | `application_confirm`             | required | 다음 조치 | 작업 내용을 확인하고 교체서비스 확정을 진행해주세요. |
@@ -33,9 +36,12 @@
 
 ### Application
 
-1. `application_inbound_tracking`
-2. `application_confirm`
-3. `product_stringing_review`
+1. 단독 카드 신청의 결제 상태에 따라 `application_card_payment`, `application_visit_change`, `application_payment_check` 중 하나를 반환합니다.
+2. `application_inbound_tracking`
+3. `application_confirm`
+4. `product_stringing_review`
+
+승인 처리 중인 `checking`은 고객의 다음 조치가 정해지기 전이므로 건수에서 제외합니다. `check_required`는 상세에서 결제 결과와 안내를 확인할 항목으로 집계합니다.
 
 ### Order
 

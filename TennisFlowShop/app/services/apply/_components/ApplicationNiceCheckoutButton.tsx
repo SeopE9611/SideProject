@@ -9,7 +9,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PAYMENT_MESSAGES, stringingCheckoutCheckReason, stringingCheckoutLabel, stringingPaymentMessage } from "./stringing-payment-copy";
 import { clearCompletedNiceSubmission } from "./nice-submission.client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 const NICEPAY_SCRIPT_SRC = "https://pay.nicepay.co.kr/v1/js/";
 
@@ -52,6 +52,7 @@ type ApplicationNiceCheckoutButtonProps = {
   isCheckoutCurrent?: () => boolean;
   applicationId?: string;
   disabledReason?: string;
+  renderActions?: (actions: ReactNode, notices: ReactNode) => ReactNode;
   onCheckoutResolved?: (checkout: StringingNiceCheckoutView) => void;
   readyAttemptId?: string;
   visit?: boolean;
@@ -63,7 +64,7 @@ type ApplicationNiceCheckoutButtonProps = {
 
 export default function ApplicationNiceCheckoutButton({
   disabled, payableAmount = 0, resolveCheckout, applicationId, disabledReason, onCheckoutResolved, readyAttemptId, visit, visitChangeRequired, submitApplication,
-  onPaymentFlowStart, onPaymentFlowEnd, onVisitChanged, isCheckoutCurrent,
+  onPaymentFlowStart, onPaymentFlowEnd, onVisitChanged, isCheckoutCurrent, renderActions,
 }: ApplicationNiceCheckoutButtonProps) {
   const router = useRouter();
   const [stored, setStored] = useState<Awaited<ReturnType<NonNullable<ApplicationNiceCheckoutButtonProps["resolveCheckout"]>>>>();
@@ -302,6 +303,51 @@ export default function ApplicationNiceCheckoutButton({
     } finally { if (!request.signal.aborted) finish(); }
   };
 
+  const actions = (
+    <div className={resolveCheckout || renderActions ? "flex flex-wrap gap-2 bp-lg:justify-end" : undefined}>
+      {!terminal && !slotUnavailable && (
+        <Button type="button" onClick={() => handleClick()}
+          disabled={disabled || loading || amountChanged || retryBlocked || (!(resolveCheckout && !stored) && !scriptReady) || (!resolveCheckout && payableAmount <= 0)}
+          variant="highlight" className="min-h-11 w-full whitespace-normal bp-sm:w-auto">
+          {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+          {resolveCheckout && !stored ? (loading ? "신청 상태 확인 중…" : "저장된 신청 상태 확인")
+            : loading ? (renderActions ? "결제 준비 중…" : disabledReason ?? "결제 준비 중…") : attemptId ? "카드 결제 이어가기"
+              : savedId ? "카드/간편결제 이어가기" : "신청서 저장 후 카드/간편결제"}
+        </Button>
+      )}
+      {savedId && (submitApplication || resolveCheckout) && (
+        <Button asChild variant="outline" className="min-h-11 w-full whitespace-normal bp-sm:w-auto">
+          <Link href={`/services/success?applicationId=${encodeURIComponent(savedId)}`}>저장된 신청서 보기</Link>
+        </Button>
+      )}
+      {resolveCheckout && (checkingPayment || retryBlocked || amountChanged || (!stored && message) || reviewStatus === "canceled") && (
+        <Button asChild variant="outline" className="min-h-11 w-full whitespace-normal bp-sm:w-auto">
+          <Link href="/support">고객센터 문의</Link>
+        </Button>
+      )}
+      {canReviewAgain && (
+        <Button type="button" variant="outline" disabled={disabled || loading} onClick={() => handleClick(true)}
+          className="min-h-11 w-full whitespace-normal bp-sm:w-auto">
+          {loading ? "신청 상태 확인 중…" : "신청 상태 다시 확인"}
+        </Button>
+      )}
+    </div>
+  );
+  const notices = (
+    <>
+      {disabledReason && <p role="status" className="text-ui-label text-muted-foreground">{disabledReason}</p>}
+      {!disabledReason && !terminal && !slotUnavailable && (!resolveCheckout || stored) && !scriptReady && (
+        <p role="status" className="text-ui-label text-muted-foreground">
+          {scriptFailed ? "결제창을 불러오지 못했습니다. 네트워크나 콘텐츠 차단 설정을 확인해 주세요." : "카드/간편결제창을 준비 중입니다."}
+        </p>
+      )}
+      {!message && !retryBlocked && !amountChanged && attemptId && <p className="text-ui-label text-muted-foreground">
+        이전 결제창을 닫았는지 확인해 주세요. 이어가기를 누르면 새 결제창을 준비합니다.
+      </p>}
+      {message && <p role="status" className="text-ui-label text-foreground break-words">{message}</p>}
+    </>
+  );
+
   return (
     <div className="space-y-2">
       {resolveCheckout && (
@@ -327,44 +373,7 @@ export default function ApplicationNiceCheckoutButton({
           )}
         </div>
       )}
-      <div className={resolveCheckout ? "flex flex-wrap gap-2 bp-lg:justify-end" : undefined}>
-        {!terminal && !slotUnavailable && (
-          <Button type="button" onClick={() => handleClick()}
-            disabled={disabled || loading || amountChanged || retryBlocked || (!(resolveCheckout && !stored) && !scriptReady) || (!resolveCheckout && payableAmount <= 0)}
-            variant="highlight" className="min-h-11 w-full whitespace-normal bp-sm:w-auto">
-            {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {resolveCheckout && !stored ? (loading ? "신청 상태 확인 중…" : "저장된 신청 상태 확인")
-              : loading ? (disabledReason ?? "결제 준비 중…") : attemptId ? "카드 결제 이어가기"
-                : savedId ? "카드/간편결제 이어가기" : "신청서 저장 후 카드/간편결제"}
-          </Button>
-        )}
-        {savedId && (submitApplication || resolveCheckout) && (
-          <Button asChild variant="outline" className="min-h-11 w-full whitespace-normal bp-sm:w-auto">
-            <Link href={`/services/success?applicationId=${encodeURIComponent(savedId)}`}>저장된 신청서 보기</Link>
-          </Button>
-        )}
-        {resolveCheckout && (checkingPayment || retryBlocked || amountChanged || (!stored && message) || reviewStatus === "canceled") && (
-          <Button asChild variant="outline" className="min-h-11 w-full whitespace-normal bp-sm:w-auto">
-            <Link href="/support">고객센터 문의</Link>
-          </Button>
-        )}
-        {canReviewAgain && (
-          <Button type="button" variant="outline" disabled={disabled || loading} onClick={() => handleClick(true)}
-            className="min-h-11 w-full whitespace-normal bp-sm:w-auto">
-            {loading ? "신청 상태 확인 중…" : "신청 상태 다시 확인"}
-          </Button>
-        )}
-      </div>
-      {disabledReason && <p role="status" className="text-ui-label text-muted-foreground">{disabledReason}</p>}
-      {!disabledReason && !terminal && !slotUnavailable && (!resolveCheckout || stored) && !scriptReady && (
-        <p role="status" className="text-ui-label text-muted-foreground">
-          {scriptFailed ? "결제창을 불러오지 못했습니다. 네트워크나 콘텐츠 차단 설정을 확인해 주세요." : "카드/간편결제창을 준비 중입니다."}
-        </p>
-      )}
-      {!message && !retryBlocked && !amountChanged && attemptId && <p className="text-ui-label text-muted-foreground">
-        이전 결제창을 닫았는지 확인해 주세요. 이어가기를 누르면 새 결제창을 준비합니다.
-      </p>}
-      {message && <p role="status" className="text-ui-label text-foreground break-words">{message}</p>}
+      {renderActions ? renderActions(actions, notices) : <>{actions}{notices}</>}
       {slotUnavailable && isVisit && (
         <div className="space-y-2"><p className="text-ui-body-sm font-medium">방문 시간 변경 필요</p>
           <label className="block text-ui-label">

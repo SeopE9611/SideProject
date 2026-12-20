@@ -543,7 +543,7 @@ const stringingCardStatus: Record<string, { label: string; action: string }> = {
   available: { label: "카드 결제 대기", action: "신청 상세에서 카드 결제를 완료해 주세요." },
   visit_required: { label: "방문 시간 변경 필요", action: "신청 상세에서 새 방문 시간을 선택해 주세요." },
   checking: { label: "결제 확인 중", action: "결제 결과가 확인될 때까지 기다려 주세요." },
-  check_required: { label: "결제 확인 필요", action: "중복 결제하지 말고 신청 상세를 확인하거나 고객센터에 문의해 주세요." },
+  check_required: { label: "결제 확인 필요", action: getMypageTodoReasonMeta("application_payment_check").message },
 };
 
 const getCompactStatusLabel = (label: string) => {

@@ -297,6 +297,33 @@ function checkoutLifecycle() {
   return { render, renderButton, renderControl, requests, opened };
 }
 
+test("최종 카드결제 푸터만 상태 안내와 버튼 행을 분리한다", async () => {
+  const { renderControl, requests } = checkoutLifecycle();
+  const reason = "기존 카드 신청의 결제 결과를 확인해 주세요.";
+  const renderNotice = (props) => renderControl("member", null, null, props,
+    (child) => child.type === "p" && child.props.role === "status");
+  let footerActions;
+  let footerNotices;
+  const props = { disabled: true, disabledReason: reason, payableAmount: 12000,
+    renderActions: (actions, notices) => {
+      footerActions = actions;
+      footerNotices = notices;
+      return { type: "footer", props: { children: [notices, actions] } };
+    },
+  };
+  assert.equal(renderNotice(props).children, reason);
+  const payment = footerActions.props.children[0].props;
+  assert.equal(payment.disabled, true);
+  await payment.onClick();
+  assert.equal(requests.length, 0);
+  assert.equal(footerNotices.props.children.filter((node) => node?.type === "p").length, 1);
+
+  const footer = read("app/services/apply/_components/steps/ApplyStepFooter.tsx");
+  assert.match(footer, /\{notices\}[\s\S]*bp-lg:justify-end[\s\S]*\{secondaryAction\}[\s\S]*\{actions\}/);
+  assert.match(footer, /ResizeObserver\(measure\)/);
+  assert.match(read("app/services/apply/page.tsx"), /finalAction=\{[\s\S]*renderActions=\{renderActions\}/);
+});
+
 test("카드 버튼 생명주기는 계정·신청 키로 구분하고 레거시 이전은 같은 요청을 유지한다", async () => {
   const { render, requests, opened } = checkoutLifecycle();
   const a = { key: "key-a" };
