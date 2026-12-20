@@ -1,3 +1,4 @@
+import { isMemberIntentMutation } from "@/app/features/stringing-applications/api/member-submission-intent";
 import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { getStringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import { orderCancelSnapshot, isOrderCancellationInFlight, OrderCancelConflict } from "@/lib/orders/cancel-write-guard";
@@ -4140,7 +4141,13 @@ export async function handleSubmitStringingApplication(req: Request) {
   const guestRentalId = rentalClaims && "rentalId" in rentalClaims ? rentalClaims.rentalId : null;
 
   try {
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ message: "신청 요청 형식을 확인해 주세요." }, { status: 400 });
+    }
+    if (body.niceSubmissionIntentId !== undefined && !isMemberIntentMutation(req)) {
+      return NextResponse.json({ code: "INVALID_ORIGIN", message: "요청 출처를 확인해 주세요." }, { status: 403 });
+    }
     const db = await getDb();
 
     let result;
@@ -4209,7 +4216,10 @@ export async function handleSubmitStringingApplication(req: Request) {
     return response;
   } catch (e: any) {
     if (e?.status) {
-      return NextResponse.json({ message: e.message ?? "요청 처리 실패", ...(e.code === "VISIT_SLOT_UNAVAILABLE" ? { code: e.code } : {}) }, { status: e.status });
+      const code = typeof e.code === "string" &&
+        (/^INTENT_[A-Z_]+$/.test(e.code) || ["VISIT_SLOT_UNAVAILABLE", "MEMBER_REQUIRED", "OWNER_CHANGED", "INVALID_INTENT"].includes(e.code))
+        ? e.code : undefined;
+      return NextResponse.json({ message: e.message ?? "요청 처리 실패", ...(code ? { code } : {}) }, { status: e.status });
     }
     console.error("[POST stringing_application]", e);
     return NextResponse.json({ message: "서버 오류 발생" }, { status: 500 });
