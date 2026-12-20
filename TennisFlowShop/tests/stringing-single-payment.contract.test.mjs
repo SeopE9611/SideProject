@@ -40,7 +40,47 @@ test("단독 신청 결제 오류 화면은 결과 확인 전 재결제를 안�
   const success = read("app/services/success/page.tsx");
   assert.match(apply, /결과를 확인할 때까지 중복 결제하지 마세요/);
   assert.match(success, /isNicePaymentConfirmed = isNicePayment && application\.servicePaid === true/);
-  assert.match(success, /isNicePaymentConfirmed \? "카드\/간편결제 완료" : "카드\/간편결제 상태 확인 필요"/);
+  assert.match(success, /isNicePaymentConfirmed \? "카드\/간편결제 완료"/);
+  assert.match(success, /결제 결과를 확인할 때까지 같은 신청을 다시 결제하지 마세요/);
+  assert.match(success, /isNicePaymentConfirmed \|\| application.status === "취소" \? \(\s*<CompletedNiceSubmission/);
+  assert.match(success, /cardCanContinue && niceCheckout \? \([\s\S]*<PaymentDeadline[\s\S]*<ApplicationNiceCheckoutButton/);
+  assert.match(success, /visitChangeRequired=\{niceCheckout.state === "visit_required"\}/);
+  assert.match(success, /<PaymentLifecycleSummary view=\{paymentLifecycleView\}/);
+});
+
+test("신청 결과는 결제 상태에 따라 제목과 주요 행동을 구분한다", () => {
+  const success = read("app/services/success/page.tsx");
+  const presentation = success.slice(success.indexOf("  const canceled ="), success.indexOf("  const sectionClass ="));
+  const stateFor = (state, overrides = {}) => vm.runInNewContext(
+    `${presentation} ({ resultTitle, statusLabel, cardCanContinue, cardNeedsReview, trackingAction })`,
+    {
+      application: { status: "검토 중", packageApplied: false }, isCanceledStandaloneCard: false,
+      isNicePayment: true, isNicePaymentConfirmed: state === "paid", needsStandaloneCardPaymentCheck: state !== "paid",
+      niceCheckout: state ? { state } : null, canContinueNicePayment: ["available", "visit_required"].includes(state),
+      nicePaymentLabel: state === "visit_required" ? "방문 시간 변경 필요" : null,
+      isStringingCanceledStatus: (status) => status === "취소", bankInfo: null,
+      paymentLifecycleView: { paymentState: "waiting" }, rental: null, order: null, needsInboundTracking: false,
+      hasTracking: false, progressGuide: { status: "접수 완료" }, ...overrides,
+    },
+  );
+  for (const state of ["checking", "check_required"]) {
+    const view = stateFor(state);
+    assert.equal(view.resultTitle, "신청서가 저장되었습니다");
+    assert.equal(view.cardNeedsReview, true);
+    assert.equal(view.cardCanContinue, false);
+  }
+  assert.equal(stateFor("checking").statusLabel, "승인 결과 확인 중");
+  assert.equal(stateFor("check_required").statusLabel, "결제 확인 필요");
+  assert.equal(stateFor("available").cardCanContinue, true);
+  assert.equal(stateFor("visit_required").statusLabel, "방문 시간 변경 필요");
+  assert.equal(stateFor("paid", { needsInboundTracking: true }).trackingAction, true);
+  assert.equal(stateFor("paid").statusLabel, "카드/간편결제 완료");
+  assert.equal(stateFor("canceled").resultTitle, "신청이 취소되었습니다");
+  const nonCard = { isNicePayment: false, needsStandaloneCardPaymentCheck: false };
+  assert.equal(stateFor(null, { ...nonCard, bankInfo: {} }).statusLabel, "입금 대기");
+  assert.equal(stateFor(null, { ...nonCard, application: { packageApplied: true } }).statusLabel, "패키지 적용");
+  assert.equal(stateFor(null, { ...nonCard, order: {} }).statusLabel, "구매 연계");
+  assert.equal(stateFor(null, { ...nonCard, rental: {} }).statusLabel, "대여 연계");
 });
 
 test("카드 재시도는 저장된 신청서를 사용하고 슬롯 오류에서만 시간을 초기화한다", () => {
