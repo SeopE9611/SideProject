@@ -376,7 +376,7 @@ test("신청 화면과 마이페이지는 권한을 확인한 기존 신청서 �
   assert.match(status, /isStringingCanceledStatus\(app.status\)/);
 });
 
-function runCheckoutClick({ checkout, activeAttempt, preparation, resolveLater, scriptReady = true } = {}) {
+function runCheckoutClick({ checkout, activeAttempt, preparation, resolveLater, scriptReady = true, cardPaymentsEnabled = true } = {}) {
   const path = "app/services/apply/_components/ApplicationNiceCheckoutButton.tsx";
   const file = ts.createSourceFile(path, read(path), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
   const component = file.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "ApplicationNiceCheckoutButton");
@@ -392,7 +392,7 @@ function runCheckoutClick({ checkout, activeAttempt, preparation, resolveLater, 
   const exports = {};
   const noop = () => {};
   const context = {
-    exports, AbortController, requestRef, busy,
+    exports, AbortController, requestRef, busy, cardPaymentsEnabled,
     isCheckoutCurrent: undefined, verifyCheckoutOwner: undefined, disabled: false, scriptReady, retryBlocked: false, amountChanged: false, terminal: false, slotUnavailable: false, payableAmount: 30000,
     onPaymentFlowStart: noop, setLoading: noop, setMessage: noop, setSlotUnavailable: noop, setAmountChanged: noop, setVerifiedVisitChange: noop,
     setStored: ({ id, niceCheckout }) => {
@@ -413,7 +413,7 @@ function runCheckoutClick({ checkout, activeAttempt, preparation, resolveLater, 
     requestNicePayWithRootScrollGuard: (params) => { calls.sdk.push(params); },
   };
   vm.runInNewContext(outputText, context);
-  return { click: exports.click, calls, requestRef };
+  return { click: exports.click, calls, requestRef, context };
 }
 
 test("기존 신청 이어가기는 저장 금액을 비교하며 권한 확인·종료 상태에서는 결제 준비를 호출하지 않는다", async () => {
@@ -518,6 +518,7 @@ function checkoutLifecycle() {
   const node = (type, props) => ({ type, props });
   const imports = {
     react, "react/jsx-runtime": { jsx: node, jsxs: node },
+    "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
     "@/components/ui/button": { Button: "button" },
     "@/components/ui/badge": { Badge: "badge" },
     "@/lib/payments/nice/client-scroll-lock": { requestNicePayWithRootScrollGuard: (payment) => opened.push(payment.amount) },
@@ -940,4 +941,16 @@ test("결제 타이머는 기기 시각과 무관하며 동일 기한의 최신 
   tick();
   assert.equal(remaining, 0);
   assert.equal(exports.PaymentDeadline(refreshed), null);
+});
+
+
+test("카드결제가 꺼져도 저장된 신청을 조회하고 결제 실행은 차단한다", async () => {
+  const fixture = runCheckoutClick({ checkout: { state: "available", amount: 12000 }, cardPaymentsEnabled: false });
+  await fixture.click();
+  assert.equal(fixture.context.savedId, "stored-id");
+  await fixture.click();
+  assert.deepEqual(fixture.calls.prepare, []);
+  assert.deepEqual(fixture.calls.sdk, []);
+  assert.match(read("app/services/apply/_components/MemberCardRecovery.tsx"),
+    /cardPaymentsEnabled && snapshot.mode === "enabled" && !editing/);
 });

@@ -28,7 +28,7 @@ export async function POST(req: Request) {
   try {
     if (!isNicePaymentsEnabled()) {
       return NextResponse.json(
-        { success: false, error: "현재 카드/간편결제를 사용할 수 없습니다." },
+        { success: false, code: "PAYMENT_DISABLED", error: "현재 카드/간편결제를 사용할 수 없습니다." },
         { status: 503 },
       );
     }

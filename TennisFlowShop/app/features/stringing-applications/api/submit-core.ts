@@ -1,3 +1,4 @@
+import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
 import { createHash } from "node:crypto";
 import type { ClientSession, Db, Document, ObjectId } from "mongodb";
 import { ObjectId as MongoObjectId } from "mongodb";
@@ -617,6 +618,9 @@ export async function submitStringingApplicationCore({
         ? "nicepay"
         : "bank_transfer"
       : null;
+  if (standalonePaymentMethod === "nicepay" && !isNicePaymentsEnabled()) {
+    throw intentError("PAYMENT_DISABLED", "현재 카드/간편결제를 사용할 수 없습니다.", 503);
+  }
   if ((niceSubmission || memberIntent) && standalonePaymentMethod !== "nicepay") {
     throw Object.assign(new Error("적용할 결제수단을 다시 확인해주세요."), { status: 409 });
   }

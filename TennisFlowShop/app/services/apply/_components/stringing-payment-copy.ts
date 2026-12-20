@@ -1,6 +1,8 @@
 import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 
 export const PAYMENT_MESSAGES: Record<string, string> = {
+  PAYMENT_DISABLED: "현재 카드/간편결제를 사용할 수 없습니다.",
+  APPLICATION_LOOKUP_FAILED: "신청 상태를 조회하지 못했습니다. 잠시 후 다시 확인해 주세요.",
   PAYMENT_CHECKING: "결제 확인 중입니다. 결과가 확인되기 전까지 다시 결제하지 마세요.",
   PAYMENT_SESSION_MISSING: "신청서는 저장되어 있습니다. 이전 결제 기록을 찾을 수 없습니다. 다시 결제하지 말고 고객센터에 문의해 주세요.",
   APPLICATION_ACCESS_REQUIRED: "신청서에 접근할 수 없습니다. 처음 신청한 계정 또는 비회원 신청 내역을 확인해주세요.",

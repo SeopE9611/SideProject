@@ -586,8 +586,15 @@ async function exerciseMemberIntents(db, errorCount, payment) {
   const clock = { now: Date.now() };
   const loadModule = (path, imports = {}, env) => load(path, imports, clock, env);
   const modulePath = "app/features/stringing-applications/api/member-submission-intent.ts";
-  const base = loadModule(modulePath, { mongodb: { ObjectId } });
-  const enabled = loadModule(modulePath, { mongodb: { ObjectId } }, { STRINGING_MEMBER_INTENTS_ENABLED: "true" });
+  const providerFlags = (enabled) => loadModule("lib/payments/provider-flags.ts", {}, {
+    NEXT_PUBLIC_ENABLE_NICE_PAYMENTS: String(enabled),
+  });
+  const loadService = (intentEnabled, cardEnabled) => loadModule(modulePath, {
+    mongodb: { ObjectId }, "@/lib/payments/provider-flags": providerFlags(cardEnabled),
+  }, { STRINGING_MEMBER_INTENTS_ENABLED: String(intentEnabled) });
+  const base = loadService(false, true);
+  const enabled = loadService(true, true);
+  const disabled = loadService(true, false);
   const slots = loadModule("app/features/stringing-applications/lib/slotEngine.ts");
   const guard = loadModule("app/features/stringing-applications/lib/visitReservationGuard.ts", { "./slotEngine": slots });
   const heads = db.collection("stringing_nice_intent_heads");
@@ -606,10 +613,11 @@ async function exerciseMemberIntents(db, errorCount, payment) {
   const path = "app/features/stringing-applications/api/handlers.ts";
   const imports = Object.fromEntries(ts.createSourceFile(path, readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), ts.ScriptTarget.ES2022, true)
     .statements.filter(ts.isImportDeclaration).map((item) => [item.moduleSpecifier.text, {}]));
-  const endpointFor = (service) => {
+  const endpointFor = (service, cardEnabled = true) => {
     const core = loadModule("app/features/stringing-applications/api/submit-core.ts", {
       mongodb: { ObjectId }, "node:crypto": { createHash },
       "@/app/features/stringing-applications/api/member-submission-intent": service,
+      "@/lib/payments/provider-flags": providerFlags(cardEnabled),
       "@/app/features/stringing-applications/lib/collection": collection,
       "@/app/features/stringing-applications/lib/package-pricing": loadModule("app/features/stringing-applications/lib/package-pricing.ts"),
       "@/app/features/stringing-applications/lib/slotEngine": slots,
@@ -677,6 +685,27 @@ async function exerciseMemberIntents(db, errorCount, payment) {
   const visitOn = (offset) => new Date(new Date(`${visitDate}T00:00:00Z`).getTime() + offset * 86400000).toISOString().slice(0, 10);
   const visitFields = (offset) => ({ shippingInfo: { collectionMethod: "visit" }, preferredDate: visitOn(offset), preferredTime: visitTimes[0] });
   const visitBody = payload(visitMember, visitIntent, visitFields(2));
+  phase = "카드결제 비활성 상태";
+  const counts = () => Promise.all([apps, heads, intents, db.collection(visitGuards)].map((col) => col.countDocuments()));
+  const beforeDisabled = await counts();
+  const noticesBeforeDisabled = notifications;
+  const draftBeforeDisabled = await enabled.readMemberIntentState(db, visitMember);
+  await assert.rejects(disabled.startMemberIntent(db, new ObjectId(), 0), { code: "PAYMENT_DISABLED" });
+  for (const response of [
+    await endpointFor(disabled, false)(visitMember, visitBody),
+    await endpointFor(loadService(false, false), false)(visitMember, { ...card, ...visitFields(2) }),
+  ]) {
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, "PAYMENT_DISABLED");
+  }
+  assert.equal((await endpointFor(disabled, false)(accountOwner, payload(accountOwner, first))).status, 200);
+  assert.equal((await endpointFor(disabled, false)(accountOwner, legacy)).status, 200);
+  assert.equal((await disabled.readMemberIntentState(db, accountOwner)).intent.applicationId, first);
+  assert.deepEqual(await disabled.readMemberIntentState(db, visitMember), draftBeforeDisabled);
+  assert.deepEqual(await counts(), beforeDisabled);
+  assert.equal(notifications, noticesBeforeDisabled);
+  print("카드결제 비활성 신규 생성 거부 및 재전송 유지");
+
   const visitNotifications = notifications;
   const visitResults = await Promise.all([endpoint(visitMember, visitBody), endpoint(visitMember, visitBody)]);
   assert.deepEqual(visitResults.map(({ status }) => status).sort(), [200, 201]);

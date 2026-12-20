@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PublicSurface } from "@/components/public/PublicSurface";
+import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
 import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import ApplicationNiceCheckoutButton from "./ApplicationNiceCheckoutButton";
 import type { MemberNiceSnapshot } from "./member-nice-intent.client";
@@ -26,6 +27,7 @@ export default function MemberCardRecovery({
 }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const currentApplication = snapshot.applications.find((app) => app.id === selectedId);
+  const cardPaymentsEnabled = isNicePaymentsEnabled();
   const editing = snapshot.intent?.status === "editing";
   const verifyOwner = async (signal: AbortSignal) =>
     isCurrent() && await getNiceSubmissionOwner(signal) === snapshot.owner && isCurrent() && !signal.aborted;
@@ -36,7 +38,7 @@ export default function MemberCardRecovery({
       credentials: "include", cache: "no-store", signal,
     });
     if (!response.ok) {
-      throw new Error([401, 403, 404].includes(response.status) ? "APPLICATION_ACCESS_REQUIRED" : "PAYMENT_CHECK_REQUIRED");
+      throw new Error([401, 403, 404].includes(response.status) ? "APPLICATION_ACCESS_REQUIRED" : "APPLICATION_LOOKUP_FAILED");
     }
     const result: { id?: string; status?: string; niceCheckout?: StringingNiceCheckoutView } = await response.json();
     if (result.id !== id || !result.niceCheckout || !await verifyOwner(signal)) throw new Error("APPLICATION_ACCESS_REQUIRED");
@@ -97,11 +99,12 @@ export default function MemberCardRecovery({
       <PublicSurface className="mb-4 space-y-2" padding="sm">
         <h2 className="text-ui-body font-semibold">별개의 카드 신청</h2>
         <p className="text-ui-body-sm text-muted-foreground">
-          {snapshot.mode === "paused" ? "새 카드 신청을 잠시 중지했습니다. 저장된 신청은 위에서 확인할 수 있습니다."
+          {!cardPaymentsEnabled ? "현재 카드/간편결제를 사용할 수 없습니다."
+            : snapshot.mode === "paused" ? "새 카드 신청을 잠시 중지했습니다. 저장된 신청은 위에서 확인할 수 있습니다."
             : editing ? "진행 중인 카드 신청을 사용할 수 있습니다. 다른 기기의 입력 내용은 동기화되지 않습니다."
               : "이전에 저장한 신청과 별개로 접수합니다. 기존 결제 상태는 그대로 유지됩니다."}
         </p>
-        {snapshot.mode === "enabled" && !editing && (
+        {cardPaymentsEnabled && snapshot.mode === "enabled" && !editing && (
           <div className="flex bp-lg:justify-end">
             <Button type="button" variant="highlight" disabled={disabled} onClick={() => void onStart()}
               className="min-h-11 w-full whitespace-normal bp-sm:w-auto">새 카드 신청 시작</Button>

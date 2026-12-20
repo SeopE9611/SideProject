@@ -15,6 +15,7 @@ import { clearCompletedNiceSubmission, getNiceSubmissionKey, getNiceSubmissionOw
 import {
   readMemberNiceSnapshot, readSavedMemberIntent, startMemberNiceIntent, type MemberNiceSnapshot,
 } from "@/app/services/apply/_components/member-nice-intent.client";
+import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
 import MemberCardRecovery from "@/app/services/apply/_components/MemberCardRecovery";
 import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import ApplicationNiceCheckoutButton from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
@@ -511,7 +512,7 @@ function StringServiceApplyForm({ applicant }: { applicant?: ApplicantBoundary }
   const refreshMemberIntent = () => setNiceOwnerCheck((check) => ({ ...check, attempt: check.attempt + 1 }));
 
   const startNewMemberIntent = async () => {
-    if (!serverMemberState || serverMemberState.mode !== "enabled" || memberMutation.current || (applicant && !applicant.isCurrent())) return;
+    if (!isNicePaymentsEnabled() || !serverMemberState || serverMemberState.mode !== "enabled" || memberMutation.current || (applicant && !applicant.isCurrent())) return;
     const { owner, version } = serverMemberState;
     const request = new AbortController();
     memberMutation.current = request;
@@ -525,8 +526,13 @@ function StringServiceApplyForm({ applicant }: { applicant?: ApplicantBoundary }
       setMemberNotice(data.started ? "새 카드 신청을 시작했습니다."
         : data.intent?.status === "editing" ? "이미 시작된 카드 신청을 이어갑니다. 다른 기기에서 입력한 내용은 동기화되지 않습니다."
           : "신청 상태가 바뀌었습니다. 최신 상태를 확인한 뒤 새 신청을 시작해 주세요.");
-    } catch {
-      if (!request.signal.aborted && !applicant?.scope.signal.aborted) setMemberNotice("시작 응답을 받지 못했습니다. 최신 신청 상태를 확인해 주세요.");
+    } catch (error) {
+      if (!request.signal.aborted && !applicant?.scope.signal.aborted && liveNiceOwner.current === owner) {
+        const code = error instanceof Error ? error.message : undefined;
+        setMemberNotice(code === "PAYMENT_DISABLED" ? "현재 카드/간편결제를 사용할 수 없습니다."
+          : code === "APPLICATION_ACCESS_REQUIRED" ? "신청자 정보를 다시 확인해 주세요."
+            : "시작 응답을 받지 못했습니다. 최신 신청 상태를 확인해 주세요.");
+      }
     } finally {
       if (memberMutation.current === request) memberMutation.current = null;
       setIsStartingIntent(false);
@@ -1689,13 +1695,13 @@ function StringServiceApplyForm({ applicant }: { applicant?: ApplicantBoundary }
   const existingNiceBlockReason = existingNiceState === "checking" || existingNiceState === "check_required"
     ? "기존 카드 신청의 결제 결과 확인이 필요합니다. 새 카드 신청을 시작하기 전에 고객센터에 문의해 주세요."
     : "저장된 카드 신청을 먼저 확인해 주세요. 해당 신청이 처리될 때까지 새 카드 신청을 시작할 수 없습니다.";
-  const niceCheckoutDisabledReason = !niceOwner
+  const niceCheckoutDisabledReason = !isNicePaymentsEnabled() ? "현재 카드/간편결제를 사용할 수 없습니다." : !niceOwner
     ? niceOwnerCheck.pending ? "로그인 및 신청자 정보를 확인 중입니다." : "신청자 정보를 확인할 수 없습니다. 상단에서 다시 확인해 주세요."
     : isSubmitting ? "신청서를 저장 중입니다."
       : isOrderSlotBlocked ? "선택한 예약 슬롯을 이용할 수 없습니다. 신청 정보를 확인해 주세요."
         : isContinuingNice ? "기존 카드 신청을 처리 중입니다."
           : existingNiceBlocksCheckout ? existingNiceBlockReason : undefined;
-  const memberCardDisabledReason = !serverMemberState
+  const memberCardDisabledReason = !isNicePaymentsEnabled() ? "현재 카드/간편결제를 사용할 수 없습니다." : !serverMemberState
     ? memberLookupFailed ? "서버 신청 상태를 다시 확인해 주세요." : "회원의 카드 신청 상태를 확인 중입니다."
     : serverMemberState.mode === "paused" ? "새 카드 신청을 잠시 중지했습니다. 저장된 신청은 위에서 확인할 수 있습니다."
       : isSubmitting || isStartingIntent || isContinuingNice ? "카드 신청을 처리 중입니다."
@@ -1716,6 +1722,7 @@ function StringServiceApplyForm({ applicant }: { applicant?: ApplicantBoundary }
 
   const doSubmit = async (navigateOnSuccess = true): Promise<string | null> => {
     if (applicant && !applicant.isCurrent()) return null;
+    if (showCardCheckout && !isNicePaymentsEnabled()) return null;
     if (usesMemberCard && (memberCardDisabledReason || memberMutation.current)) return null;
     if (usesLegacyNice && submittedNiceId) return submittedNiceId;
     if (isSingleApplyMode && failedPaymentApplicationId) return null;

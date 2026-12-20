@@ -1,3 +1,4 @@
+import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
 import { ObjectId, type ClientSession, type Db } from "mongodb";
 
 const heads = (db: Db) => db.collection<{
@@ -117,6 +118,9 @@ export async function startMemberIntent(db: Db, userId: ObjectId, expectedVersio
         return { ...current, started: false };
       }
 
+      if (!isNicePaymentsEnabled()) {
+        throw intentError("PAYMENT_DISABLED", "현재 카드/간편결제를 사용할 수 없습니다.", 503);
+      }
       const intent: MemberSubmissionIntent = { _id: new ObjectId(), userId, status: "editing", createdAt: new Date() };
       const version = expectedVersion + 1;
       if (expectedVersion === 0) {

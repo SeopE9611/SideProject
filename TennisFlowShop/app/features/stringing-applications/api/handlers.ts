@@ -4217,7 +4217,7 @@ export async function handleSubmitStringingApplication(req: Request) {
   } catch (e: any) {
     if (e?.status) {
       const code = typeof e.code === "string" &&
-        (/^INTENT_[A-Z_]+$/.test(e.code) || ["VISIT_SLOT_UNAVAILABLE", "MEMBER_REQUIRED", "OWNER_CHANGED", "INVALID_INTENT"].includes(e.code))
+        (/^INTENT_[A-Z_]+$/.test(e.code) || ["VISIT_SLOT_UNAVAILABLE", "PAYMENT_DISABLED", "MEMBER_REQUIRED", "OWNER_CHANGED", "INVALID_INTENT"].includes(e.code))
         ? e.code : undefined;
       return NextResponse.json({ message: e.message ?? "요청 처리 실패", ...(code ? { code } : {}) }, { status: e.status });
     }
