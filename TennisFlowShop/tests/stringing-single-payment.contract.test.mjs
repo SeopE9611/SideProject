@@ -244,6 +244,42 @@ test("브라우저 재요청 키는 계정별로 공유하고 종료 후 오래�
   assert.equal(second.readNiceSubmission("member:B").key, keyB);
 });
 
+test("회원 신청 모드는 명시적 비활성만 레거시로 처리하고 최신 서버 의도를 사용한다", async () => {
+  let reply;
+  const requests = [];
+  const exports = {};
+  const source = ts.transpileModule(read("app/services/apply/_components/member-nice-intent.client.ts"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  vm.runInNewContext(source, { exports, fetch: async (url, init) => { requests.push({ url, init }); return reply; }, encodeURIComponent });
+  const owner = "member:A";
+  const signal = new AbortController().signal;
+  const send = (data, status) => { reply = Response.json(data, { status }); };
+  send({ code: "INTENT_DISABLED" }, 404);
+  assert.equal((await exports.readMemberNiceSnapshot(owner, signal)).mode, "legacy");
+  for (const status of [401, 403, 404, 500]) {
+    send({ code: "UNKNOWN" }, status);
+    await assert.rejects(exports.readMemberNiceSnapshot(owner, signal));
+  }
+  const state = { owner, version: 2, intent: { id: "507f1f77bcf86cd799439001", status: "editing", applicationId: null } };
+  send({ ...state, mode: "paused", applications: [{ id: "legacy", state: "check_required" }] }, 200);
+  assert.equal((await exports.readMemberNiceSnapshot(owner, signal)).applications[0].id, "legacy");
+  send({ ...state, started: false }, 200);
+  assert.equal((await exports.startMemberNiceIntent(owner, 1, signal)).intent.id, state.intent.id);
+  send({ ...state, started: true }, 201);
+  assert.equal((await exports.startMemberNiceIntent(owner, 1, signal)).started, true);
+  send({ ...state, version: 0, started: false }, 200);
+  await assert.rejects(exports.startMemberNiceIntent(owner, 1, signal));
+  send({ ...state, owner: "member:B", started: false }, 200);
+  await assert.rejects(exports.startMemberNiceIntent(owner, 1, signal));
+  send({ ...state, intent: { ...state.intent, status: "submitted", applicationId: state.intent.id } }, 200);
+  assert.equal((await exports.readSavedMemberIntent(owner, state.intent.id, signal)).applicationId, state.intent.id);
+  assert.ok(requests.every(({ url }) => url.startsWith("/api/applications/stringing/intents")));
+  const apply = read("app/services/apply/page.tsx");
+  const modernSave = apply.slice(apply.indexOf("if (usesMemberCard && serverMemberState?.intent?.status"), apply.indexOf("const owner = showCardCheckout"));
+  assert.match(modernSave, /niceSubmissionIntentId: intent.id/);
+  assert.doesNotMatch(modernSave, /getNiceSubmissionKey|requestNicePay|\/prepare/);
+});
+
 test("일반 신청 화면의 기존 카드 복구는 저장된 신청 상태 확인으로 시작한다", () => {
   const apply = read("app/services/apply/page.tsx");
   assert.match(apply, /resolveCheckout=\{continueNiceSubmission\}/);
@@ -281,7 +317,7 @@ function runCheckoutClick({ checkout, activeAttempt, preparation, resolveLater, 
   const noop = () => {};
   const context = {
     exports, AbortController, requestRef, busy,
-    isCheckoutCurrent: undefined, disabled: false, scriptReady, retryBlocked: false, amountChanged: false, terminal: false, slotUnavailable: false, payableAmount: 30000,
+    isCheckoutCurrent: undefined, verifyCheckoutOwner: undefined, disabled: false, scriptReady, retryBlocked: false, amountChanged: false, terminal: false, slotUnavailable: false, payableAmount: 30000,
     onPaymentFlowStart: noop, setLoading: noop, setMessage: noop, setSlotUnavailable: noop, setAmountChanged: noop, setVerifiedVisitChange: noop,
     setStored: ({ id, niceCheckout }) => {
       context.savedId = id;

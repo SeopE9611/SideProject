@@ -50,6 +50,7 @@ type ApplicationNiceCheckoutButtonProps = {
   resolveCheckout?: (signal: AbortSignal) => Promise<{ id: string; niceCheckout: StringingNiceCheckoutView }>;
   onVisitChanged?: () => void;
   isCheckoutCurrent?: () => boolean;
+  verifyCheckoutOwner?: (signal: AbortSignal) => Promise<boolean>;
   applicationId?: string;
   disabledReason?: string;
   renderActions?: (actions: ReactNode, notices: ReactNode) => ReactNode;
@@ -64,7 +65,7 @@ type ApplicationNiceCheckoutButtonProps = {
 
 export default function ApplicationNiceCheckoutButton({
   disabled, payableAmount = 0, resolveCheckout, applicationId, disabledReason, onCheckoutResolved, readyAttemptId, visit, visitChangeRequired, submitApplication,
-  onPaymentFlowStart, onPaymentFlowEnd, onVisitChanged, isCheckoutCurrent, renderActions,
+  onPaymentFlowStart, onPaymentFlowEnd, onVisitChanged, isCheckoutCurrent, renderActions, verifyCheckoutOwner,
 }: ApplicationNiceCheckoutButtonProps) {
   const router = useRouter();
   const [stored, setStored] = useState<Awaited<ReturnType<NonNullable<ApplicationNiceCheckoutButtonProps["resolveCheckout"]>>>>();
@@ -235,6 +236,10 @@ export default function ApplicationNiceCheckoutButton({
         finish();
         return;
       }
+      if (verifyCheckoutOwner && !await verifyCheckoutOwner(request.signal)) {
+        throw new Error("APPLICATION_ACCESS_REQUIRED");
+      }
+      if (request.signal.aborted || (isCheckoutCurrent && !isCheckoutCurrent())) { finish(); return; }
       requestNicePayWithRootScrollGuard({
         ...payment,
         method: "card",

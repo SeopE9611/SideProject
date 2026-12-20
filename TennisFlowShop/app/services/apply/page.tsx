@@ -11,6 +11,10 @@ import { collectionMethodLabel } from "@/app/features/stringing-applications/lib
 import Link from "next/link";
 import { stringingPaymentMessage } from "@/app/services/apply/_components/stringing-payment-copy";
 import { clearCompletedNiceSubmission, getNiceSubmissionKey, getNiceSubmissionOwner, readNiceSubmission, rememberNiceSubmission } from "@/app/services/apply/_components/nice-submission.client";
+import {
+  readMemberNiceSnapshot, readSavedMemberIntent, startMemberNiceIntent, type MemberNiceSnapshot,
+} from "@/app/services/apply/_components/member-nice-intent.client";
+import MemberCardRecovery from "@/app/services/apply/_components/MemberCardRecovery";
 import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import ApplicationNiceCheckoutButton from "@/app/services/apply/_components/ApplicationNiceCheckoutButton";
 import ApplyHero from "@/app/services/apply/_components/ApplyHero";
@@ -313,6 +317,17 @@ export default function StringServiceApplyPage() {
   // 1) 신청서 id 상태
   const [applicationId, setApplicationId] = useState<string | null>(null);
   const [niceOwner, setNiceOwner] = useState<string | null>(null);
+  const liveNiceOwner = useRef<string | null>(null);
+  const memberLookup = useRef<AbortController | null>(null);
+  const memberMutation = useRef<AbortController | null>(null);
+  const [memberSnapshot, setMemberSnapshot] = useState<MemberNiceSnapshot | null>(null);
+  const [memberLookupFailed, setMemberLookupFailed] = useState(false);
+  const [isStartingIntent, setIsStartingIntent] = useState(false);
+  const [memberNotice, setMemberNotice] = useState("");
+  const [savedMemberApplication, setSavedMemberApplication] = useState<{ owner: string; id: string } | null>(null);
+  const memberState = memberSnapshot?.owner === niceOwner ? memberSnapshot : null;
+  const serverMemberState = memberState && memberState.mode !== "legacy" ? memberState : null;
+  const usesLegacyNice = niceOwner === "guest" || memberState?.mode === "legacy";
   const [pendingNice, setPendingNice] = useState<ReturnType<typeof readNiceSubmission>>(null);
   const [legacyNice, setLegacyNice] = useState<ReturnType<typeof readNiceSubmission>>(null);
   const resumeNice = pendingNice ?? legacyNice;
@@ -328,26 +343,77 @@ export default function StringServiceApplyPage() {
   useEffect(() => {
     if (!isSingleApplyMode || failedPaymentApplicationId) return;
     let active = true;
-    let request = 0;
-    const refresh = () => {
-      const current = ++request;
-      void getNiceSubmissionOwner().catch(() => null).then((owner) => {
-        if (!active || current !== request) return;
-        setNiceOwner(owner);
-        setNiceOwnerCheck((check) => ({ ...check, pending: false }));
-        setPendingNice(owner ? readNiceSubmission(owner) : null);
-        setLegacyNice(owner ? readNiceSubmission() : null);
-      });
+    const refresh = async () => {
+      memberLookup.current?.abort();
+      const request = new AbortController();
+      memberLookup.current = request;
+      const owner = await getNiceSubmissionOwner(request.signal).catch(() => null);
+      if (!active || request.signal.aborted) return;
+      if (liveNiceOwner.current !== owner) {
+        memberMutation.current?.abort();
+        liveNiceOwner.current = owner;
+        setMemberSnapshot(null);
+        setMemberLookupFailed(false);
+        setMemberNotice("");
+        setSavedMemberApplication(null);
+      }
+      setNiceOwner(owner);
+      setNiceOwnerCheck((check) => ({ ...check, pending: false }));
+      setPendingNice(owner ? readNiceSubmission(owner) : null);
+      setLegacyNice(owner ? readNiceSubmission() : null);
+      if (!owner?.startsWith("member:")) return;
+      try {
+        const snapshot = await readMemberNiceSnapshot(owner, request.signal);
+        if (!active || request.signal.aborted || memberMutation.current) return;
+        setMemberSnapshot(snapshot);
+        setMemberLookupFailed(false);
+      } catch {
+        if (!active || request.signal.aborted || memberMutation.current) return;
+        setMemberSnapshot(null);
+        setMemberLookupFailed(true);
+      }
     };
-    refresh();
+    void refresh();
     window.addEventListener("storage", refresh);
     window.addEventListener("focus", refresh);
     return () => {
       active = false;
+      memberLookup.current?.abort();
       window.removeEventListener("storage", refresh);
       window.removeEventListener("focus", refresh);
     };
   }, [isSingleApplyMode, failedPaymentApplicationId, niceOwnerCheck.attempt]);
+
+  useEffect(() => () => memberMutation.current?.abort(), []);
+
+  const refreshMemberIntent = () => setNiceOwnerCheck((check) => ({ ...check, attempt: check.attempt + 1 }));
+
+  const startNewMemberIntent = async () => {
+    if (!serverMemberState || serverMemberState.mode !== "enabled" || memberMutation.current) return;
+    const { owner, version } = serverMemberState;
+    const request = new AbortController();
+    memberMutation.current = request;
+    memberLookup.current?.abort();
+    setIsStartingIntent(true);
+    setMemberNotice("");
+    try {
+      if (await getNiceSubmissionOwner(request.signal) !== owner) throw new Error("APPLICATION_ACCESS_REQUIRED");
+      const data = await startMemberNiceIntent(owner, version, request.signal);
+      if (request.signal.aborted || liveNiceOwner.current !== owner) return;
+      setMemberNotice(data.started ? "새 카드 신청을 시작했습니다."
+        : data.intent?.status === "editing" ? "이미 시작된 카드 신청을 이어갑니다. 다른 기기에서 입력한 내용은 동기화되지 않습니다."
+          : "신청 상태가 바뀌었습니다. 최신 상태를 확인한 뒤 새 신청을 시작해 주세요.");
+    } catch {
+      if (!request.signal.aborted) setMemberNotice("시작 응답을 받지 못했습니다. 최신 신청 상태를 확인해 주세요.");
+    } finally {
+      if (memberMutation.current === request) memberMutation.current = null;
+      setIsStartingIntent(false);
+      if (!request.signal.aborted) {
+        setMemberSnapshot(null);
+        refreshMemberIntent();
+      }
+    }
+  };
 
   const recoverNiceSubmission = async (owner: string, key: string, signal?: AbortSignal) => {
     const response = await fetch("/api/applications/stringing/submit", {
@@ -1496,8 +1562,16 @@ export default function StringServiceApplyPage() {
       : isOrderSlotBlocked ? "선택한 예약 슬롯을 이용할 수 없습니다. 신청 정보를 확인해 주세요."
         : isContinuingNice ? "기존 카드 신청을 처리 중입니다."
           : existingNiceBlocksCheckout ? existingNiceBlockReason : undefined;
+  const memberCardDisabledReason = !serverMemberState
+    ? memberLookupFailed ? "서버 신청 상태를 다시 확인해 주세요." : "회원의 카드 신청 상태를 확인 중입니다."
+    : serverMemberState.mode === "paused" ? "새 카드 신청을 잠시 중지했습니다. 저장된 신청은 위에서 확인할 수 있습니다."
+      : isSubmitting || isStartingIntent || isContinuingNice ? "카드 신청을 처리 중입니다."
+        : isOrderSlotBlocked ? "선택한 예약 슬롯을 이용할 수 없습니다."
+          : serverMemberState.intent?.status !== "editing" ? "상단에서 새 카드 신청을 먼저 시작해 주세요." : undefined;
+  const usesMemberCard = showCardCheckout && !usesLegacyNice && niceOwner !== "guest";
   const doSubmit = async (navigateOnSuccess = true): Promise<string | null> => {
-    if (submittedNiceId) return submittedNiceId;
+    if (usesMemberCard && (memberCardDisabledReason || memberMutation.current)) return null;
+    if (usesLegacyNice && submittedNiceId) return submittedNiceId;
     if (isSingleApplyMode && failedPaymentApplicationId) return null;
     if (showCardCheckout && navigateOnSuccess) return null;
     // 마지막 단계(4단계)가 아니면 제출하지 않음
@@ -1582,11 +1656,70 @@ export default function StringServiceApplyPage() {
       lines: linesForSubmit,
     };
 
+    if (usesMemberCard && serverMemberState?.intent?.status === "editing") {
+      const { owner, intent } = serverMemberState;
+      const request = new AbortController();
+      memberMutation.current = request;
+      memberLookup.current?.abort();
+      let mayHaveSaved = false;
+      setMemberNotice("");
+      try {
+        if (await getNiceSubmissionOwner(request.signal) !== owner || request.signal.aborted) {
+          throw new Error("APPLICATION_ACCESS_REQUIRED");
+        }
+        mayHaveSaved = true;
+        const response = await fetch("/api/applications/stringing/submit", {
+          method: "POST", credentials: "include", signal: request.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...payload, applicationId: undefined, niceSubmissionIntentId: intent.id, niceSubmissionOwner: owner }),
+        });
+        const result = await response.json();
+        if (request.signal.aborted || liveNiceOwner.current !== owner ||
+            await getNiceSubmissionOwner(request.signal) !== owner || request.signal.aborted) return null;
+        if (response.status === 409 && result.code === "VISIT_SLOT_UNAVAILABLE") {
+          setFormData((prev) => ({ ...prev, preferredTime: "" }));
+          await refetchDisabledTimesFor(formData.preferredDate);
+          setMemberNotice(result.message ?? "해당 시간대가 마감되었습니다. 다른 시간을 선택해 주세요.");
+          return null;
+        }
+        if (!response.ok || result.applicationId !== intent.id) throw new Error("PAYMENT_CHECK_REQUIRED");
+        setSavedMemberApplication({ owner, id: result.applicationId });
+        setMemberNotice("신청서를 저장했습니다. 저장된 신청의 상태를 확인한 뒤 결제를 이어가세요.");
+      } catch {
+        if (!request.signal.aborted && liveNiceOwner.current === owner) {
+          const saved = mayHaveSaved ? await readSavedMemberIntent(owner, intent.id, request.signal).catch(() => null) : null;
+          if (!request.signal.aborted && liveNiceOwner.current === owner) {
+            if (saved?.status === "submitted" && saved.applicationId) setSavedMemberApplication({ owner, id: saved.applicationId });
+            setMemberNotice(saved?.status === "submitted"
+              ? "이미 저장된 신청을 확인했습니다. 신청서에서 저장된 내용을 확인해 주세요."
+              : "저장 결과를 확인하지 못했습니다. 최신 신청 상태를 확인한 뒤 다시 시도해 주세요.");
+          }
+        }
+      } finally {
+        if (memberMutation.current === request) memberMutation.current = null;
+        setIsSubmitting(false);
+        if (!request.signal.aborted) {
+          setMemberSnapshot(null);
+          refreshMemberIntent();
+        }
+      }
+      return null;
+    }
+
     try {
       const owner = showCardCheckout ? await getNiceSubmissionOwner() : null;
       if (showCardCheckout && (!owner || owner !== niceOwner)) {
         showErrorToast("로그인 상태를 다시 확인한 뒤 신청해주세요.");
         return null;
+      }
+      if (owner?.startsWith("member:")) {
+        const snapshot = await readMemberNiceSnapshot(owner, new AbortController().signal).catch(() => null);
+        if (!snapshot || snapshot.mode !== "legacy" || liveNiceOwner.current !== owner) {
+          setMemberSnapshot(null);
+          refreshMemberIntent();
+          showErrorToast("최신 카드 신청 상태를 확인한 뒤 다시 진행해 주세요.");
+          return null;
+        }
       }
       const pending = owner ? readNiceSubmission(owner) : null;
       const legacy = owner && !pending ? readNiceSubmission() : null;
@@ -1862,7 +1995,7 @@ export default function StringServiceApplyPage() {
           <div className="grid items-start gap-5 bp-lg:grid-cols-[minmax(0,1fr)_320px] bp-xl:grid-cols-[minmax(0,820px)_340px] bp-xl:justify-center">
             {/* 메인 폼 */}
             <div className="min-w-0">
-              {isSingleApplyMode && !paymentError && !submittedNiceId && resumeNiceIdentity && (
+              {isSingleApplyMode && !paymentError && usesLegacyNice && !submittedNiceId && resumeNiceIdentity && (
                 <PublicSurface className="mb-4 space-y-3" padding="sm">
                   <div className="space-y-1">
                     <h2 className="text-ui-body font-semibold">기존 카드 신청 확인</h2>
@@ -1885,6 +2018,28 @@ export default function StringServiceApplyPage() {
                     onPaymentFlowStart={() => { setIsContinuingNice(true); setIsIntentionalSubmitFlow(true); }}
                     onPaymentFlowEnd={() => { setIsContinuingNice(false); setIsIntentionalSubmitFlow(false); }}
                   />
+                </PublicSurface>
+              )}
+              {isSingleApplyMode && !paymentError && serverMemberState && (
+                <MemberCardRecovery key={serverMemberState.owner} snapshot={serverMemberState}
+                  isCurrent={() => liveNiceOwner.current === serverMemberState.owner}
+                  onPaymentFlowStart={() => { setIsContinuingNice(true); setIsIntentionalSubmitFlow(true); }}
+                  onPaymentFlowEnd={() => { setIsContinuingNice(false); setIsIntentionalSubmitFlow(false); }}
+                  disabled={isSubmitting || isContinuingNice || isStartingIntent}
+                  onStart={startNewMemberIntent} onRefresh={refreshMemberIntent} />
+              )}
+              {isSingleApplyMode && !paymentError && niceOwner?.startsWith("member:") && memberLookupFailed && (
+                <PublicSurface className="mb-4 space-y-2" padding="sm">
+                  <p role="status" className="text-ui-body-sm">카드 신청 상태를 확인하지 못했습니다.</p>
+                  <Button type="button" variant="outline" onClick={refreshMemberIntent}>신청 상태 다시 확인</Button>
+                </PublicSurface>
+              )}
+              {isSingleApplyMode && !paymentError && memberNotice && (
+                <PublicSurface className="mb-4 space-y-2" padding="sm">
+                  <p role="status" className="text-ui-body-sm">{memberNotice}</p>
+                  {savedMemberApplication?.owner === niceOwner && (
+                    <Button asChild variant="outline"><Link href={`/services/success?applicationId=${encodeURIComponent(savedMemberApplication.id)}`}>저장된 신청서 보기</Link></Button>
+                  )}
                 </PublicSurface>
               )}
               {isSingleApplyMode && !paymentError && !niceOwner && !niceOwnerCheck.pending && (
@@ -1999,7 +2154,13 @@ export default function StringServiceApplyPage() {
                       compactSummary={compactSummaryText}
                       handleSubmit={() => void doSubmit(true)}
                       finalAction={
-                        showCardCheckout || submittedNiceId ? (renderActions) => (
+                        usesMemberCard ? (renderActions) => renderActions(
+                          <Button type="button" variant="highlight" disabled={Boolean(memberCardDisabledReason)}
+                            className="min-h-11 whitespace-normal" onClick={() => void doSubmit(false)}>
+                            {isSubmitting ? "신청서 저장 중…" : "카드 신청서 저장"}
+                          </Button>,
+                          memberCardDisabledReason && <p role="status" className="text-ui-label text-muted-foreground">{memberCardDisabledReason}</p>,
+                        ) : showCardCheckout || (usesLegacyNice && submittedNiceId) ? (renderActions) => (
                           <ApplicationNiceCheckoutButton
                             key={niceOwner ?? "checking"}
                             disabled={Boolean(niceCheckoutDisabledReason)}
