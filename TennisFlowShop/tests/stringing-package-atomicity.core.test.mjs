@@ -1115,6 +1115,23 @@ test("재요청 키는 저장된 카드 신청을 재사용하고 다른 계정�
   assert.equal(String(guestReplay.applicationId), String(other.applicationId));
 });
 
+test("단독 신청의 확인된 신청자가 다른 세션으로 바뀌면 저장하지 않는다", async () => {
+  const m = model(seed(false));
+  const run = submit(m);
+  const before = JSON.stringify(m.data);
+  const fields = { ...input, applicationId: undefined, paymentMethod: "bank_transfer", packageOptOut: true };
+  for (const [sessionUser, expectedApplicantOwner] of [
+    [new ObjectId(), `member:${userId}`],
+    [null, `member:${userId}`],
+    [userId, "guest"],
+  ]) {
+    await assert.rejects(run({ db: m.db, userId: sessionUser, input: {
+      ...fields, expectedApplicantOwner,
+    } }), { status: 403, code: "OWNER_CHANGED" });
+  }
+  assert.equal(JSON.stringify(m.data), before);
+});
+
 test("회원 신청 의도 API는 인증·출처·계정 전환을 검증하고 조회 중 생성하지 않는다", async () => {
   const m = model({ stringing_nice_intent_heads: [{ _id: "policy", version: 1 }] });
   const intents = loadMemberIntent(true);

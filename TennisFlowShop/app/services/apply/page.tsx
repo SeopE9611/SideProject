@@ -1,6 +1,7 @@
 "use client";
 
 import type React from "react";
+import { useAuthStore } from "@/app/store/authStore";
 
 import useStringingApplySharedState, {
   type ApplyFormData,
@@ -91,7 +92,117 @@ declare global {
   }
 }
 
+type ApplicantScope = {
+  owner: string;
+  generation: number;
+  signal: AbortSignal;
+};
+
+type ApplicantBoundary = {
+  scope: ApplicantScope;
+  ready: boolean;
+  isCurrent: () => boolean;
+  refresh: () => void;
+};
+
 export default function StringServiceApplyPage() {
+  const params = useSearchParams();
+  if (params.get("mode") !== "single" || params.get("orderId")?.trim() || params.get("rentalId")?.trim()) {
+    return <StringServiceApplyForm />;
+  }
+  return <SingleApplicantBoundary />;
+}
+
+function SingleApplicantBoundary() {
+  const { user, authChecked } = useAuthStore();
+  const identityHint = user?.id ?? null;
+  const activeScope = useRef<ApplicantScope | null>(null);
+  const scopeController = useRef<AbortController | null>(null);
+  const generation = useRef(0);
+  const verified = useRef(false);
+  const [scope, setScope] = useState<ApplicantScope | null>(null);
+  const [status, setStatus] = useState<"checking" | "ready" | "failed">("checking");
+  const [attempt, setAttempt] = useState(0);
+  const [applicantChanged, setApplicantChanged] = useState(false);
+  const refresh = () => {
+    verified.current = false;
+    setStatus("checking");
+    setAttempt((previous) => previous + 1);
+  };
+
+  useEffect(() => {
+    let request: AbortController | undefined;
+    const check = async () => {
+      verified.current = false;
+      setStatus("checking");
+      request?.abort();
+      const pending = new AbortController();
+      request = pending;
+      const owner = await getNiceSubmissionOwner(pending.signal).catch(() => null);
+      if (pending.signal.aborted) return;
+      if (owner === null) {
+        setStatus("failed");
+        return;
+      }
+      if (activeScope.current?.owner !== owner) {
+        if (activeScope.current) setApplicantChanged(true);
+        scopeController.current?.abort();
+        const controller = new AbortController();
+        scopeController.current = controller;
+        const next = { owner, generation: ++generation.current, signal: controller.signal };
+        activeScope.current = next;
+        setScope(next);
+      }
+      verified.current = true;
+      setStatus("ready");
+    };
+    const onVisibility = () => { if (document.visibilityState === "visible") void check(); };
+    void check();
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", check);
+    window.addEventListener("storage", check);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      request?.abort();
+      verified.current = false;
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", check);
+      window.removeEventListener("storage", check);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [identityHint, authChecked, attempt]);
+
+  useEffect(() => () => {
+    scopeController.current?.abort();
+    activeScope.current = null;
+  }, []);
+
+  return (
+    <>
+      {status !== "ready" && (
+        <SiteContainer className="space-y-3 py-6">
+          <p role="status">{status === "failed" ? "신청자 정보를 확인하지 못했습니다. 입력 내용은 보관되어 있습니다." : "신청자 정보를 확인 중입니다."}</p>
+          {status === "failed" && <Button type="button" variant="outline" onClick={refresh}>신청자 정보 다시 확인</Button>}
+        </SiteContainer>
+      )}
+      {status === "ready" && applicantChanged && (
+        <SiteContainer className="pt-4"><p role="status">신청자가 변경되어 새 신청 화면을 열었습니다.</p></SiteContainer>
+      )}
+      {scope && (
+        <div className={status !== "ready" ? "hidden" : undefined}>
+          <StringServiceApplyForm key={scope.generation} applicant={{
+            scope,
+            ready: status === "ready",
+            isCurrent: () => verified.current && activeScope.current === scope && !scope.signal.aborted,
+            refresh,
+          }} />
+        </div>
+      )}
+    </>
+  );
+}
+
+function StringServiceApplyForm({ applicant }: { applicant?: ApplicantBoundary }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawOrderId = searchParams.get("orderId");
@@ -152,7 +263,9 @@ export default function StringServiceApplyPage() {
     return qs ? `/services/apply?${qs}` : "/services/apply";
   }, [searchParams]);
 
-  const blockedByLoginGate = !allowGuestCheckout && authChecked && !isAuthenticated;
+  const blockedByLoginGate = !allowGuestCheckout && (applicant
+    ? applicant.scope.owner === "guest"
+    : authChecked && !isAuthenticated);
   useEffect(() => {
     setEntryGuardReady(true);
   }, []);
@@ -160,6 +273,11 @@ export default function StringServiceApplyPage() {
   // 로그인 상태 체크 (비회원 차단 모드에서만 필요)
   // - 체크가 끝나기 전에는 아래 useEffect들이 (redirect/드래프트 생성/프리필 fetch)로 먼저 튀지 않도록 가드한다.
   useEffect(() => {
+    if (applicant) {
+      setAuthChecked(true);
+      setIsAuthenticated(applicant.scope.owner !== "guest");
+      return;
+    }
     if (allowGuestCheckout) {
       setAuthChecked(true);
       setIsAuthenticated(true);
@@ -184,7 +302,7 @@ export default function StringServiceApplyPage() {
     return () => {
       cancelled = true;
     };
-  }, [allowGuestCheckout]);
+  }, [allowGuestCheckout, applicant?.scope.owner]);
 
   const isOrderBased = Boolean(orderId);
   const isRentalBased = Boolean(rentalId);
@@ -316,8 +434,8 @@ export default function StringServiceApplyPage() {
 
   // 1) 신청서 id 상태
   const [applicationId, setApplicationId] = useState<string | null>(null);
-  const [niceOwner, setNiceOwner] = useState<string | null>(null);
-  const liveNiceOwner = useRef<string | null>(null);
+  const [niceOwner, setNiceOwner] = useState<string | null>(applicant?.scope.owner ?? null);
+  const liveNiceOwner = useRef<string | null>(applicant?.scope.owner ?? null);
   const memberLookup = useRef<AbortController | null>(null);
   const memberMutation = useRef<AbortController | null>(null);
   const [memberSnapshot, setMemberSnapshot] = useState<MemberNiceSnapshot | null>(null);
@@ -332,7 +450,7 @@ export default function StringServiceApplyPage() {
   const [legacyNice, setLegacyNice] = useState<ReturnType<typeof readNiceSubmission>>(null);
   const resumeNice = pendingNice ?? legacyNice;
   const resumeNiceIdentity = niceOwner && resumeNice ? JSON.stringify([niceOwner, resumeNice.key]) : null;
-  const isResumeNiceCurrent = () => Boolean(niceOwner && resumeNice &&
+  const isResumeNiceCurrent = () => Boolean((!applicant || applicant.isCurrent()) && niceOwner && resumeNice &&
     (readNiceSubmission(niceOwner) ?? readNiceSubmission())?.key === resumeNice.key);
   const [isContinuingNice, setIsContinuingNice] = useState(false);
   const [niceOwnerCheck, setNiceOwnerCheck] = useState({ pending: true, attempt: 0 });
@@ -348,7 +466,11 @@ export default function StringServiceApplyPage() {
       const request = new AbortController();
       memberLookup.current = request;
       const owner = await getNiceSubmissionOwner(request.signal).catch(() => null);
-      if (!active || request.signal.aborted) return;
+      if (!active || request.signal.aborted || applicant?.scope.signal.aborted) return;
+      if (applicant && owner !== applicant.scope.owner) {
+        if (owner !== null) applicant.refresh();
+        return;
+      }
       if (liveNiceOwner.current !== owner) {
         memberMutation.current?.abort();
         liveNiceOwner.current = owner;
@@ -364,11 +486,11 @@ export default function StringServiceApplyPage() {
       if (!owner?.startsWith("member:")) return;
       try {
         const snapshot = await readMemberNiceSnapshot(owner, request.signal);
-        if (!active || request.signal.aborted || memberMutation.current) return;
+        if (!active || request.signal.aborted || applicant?.scope.signal.aborted || memberMutation.current) return;
         setMemberSnapshot(snapshot);
         setMemberLookupFailed(false);
       } catch {
-        if (!active || request.signal.aborted || memberMutation.current) return;
+        if (!active || request.signal.aborted || applicant?.scope.signal.aborted || memberMutation.current) return;
         setMemberSnapshot(null);
         setMemberLookupFailed(true);
       }
@@ -389,7 +511,7 @@ export default function StringServiceApplyPage() {
   const refreshMemberIntent = () => setNiceOwnerCheck((check) => ({ ...check, attempt: check.attempt + 1 }));
 
   const startNewMemberIntent = async () => {
-    if (!serverMemberState || serverMemberState.mode !== "enabled" || memberMutation.current) return;
+    if (!serverMemberState || serverMemberState.mode !== "enabled" || memberMutation.current || (applicant && !applicant.isCurrent())) return;
     const { owner, version } = serverMemberState;
     const request = new AbortController();
     memberMutation.current = request;
@@ -399,16 +521,16 @@ export default function StringServiceApplyPage() {
     try {
       if (await getNiceSubmissionOwner(request.signal) !== owner) throw new Error("APPLICATION_ACCESS_REQUIRED");
       const data = await startMemberNiceIntent(owner, version, request.signal);
-      if (request.signal.aborted || liveNiceOwner.current !== owner) return;
+      if (request.signal.aborted || applicant?.scope.signal.aborted || liveNiceOwner.current !== owner) return;
       setMemberNotice(data.started ? "새 카드 신청을 시작했습니다."
         : data.intent?.status === "editing" ? "이미 시작된 카드 신청을 이어갑니다. 다른 기기에서 입력한 내용은 동기화되지 않습니다."
           : "신청 상태가 바뀌었습니다. 최신 상태를 확인한 뒤 새 신청을 시작해 주세요.");
     } catch {
-      if (!request.signal.aborted) setMemberNotice("시작 응답을 받지 못했습니다. 최신 신청 상태를 확인해 주세요.");
+      if (!request.signal.aborted && !applicant?.scope.signal.aborted) setMemberNotice("시작 응답을 받지 못했습니다. 최신 신청 상태를 확인해 주세요.");
     } finally {
       if (memberMutation.current === request) memberMutation.current = null;
       setIsStartingIntent(false);
-      if (!request.signal.aborted) {
+      if (!request.signal.aborted && !applicant?.scope.signal.aborted) {
         setMemberSnapshot(null);
         refreshMemberIntent();
       }
@@ -1025,6 +1147,7 @@ export default function StringServiceApplyPage() {
     if (!allowGuestCheckout && !authChecked) return;
 
     let cancelled = false;
+    const request = new AbortController();
     let timerId: number | null = null;
     const win = window as Window & {
       requestIdleCallback?: (callback: IdleRequestCallback, options?: IdleRequestOptions) => number;
@@ -1037,9 +1160,15 @@ export default function StringServiceApplyPage() {
 
       (async () => {
         try {
-          const res = await fetch("/api/passes/me", { credentials: "include" });
+          const res = await fetch("/api/passes/me", { credentials: "include", signal: request.signal });
           if (!res.ok) return; // 비로그인 등
           const data = await res.json();
+          if (cancelled || applicant?.scope.signal.aborted) return;
+          if (applicant && await getNiceSubmissionOwner(request.signal) !== applicant.scope.owner) {
+            if (!request.signal.aborted) applicant.refresh();
+            return;
+          }
+          if (cancelled || applicant?.scope.signal.aborted) return;
           const items = (data?.items ?? []).filter(
             (p: any) =>
               p.status === "active" &&
@@ -1073,6 +1202,8 @@ export default function StringServiceApplyPage() {
       });
       return () => {
         cancelled = true;
+        request.abort();
+        passPreviewFetchStartedRef.current = false;
         if (typeof win.cancelIdleCallback === "function") {
           win.cancelIdleCallback(idleId);
         }
@@ -1082,6 +1213,8 @@ export default function StringServiceApplyPage() {
     timerId = window.setTimeout(() => runFetch(), 120);
     return () => {
       cancelled = true;
+      request.abort();
+      passPreviewFetchStartedRef.current = false;
       if (timerId !== null) {
         window.clearTimeout(timerId);
       }
@@ -1569,7 +1702,20 @@ export default function StringServiceApplyPage() {
         : isOrderSlotBlocked ? "선택한 예약 슬롯을 이용할 수 없습니다."
           : serverMemberState.intent?.status !== "editing" ? "상단에서 새 카드 신청을 먼저 시작해 주세요." : undefined;
   const usesMemberCard = showCardCheckout && !usesLegacyNice && niceOwner !== "guest";
+  const verifyApplicant = async (signal?: AbortSignal) => {
+    if (!applicant) return true;
+    if (!applicant.isCurrent()) return false;
+    const owner = await getNiceSubmissionOwner(signal ?? applicant.scope.signal).catch(() => null);
+    if (applicant.scope.signal.aborted || signal?.aborted) return false;
+    if (owner !== applicant.scope.owner) {
+      applicant.refresh();
+      return false;
+    }
+    return applicant.isCurrent();
+  };
+
   const doSubmit = async (navigateOnSuccess = true): Promise<string | null> => {
+    if (applicant && !applicant.isCurrent()) return null;
     if (usesMemberCard && (memberCardDisabledReason || memberMutation.current)) return null;
     if (usesLegacyNice && submittedNiceId) return submittedNiceId;
     if (isSingleApplyMode && failedPaymentApplicationId) return null;
@@ -1616,6 +1762,7 @@ export default function StringServiceApplyPage() {
        *   applicationId(=draft _id)를 반드시 함께 보내야 한다.
        */
       applicationId: applicationId ?? undefined,
+      expectedApplicantOwner: applicant?.scope.owner,
       name: formData.name,
       email: formData.email,
       phone: cleanedApplicantPhone,
@@ -1664,7 +1811,7 @@ export default function StringServiceApplyPage() {
       let mayHaveSaved = false;
       setMemberNotice("");
       try {
-        if (await getNiceSubmissionOwner(request.signal) !== owner || request.signal.aborted) {
+        if (!await verifyApplicant(request.signal)) {
           throw new Error("APPLICATION_ACCESS_REQUIRED");
         }
         mayHaveSaved = true;
@@ -1674,8 +1821,8 @@ export default function StringServiceApplyPage() {
           body: JSON.stringify({ ...payload, applicationId: undefined, niceSubmissionIntentId: intent.id, niceSubmissionOwner: owner }),
         });
         const result = await response.json();
-        if (request.signal.aborted || liveNiceOwner.current !== owner ||
-            await getNiceSubmissionOwner(request.signal) !== owner || request.signal.aborted) return null;
+        if (request.signal.aborted || applicant?.scope.signal.aborted || liveNiceOwner.current !== owner ||
+            !await verifyApplicant(request.signal)) return null;
         if (response.status === 409 && result.code === "VISIT_SLOT_UNAVAILABLE") {
           setFormData((prev) => ({ ...prev, preferredTime: "" }));
           await refetchDisabledTimesFor(formData.preferredDate);
@@ -1686,9 +1833,9 @@ export default function StringServiceApplyPage() {
         setSavedMemberApplication({ owner, id: result.applicationId });
         setMemberNotice("신청서를 저장했습니다. 저장된 신청의 상태를 확인한 뒤 결제를 이어가세요.");
       } catch {
-        if (!request.signal.aborted && liveNiceOwner.current === owner) {
+        if (!request.signal.aborted && !applicant?.scope.signal.aborted && liveNiceOwner.current === owner) {
           const saved = mayHaveSaved ? await readSavedMemberIntent(owner, intent.id, request.signal).catch(() => null) : null;
-          if (!request.signal.aborted && liveNiceOwner.current === owner) {
+          if (!request.signal.aborted && !applicant?.scope.signal.aborted && liveNiceOwner.current === owner) {
             if (saved?.status === "submitted" && saved.applicationId) setSavedMemberApplication({ owner, id: saved.applicationId });
             setMemberNotice(saved?.status === "submitted"
               ? "이미 저장된 신청을 확인했습니다. 신청서에서 저장된 내용을 확인해 주세요."
@@ -1698,7 +1845,7 @@ export default function StringServiceApplyPage() {
       } finally {
         if (memberMutation.current === request) memberMutation.current = null;
         setIsSubmitting(false);
-        if (!request.signal.aborted) {
+        if (!request.signal.aborted && !applicant?.scope.signal.aborted) {
           setMemberSnapshot(null);
           refreshMemberIntent();
         }
@@ -1707,13 +1854,15 @@ export default function StringServiceApplyPage() {
     }
 
     try {
-      const owner = showCardCheckout ? await getNiceSubmissionOwner() : null;
+      if (!await verifyApplicant()) return null;
+      const signal = applicant?.scope.signal;
+      const owner = showCardCheckout ? await getNiceSubmissionOwner(signal) : null;
       if (showCardCheckout && (!owner || owner !== niceOwner)) {
         showErrorToast("로그인 상태를 다시 확인한 뒤 신청해주세요.");
         return null;
       }
       if (owner?.startsWith("member:")) {
-        const snapshot = await readMemberNiceSnapshot(owner, new AbortController().signal).catch(() => null);
+        const snapshot = await readMemberNiceSnapshot(owner, signal ?? new AbortController().signal).catch(() => null);
         if (!snapshot || snapshot.mode !== "legacy" || liveNiceOwner.current !== owner) {
           setMemberSnapshot(null);
           refreshMemberIntent();
@@ -1724,9 +1873,11 @@ export default function StringServiceApplyPage() {
       const pending = owner ? readNiceSubmission(owner) : null;
       const legacy = owner && !pending ? readNiceSubmission() : null;
       if (owner && legacy) {
-        const recovered = await recoverNiceSubmission(owner, legacy.key);
+        const recovered = await recoverNiceSubmission(owner, legacy.key, signal);
+        if (signal?.aborted || (applicant && !applicant.isCurrent())) return null;
         if (recovered.id) {
           await rememberNiceSubmission(owner, legacy.key, recovered.id, true);
+          if (signal?.aborted) return null;
           setPendingNice(readNiceSubmission(owner));
           showErrorToast("저장된 신청서를 찾았습니다. 상단에서 신청 상태를 확인해 주세요.");
           return null;
@@ -1738,16 +1889,19 @@ export default function StringServiceApplyPage() {
         showErrorToast("저장된 신청이 있으면 상태를 먼저 확인해 주세요. 새 카드 신청에는 탭 간 중복 방지를 지원하는 브라우저가 필요합니다.");
         return null;
       }
+      if (applicant && !applicant.isCurrent()) return null;
       if (niceSubmissionKey && owner) setPendingNice(readNiceSubmission(owner));
       const res = await fetch("/api/applications/stringing/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...payload, ...(niceSubmissionKey ? { niceSubmissionKey, niceSubmissionOwner: owner } : {}) }),
-        credentials: "include",
+        credentials: "include", signal,
       });
 
+      if (!await verifyApplicant()) return null;
       if (!res.ok) {
         const data = await res.json().catch(() => null);
+        if (signal?.aborted) return null;
         if (res.status === 409 && data?.code === "VISIT_SLOT_UNAVAILABLE") {
           showErrorToast(data?.message ?? "해당 시간대가 마감되었습니다.");
           setFormData((prev) => ({ ...prev, preferredTime: "" }));
@@ -1758,6 +1912,7 @@ export default function StringServiceApplyPage() {
         return null;
       }
       const result = await res.json();
+      if (signal?.aborted) return null;
 
       if (!result?.applicationId || typeof result.applicationId !== "string") {
         console.error("[apply submit] invalid success payload", result);
@@ -1769,7 +1924,7 @@ export default function StringServiceApplyPage() {
         rentalId,
       });
       if (niceSubmissionKey && owner) {
-        if (!await rememberNiceSubmission(owner, niceSubmissionKey, result.applicationId)) return null;
+        if (!await rememberNiceSubmission(owner, niceSubmissionKey, result.applicationId) || signal?.aborted) return null;
         setPendingNice(readNiceSubmission(owner));
         setSubmittedNice({ key: niceSubmissionKey, id: result.applicationId });
       } else {
@@ -1783,7 +1938,7 @@ export default function StringServiceApplyPage() {
       }
       return result.applicationId;
     } catch (error) {
-      showErrorToast("신청서 제출 중 오류가 발생했습니다. 다시 시도해주세요.");
+      if (!applicant?.scope.signal.aborted) showErrorToast("신청서 제출 중 오류가 발생했습니다. 다시 시도해주세요.");
       return null;
     } finally {
       setIsSubmitting(false);
@@ -2013,6 +2168,7 @@ export default function StringServiceApplyPage() {
                     key={resumeNiceIdentity}
                     disabled={!niceOwner || isSubmitting}
                     isCheckoutCurrent={isResumeNiceCurrent}
+                    verifyCheckoutOwner={applicant ? verifyApplicant : undefined}
                     resolveCheckout={continueNiceSubmission}
                     onCheckoutResolved={(checkout) => setReviewedNice({ identity: resumeNiceIdentity, checkout })}
                     onPaymentFlowStart={() => { setIsContinuingNice(true); setIsIntentionalSubmitFlow(true); }}
@@ -2022,7 +2178,7 @@ export default function StringServiceApplyPage() {
               )}
               {isSingleApplyMode && !paymentError && serverMemberState && (
                 <MemberCardRecovery key={serverMemberState.owner} snapshot={serverMemberState}
-                  isCurrent={() => liveNiceOwner.current === serverMemberState.owner}
+                  isCurrent={() => (!applicant || applicant.isCurrent()) && liveNiceOwner.current === serverMemberState.owner}
                   onPaymentFlowStart={() => { setIsContinuingNice(true); setIsIntentionalSubmitFlow(true); }}
                   onPaymentFlowEnd={() => { setIsContinuingNice(false); setIsIntentionalSubmitFlow(false); }}
                   disabled={isSubmitting || isContinuingNice || isStartingIntent}
@@ -2149,7 +2305,7 @@ export default function StringServiceApplyPage() {
                       onPrev={() => setCurrentStep(Math.max(1, currentStep - 1))}
                       onNext={handleNext}
                       isStepValid={isStepValid}
-                      isSubmitting={isSubmitting}
+                      isSubmitting={isSubmitting || (applicant != null && !applicant.ready)}
                       isOrderSlotBlocked={isOrderSlotBlocked}
                       compactSummary={compactSummaryText}
                       handleSubmit={() => void doSubmit(true)}
@@ -2167,6 +2323,8 @@ export default function StringServiceApplyPage() {
                             disabledReason={niceCheckoutDisabledReason}
                             renderActions={renderActions}
                             payableAmount={checkoutTotal}
+                            isCheckoutCurrent={applicant?.isCurrent}
+                            verifyCheckoutOwner={applicant ? verifyApplicant : undefined}
                             submitApplication={() => doSubmit(false)}
                             applicationId={submittedNiceId ?? undefined}
                             onPaymentFlowStart={() => setIsIntentionalSubmitFlow(true)}

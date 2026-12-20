@@ -244,6 +244,82 @@ test("브라우저 재요청 키는 계정별로 공유하고 종료 후 오래�
   assert.equal(second.readNiceSubmission("member:B").key, keyB);
 });
 
+test("단독 신청 폼은 확인된 신청자 변경에서만 새 세대로 전환한다", async () => {
+  const apply = read("app/services/apply/page.tsx");
+  const boundary = apply.slice(apply.indexOf("function SingleApplicantBoundary"), apply.indexOf("function StringServiceApplyForm"));
+  const { outputText } = ts.transpileModule(`${boundary}
+exports.render = SingleApplicantBoundary;`, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
+  });
+  const hooks = [];
+  let cursor = 0;
+  let pendingEffects = [];
+  const listeners = new Map();
+  const replies = [];
+  const exports = {};
+  const eventTarget = {
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    removeEventListener: (name) => listeners.delete(name),
+  };
+  vm.runInNewContext(outputText, {
+    exports, AbortController, window: eventTarget, document: eventTarget,
+    useAuthStore: () => ({ user: null, authChecked: true }),
+    getNiceSubmissionOwner: () => new Promise((resolve) => replies.push(resolve)),
+    useState: (initial) => {
+      const slot = hooks[cursor++] ??= { value: initial };
+      return [slot.value, (value) => { slot.value = typeof value === "function" ? value(slot.value) : value; }];
+    },
+    useRef: (initial) => hooks[cursor++] ??= { current: initial },
+    useEffect: (effect, deps) => {
+      const slot = hooks[cursor++] ??= {};
+      if (!slot.deps || deps.some((value, i) => value !== slot.deps[i])) {
+        pendingEffects.push(() => { slot.cleanup?.(); slot.cleanup = effect(); slot.deps = deps; });
+      }
+    },
+    React: { createElement: (type, props, ...children) => ({ type, props, children }) },
+    StringServiceApplyForm: "form", SiteContainer: "container", Button: "button",
+  });
+  const render = () => {
+    cursor = 0; pendingEffects = [];
+    const tree = exports.render();
+    pendingEffects.forEach((effect) => effect());
+    return tree.children.find((child) => child?.type === "div")?.children[0].props.applicant;
+  };
+  render();
+  replies.shift()("member:A");
+  await new Promise((resolve) => setImmediate(resolve));
+  const first = render();
+  const recheck = async (owner) => {
+    const check = listeners.get("focus")();
+    assert.equal(render().isCurrent(), false);
+    replies.shift()(owner);
+    await check;
+    return render();
+  };
+  assert.equal((await recheck("member:A")).scope, first.scope);
+  assert.equal((await recheck(null)).scope, first.scope);
+
+  const late = listeners.get("focus")();
+  const newer = listeners.get("storage")();
+  const answerLate = replies.shift();
+  replies.shift()("member:B");
+  await newer;
+  const second = render();
+  assert.equal(second.scope.owner, "member:B");
+  assert.equal(first.scope.signal.aborted, true);
+  const third = await recheck("member:A");
+  answerLate("member:A");
+  await late;
+  assert.equal(render().scope, third.scope);
+  assert.notEqual(third.scope.generation, first.scope.generation);
+  assert.equal(first.isCurrent(), false);
+  const guest = await recheck("guest");
+  assert.equal(guest.scope.owner, "guest");
+  assert.equal(third.scope.signal.aborted, true);
+  assert.equal((await recheck("member:B")).scope.owner, "member:B");
+  assert.match(boundary, /StringServiceApplyForm key=\{scope.generation\}/);
+});
+
 test("회원 신청 모드는 명시적 비활성만 레거시로 처리하고 최신 서버 의도를 사용한다", async () => {
   let reply;
   const requests = [];
