@@ -51,7 +51,7 @@ test("단독 신청 결제 오류 화면은 결과 확인 전 재결제를 안�
 
 test("신청 결과는 결제 상태에 따라 제목과 주요 행동을 구분한다", () => {
   const success = read("app/services/success/page.tsx");
-  const presentation = success.slice(success.indexOf("  const canceled ="), success.indexOf("  const sectionClass ="));
+  const presentation = success.slice(success.indexOf("  const paymentState ="), success.indexOf("  const sectionClass ="));
   const stateFor = (state, overrides = {}) => vm.runInNewContext(
     `${presentation} ({ resultTitle, statusLabel, cardCanContinue, cardNeedsReview, trackingAction })`,
     {
@@ -80,9 +80,18 @@ test("신청 결과는 결제 상태에 따라 제목과 주요 행동을 구분
   assert.equal(stateFor("canceled", { application: { status: "취소" } }).resultTitle, "신청이 취소되었습니다");
   const nonCard = { isNicePayment: false, needsStandaloneCardPaymentCheck: false };
   assert.equal(stateFor(null, { ...nonCard, bankInfo: {}, paymentLifecycleView: { paymentState: "transfer", amount: 12000 } }).statusLabel, "입금 대기");
-  assert.equal(stateFor(null, { ...nonCard, application: { packageApplied: true } }).statusLabel, "패키지 적용");
-  assert.equal(stateFor(null, { ...nonCard, order: {} }).statusLabel, "구매 연계");
-  assert.equal(stateFor(null, { ...nonCard, rental: {} }).statusLabel, "대여 연계");
+  assert.equal(stateFor(null, {
+    ...nonCard, application: { packageApplied: true }, paymentLifecycleView: { paymentState: "package_applied" },
+  }).statusLabel, "패키지 적용");
+  const paidParent = {
+    ...nonCard, hasLinkedPayment: true, paymentLifecycleView: { paymentState: "paid", amount: 12000 },
+  };
+  assert.equal(stateFor(null, {
+    ...paidParent, application: { orderId: "order", paymentSource: "order:order" }, order: { _id: "order" },
+  }).statusLabel, "구매 연계");
+  assert.equal(stateFor(null, {
+    ...paidParent, application: { rentalId: "rental", paymentSource: "rental:rental" }, rental: { _id: "rental" },
+  }).statusLabel, "대여 연계");
 });
 
 test("결제 모델을 통과한 입금 대기에서만 계좌와 기한을 렌더링한다", () => {
