@@ -24,9 +24,53 @@ export function intentError(code: string, message: string, status = 409) {
   return Object.assign(new Error(message), { code, status });
 }
 
+const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function exactHttpOrigin(value: string | null | undefined) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.origin === value ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 export function isMemberIntentMutation(req: Request) {
-  return req.headers.get("origin") === new URL(req.url).origin &&
-    req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() === "application/json";
+  if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return false;
+  const origin = exactHttpOrigin(req.headers.get("origin"));
+  if (!origin) return false;
+
+  const requestUrl = new URL(req.url);
+  const host = req.headers.get("host");
+  const forwardedHost = req.headers.get("x-forwarded-host");
+  const forwardedProto = req.headers.get("x-forwarded-proto");
+  const forwardedPort = req.headers.get("x-forwarded-port");
+  const originPort = origin.port || (origin.protocol === "https:" ? "443" : "80");
+  // 전달 헤더는 기대값과 모순되는 요청만 걸러낸다. 신뢰 출처를 결정하지 않는다.
+  if ((forwardedHost !== null && forwardedHost !== origin.host) ||
+      (forwardedProto !== null && `${forwardedProto}:` !== origin.protocol) ||
+      (forwardedPort !== null && forwardedPort !== originPort)) return false;
+
+  if (process.env.NODE_ENV === "development") {
+    // Next dev는 숫자 루프백 주소를 요청 URL에서 localhost로 정규화할 수 있다.
+    return loopbackHosts.has(origin.hostname) && loopbackHosts.has(requestUrl.hostname) &&
+      requestUrl.protocol === origin.protocol && requestUrl.port === origin.port && host === origin.host;
+  }
+
+  // Preview는 운영 설정을 상속해도 현재 Vercel 배포의 정확한 URL만 사용한다.
+  const expected = exactHttpOrigin(process.env.VERCEL_ENV === "preview"
+    ? process.env.VERCEL_URL && `https://${process.env.VERCEL_URL}`
+    : process.env.STRINGING_MEMBER_INTENTS_ORIGIN);
+  if (!expected || expected.protocol !== "https:" || expected.port ||
+      !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(expected.hostname) ||
+      /^[\d.]+$/.test(expected.hostname) || expected.hostname.endsWith(".localhost") ||
+      origin.origin !== expected.origin) return false;
+
+  // 내부 URL이 정규화돼도 대상 호스트는 이미 서버 설정에 고정된 값으로 제한한다.
+  return (requestUrl.origin === expected.origin && host === expected.host) ||
+    ((host === expected.host || host === requestUrl.host) &&
+      forwardedHost === expected.host && forwardedProto === "https");
 }
 
 export function isMemberIntentId(value: unknown): value is string {

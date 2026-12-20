@@ -8,6 +8,8 @@ import { MongoClient, ObjectId } from "mongodb";
 import ts from "typescript";
 
 const demo = "tennis_academy_demo";
+const isolated = process.argv.includes("--isolated-local");
+const localName = `sp03b03_${randomUUID().replaceAll("-", "")}`;
 const runId = `stringing-nice-integration:${randomUUID()}`;
 const marker = { stringingNiceIntegrationRunId: runId };
 const applications = "stringing_applications";
@@ -81,6 +83,26 @@ async function verifyDemo(db) {
   }
 }
 
+function isolatedUri() {
+  const port = process.env.SP03B03_LOCAL_PORT;
+  assert.ok(/^\d{4,5}$/.test(port ?? "") && Number(port) <= 65535 && Number(port) !== 27017);
+  return `mongodb://127.0.0.1:${port}/${localName}?directConnection=true&replicaSet=sp03b03`;
+}
+
+async function prepareIsolatedDb(db) {
+  const hello = await db.command({ hello: 1 });
+  assert.equal(hello.setName, "sp03b03");
+  assert.equal(hello.isWritablePrimary, true);
+  assert.ok(hello.logicalSessionTimeoutMinutes != null);
+  assert.equal(db.databaseName, localName);
+  assert.deepEqual(await db.listCollections({}, { nameOnly: true }).toArray(), []);
+  console.log(`격리 확인: MongoDB ${(await db.command({ buildInfo: 1 })).version} / replica set sp03b03 / 신규 DB ${localName}`);
+  for (const name of [...collections, "settings", "stringing_nice_intent_heads", "stringing_nice_submission_intents"]) {
+    await db.createCollection(name);
+  }
+  await load("lib/payments/toss/session.ts", {}, { now: Date.now() }).ensureTossPaymentSessionIndexes(db);
+}
+
 const track = (name, id) => ids[name].add(String(id));
 const owned = (name, filter) => ({
   $and: [filter, marker, { _id: { $in: [...ids[name]].map((id) => name === visitGuards ? id : new ObjectId(id)) } }],
@@ -137,7 +159,7 @@ function scopedDb(db, state) {
   };
 }
 
-function load(path, imports, clock) {
+function load(path, imports, clock, env = {}) {
   const input = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(input, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -152,7 +174,7 @@ function load(path, imports, clock) {
   vm.runInNewContext(`(function(require,module,exports){${outputText}\n})`, {
     // 라우트·슬롯 가드·MongoDB 드라이버가 같은 Error 계층으로 오류를 판별한다.
     Date: FixtureDate, Error, Request, Response, URL, URLSearchParams,
-    process: { env: Object.freeze({ NICEPAY_CLIENT_KEY: syntheticKey, NICEPAY_SECRET_KEY: syntheticSecret }) },
+    process: { env: Object.freeze({ NICEPAY_CLIENT_KEY: syntheticKey, NICEPAY_SECRET_KEY: syntheticSecret, STRINGING_MEMBER_INTENTS_ORIGIN: "https://integration.invalid", ...env }) },
     fetch: () => { throw new Error("LIVE_IO_FORBIDDEN"); },
   })((id) => {
     assert.ok(Object.hasOwn(imports, id));
@@ -285,7 +307,7 @@ async function exercise(db, errorCount) {
       assert.equal(savedSession.status, "approving");
       assert.equal(savedSession.paymentKey, tid);
       if (state.unknownApproval) throw new Error("synthetic approval connection lost");
-      if (state.cancelMode) {
+      if (state.cancelMode && (!state.cancelTid || state.cancelTid === tid)) {
         const update = await db.collection(applications).updateOne(owned(applications, { _id: id }), { $inc: { totalPrice: 1 } });
         assert.equal(update.matchedCount, 1);
       }
@@ -324,13 +346,13 @@ async function exercise(db, errorCount) {
     assert.equal(res.status, 200);
     return (await res.json()).nice.orderId;
   };
-  const returned = (id, orderId) => {
+  const returned = (id, orderId, callbackAmount = amount) => {
     const tid = id.toHexString();
     fixtures.set(tid, id);
     const authToken = "integration-auth-token";
     return api.returned(post({
-      orderId, tid, authToken, amount, clientId: syntheticKey, authResultCode: "0000",
-      signature: sign(authToken + syntheticKey + amount),
+      orderId, tid, authToken, amount: callbackAmount, clientId: syntheticKey, authResultCode: "0000",
+      signature: sign(authToken + syntheticKey + callbackAmount),
     }));
   };
 
@@ -550,6 +572,302 @@ async function exercise(db, errorCount) {
   assert.equal((await (await sync()).json()).code, "PAYMENT_CHECK_REQUIRED");
   assert.deepEqual((await application(successId)).paymentInfo.niceSync, synced.paymentInfo.niceSync);
   assert.equal(lookups, 2);
+  if (isolated) {
+    console.log("기존 Prepare·Return·예약·자동 취소·동기화 회귀 통과");
+    await exerciseMemberIntents(db, errorCount, {
+      application, paymentSession, prepare, prepared, returned,
+      setCancel: (mode, id) => { state.cancelMode = mode; state.cancelTid = id?.toHexString(); },
+      approvals: () => approvals,
+    });
+  }
+}
+
+async function exerciseMemberIntents(db, errorCount, payment) {
+  const clock = { now: Date.now() };
+  const loadModule = (path, imports = {}, env) => load(path, imports, clock, env);
+  const modulePath = "app/features/stringing-applications/api/member-submission-intent.ts";
+  const base = loadModule(modulePath, { mongodb: { ObjectId } });
+  const enabled = loadModule(modulePath, { mongodb: { ObjectId } }, { STRINGING_MEMBER_INTENTS_ENABLED: "true" });
+  const slots = loadModule("app/features/stringing-applications/lib/slotEngine.ts");
+  const guard = loadModule("app/features/stringing-applications/lib/visitReservationGuard.ts", { "./slotEngine": slots });
+  const heads = db.collection("stringing_nice_intent_heads");
+  const intents = db.collection("stringing_nice_submission_intents");
+  const apps = db.collection(applications);
+  await db.collection("settings").insertOne({
+    _id: "stringingSlots", capacity: 1, interval: 30, start: "10:00", end: "11:00",
+    businessDays: [0, 1, 2, 3, 4, 5, 6], bookingWindowDays: 300,
+  });
+  let notifications = 0;
+  const collection = loadModule("app/features/stringing-applications/lib/collection.ts");
+  const auth = {
+    verifyAccessToken: (token) => token ? { sub: token } : null,
+    verifyOrderAccessToken: () => null, hasGuestOrderAccess: () => false,
+  };
+  const path = "app/features/stringing-applications/api/handlers.ts";
+  const imports = Object.fromEntries(ts.createSourceFile(path, readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), ts.ScriptTarget.ES2022, true)
+    .statements.filter(ts.isImportDeclaration).map((item) => [item.moduleSpecifier.text, {}]));
+  const endpointFor = (service) => {
+    const core = loadModule("app/features/stringing-applications/api/submit-core.ts", {
+      mongodb: { ObjectId }, "node:crypto": { createHash },
+      "@/app/features/stringing-applications/api/member-submission-intent": service,
+      "@/app/features/stringing-applications/lib/collection": collection,
+      "@/app/features/stringing-applications/lib/package-pricing": loadModule("app/features/stringing-applications/lib/package-pricing.ts"),
+      "@/app/features/stringing-applications/lib/slotEngine": slots,
+      "@/app/features/stringing-applications/lib/visitReservationGuard": guard,
+      "@/lib/claims": { normalizeEmail: (value) => value ?? "" },
+      "@/lib/search-email": { normalizeEmailForSearch: (value) => value ?? "" },
+      "@/lib/pricing": { calcStringingTotal: async () => amount },
+      "@/lib/passes.service": { findOneActivePassForUser: async () => null },
+      "@/lib/orders/cancel-write-guard": {},
+      "@/lib/public-visibility": {},
+      "@/lib/public-visibility-viewer": {},
+      "@/lib/portfolio-demo/interactive.server": { shouldPreservePortfolioDemoInventory: () => false },
+    });
+    return (userId, payload) => loadModule(path, {
+      ...imports, mongodb: { ObjectId }, "next/server": { NextResponse: Response },
+      "next/headers": { cookies: async () => new Map([["accessToken", { value: String(userId) }]]) },
+      "@/lib/auth.utils": auth, "@/lib/auth/guest-resource-access.server": { getGuestRentalAccessClaims: () => null },
+      "@/lib/mongodb": { getDb: async () => db, default: Promise.resolve(db.client) },
+      "@/app/features/stringing-applications/api/submit-core": core,
+      "@/app/features/stringing-applications/api/member-submission-intent": service,
+      "@/app/features/stringing-applications/lib/collection": collection,
+      "@/lib/admin-alerts/formatters": loadModule("lib/admin-alerts/formatters.ts"),
+      "@/lib/admin-alerts/sendAdminOperationalAlert": { sendAdminOperationalAlert: async () => { notifications++; } },
+    }).handleSubmitStringingApplication(new Request("https://integration.invalid/submit", {
+      method: "POST", headers: { Origin: "https://integration.invalid", Host: "integration.invalid", "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }));
+  };
+  const card = { name: "격리 신청", phone: "000", stringTypes: ["custom"], paymentMethod: "nicepay", packageOptOut: true };
+  const payload = (member, id, extra = {}) => ({ ...card, niceSubmissionIntentId: id, niceSubmissionOwner: `member:${member}`, ...extra });
+  const accountOwner = owner;
+  const endpoint = endpointFor(enabled);
+  const save = (id, extra) => endpoint(accountOwner, payload(accountOwner, id, extra));
+  const print = (test) => console.log(`PASS ${test}`);
+  phase = "legacy 및 정책 없는 활성화";
+  assert.equal(await base.getMemberIntentMode(db), "legacy");
+  assert.equal(await enabled.getMemberIntentMode(db), "paused");
+  const legacy = { ...card, niceSubmissionKey: randomUUID(), niceSubmissionOwner: `member:${accountOwner}` };
+  assert.equal((await endpointFor(base)(accountOwner, legacy)).status, 201);
+  await heads.insertOne({ _id: "policy", version: 1 });
+  assert.equal((await endpoint(accountOwner, legacy)).status, 200);
+  assert.equal((await endpoint(accountOwner, card)).status, 409);
+  assert.equal((await endpoint(accountOwner, { ...legacy, niceSubmissionKey: randomUUID() })).status, 409);
+  print("legacy·정책 누락·레거시 신규 생성 가드");
+
+  phase = "T01 동시 시작";
+  const beforeConflicts = errorCount(112) + errorCount(11000);
+  const starts = await Promise.all(Array.from({ length: 8 }, () => enabled.startMemberIntent(db, accountOwner, 0)));
+  const first = starts[0].intent.id;
+  assert.equal(starts.filter((entry) => entry.started).length, 1);
+  assert.ok(starts.every((entry) => entry.intent.id === first));
+  assert.equal(await intents.countDocuments({ userId: accountOwner }), 1);
+  assert.equal(await heads.countDocuments({ _id: `member:${accountOwner}` }), 1);
+  print("T01");
+  phase = "T03 동일 의도 동시 저장";
+  const initial = notifications;
+  const results = await Promise.all(Array.from({ length: 6 }, () => save(first)));
+  assert.equal(results.filter(({ status }) => status === 201).length, 1);
+  assert.ok(results.every(({ status }) => status === 200 || status === 201), JSON.stringify(results.map(({ status }) => status)));
+  assert.ok((await Promise.all(results.map((res) => res.json()))).every((result) => result.applicationId === first));
+  assert.equal(notifications, initial + 1);
+  assert.equal(await apps.countDocuments({ niceSubmissionIntentId: new ObjectId(first) }), 1);
+  const visitMember = new ObjectId();
+  const visitIntent = (await enabled.startMemberIntent(db, visitMember, 0)).intent.id;
+  const visitOn = (offset) => new Date(new Date(`${visitDate}T00:00:00Z`).getTime() + offset * 86400000).toISOString().slice(0, 10);
+  const visitFields = (offset) => ({ shippingInfo: { collectionMethod: "visit" }, preferredDate: visitOn(offset), preferredTime: visitTimes[0] });
+  const visitBody = payload(visitMember, visitIntent, visitFields(2));
+  const visitNotifications = notifications;
+  const visitResults = await Promise.all([endpoint(visitMember, visitBody), endpoint(visitMember, visitBody)]);
+  assert.deepEqual(visitResults.map(({ status }) => status).sort(), [200, 201]);
+  assert.equal(await apps.countDocuments({ "stringDetails.preferredDate": visitOn(2) }), 1);
+  assert.equal(await db.collection(visitGuards).countDocuments({ date: visitOn(2) }), 1);
+  assert.equal(notifications, visitNotifications + 1);
+  print("T03");
+  phase = "T02·T04·T07·T09 지연 시작·충돌·응답 유실·재시도";
+  const replay = await enabled.startMemberIntent(db, accountOwner, starts[0].version);
+  assert.equal(replay.started, false);
+  assert.equal(replay.intent.applicationId, first);
+  assert.equal((await save(first, { requirements: "다른 요청" })).status, 409);
+  assert.notEqual((await apps.findOne({ _id: new ObjectId(first) })).stringDetails.requirements, "다른 요청");
+  const recovered = await enabled.readMemberIntentState(db, accountOwner, new ObjectId(first));
+  assert.equal(recovered.intent.applicationId, first);
+  assert.equal(await intents.countDocuments({ userId: accountOwner }), 1);
+  assert.equal(notifications, visitNotifications + 1);
+  assert.ok(errorCount(112) + errorCount(11000) > beforeConflicts);
+  print("T02·T04·T07·T09");
+
+  phase = "T10 기존 미확정 A 준비";
+  const a = new ObjectId(first);
+  track(applications, a);
+  await apps.updateOne({ _id: a }, { $set: marker });
+  const orderA = await payment.prepared(a);
+  assert.equal((await db.collection(sessions).deleteOne(owned(sessions, { niceOrderId: orderA }))).deletedCount, 1);
+  const unchanged = await payment.application(a);
+  assert.equal((await payment.prepare(a)).status, 409);
+
+  phase = "T05·T06 별개 신청 및 실제 중복 키 롤백";
+  const second = (await enabled.startMemberIntent(db, accountOwner, replay.version)).intent.id;
+  assert.notEqual(second, first);
+  const occupied = new ObjectId(second);
+  await apps.insertOne({ _id: occupied, fixtureCollision: true });
+  const beforeFailure = notifications;
+  assert.equal((await save(second, visitFields(3))).status, 500);
+  assert.equal((await enabled.readMemberIntentState(db, accountOwner)).intent.status, "editing");
+  assert.equal(await db.collection(visitGuards).countDocuments({ date: visitOn(3) }), 0);
+  assert.equal(await apps.countDocuments({ "stringDetails.preferredDate": visitOn(3) }), 0);
+  assert.equal(notifications, beforeFailure);
+  assert.equal((await apps.findOne({ _id: occupied })).fixtureCollision, true);
+  await apps.deleteOne({ _id: occupied, fixtureCollision: true });
+  await save(second); // 커밋 후 응답은 소비하지 않고 의도 조회로 복구한다.
+  assert.equal((await enabled.readMemberIntentState(db, accountOwner, occupied)).intent.applicationId, second);
+  assert.equal((await save(second)).status, 200);
+  assert.equal(notifications, beforeFailure + 1);
+  print("T05·T06");
+  phase = "T08 방문 마지막 슬롯 경쟁";
+  const members = [new ObjectId(), new ObjectId()];
+  const edits = await Promise.all(members.map((member) => enabled.startMemberIntent(db, member, 0)));
+  const date = new Date(new Date(`${visitDate}T00:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
+  const visits = await Promise.all(members.map((member, i) => endpoint(member, payload(member, edits[i].intent.id, {
+    shippingInfo: { collectionMethod: "visit" }, preferredDate: date, preferredTime: visitTimes[0],
+  }))));
+  assert.deepEqual(visits.map(({ status }) => status).sort(), [201, 409]);
+  const losing = visits.findIndex(({ status }) => status === 409);
+  assert.equal((await visits[losing].json()).code, "VISIT_SLOT_UNAVAILABLE");
+  assert.equal(await apps.countDocuments({ "stringDetails.preferredDate": date }), 1);
+  assert.equal((await enabled.readMemberIntentState(db, members[losing])).intent.status, "editing");
+  print("T08");
+
+  phase = "paused·전환·재전송";
+  assert.equal(await base.getMemberIntentMode(db), "paused");
+  await assert.rejects(base.startMemberIntent(db, accountOwner, 4), { code: "INTENT_DISABLED" });
+  assert.equal((await endpointFor(base)(members[losing], payload(members[losing], edits[losing].intent.id))).status, 503);
+  assert.equal((await endpointFor(base)(accountOwner, payload(accountOwner, first))).status, 200);
+  assert.equal(await enabled.getMemberIntentMode(db), "enabled");
+  assert.equal((await endpoint(accountOwner, { ...card, expectedApplicantOwner: "guest" })).status, 403);
+  const inFlightOwner = new ObjectId();
+  const inFlightIntent = (await enabled.startMemberIntent(db, inFlightOwner, 0)).intent.id;
+  let reachedRead;
+  let releaseRead;
+  const entered = new Promise((resolve) => { reachedRead = resolve; });
+  const released = new Promise((resolve) => { releaseRead = resolve; });
+  const priorInstance = endpointFor({
+    ...enabled,
+    async readMemberIntent(...args) {
+      const intent = await enabled.readMemberIntent(...args);
+      assert.equal(args[3]?.inTransaction(), true);
+      reachedRead();
+      await released;
+      return intent;
+    },
+  });
+  const inFlightBody = payload(inFlightOwner, inFlightIntent);
+  const prior = priorInstance(inFlightOwner, inFlightBody);
+  await Promise.race([entered, prior.then((res) => assert.fail(`진행 중 요청이 먼저 종료됨: ${res.status}`))]);
+  try {
+    assert.equal((await endpointFor(base)(inFlightOwner, inFlightBody)).status, 503);
+  } finally {
+    releaseRead();
+  }
+  assert.equal((await prior).status, 201);
+  assert.equal((await endpointFor(base)(inFlightOwner, inFlightBody)).status, 200);
+  assert.equal(await heads.countDocuments({ _id: "policy" }), 1);
+  print("전환: 중지 구성은 신규 쓰기 차단, 이전 구성의 진행 중 요청은 완료될 수 있음");
+  print("paused·재활성화·계정 불일치");
+
+  phase = "T10·T12 세션 누락 A 및 신규 승인 B";
+  const b = new ObjectId(second);
+  track(applications, b);
+  await apps.updateOne({ _id: b }, { $set: marker });
+  const orderB = await payment.prepared(b);
+  assert.equal(redirectCode(await payment.returned(b, orderB)), null);
+  assert.equal((await payment.application(b)).servicePaid, true);
+  assert.deepEqual(await payment.application(a), unchanged);
+  assert.equal((await enabled.readMemberIntentState(db, accountOwner, a)).intent.applicationId, first);
+  print("T10·T12");
+
+  phase = "T11·T13 신규 시도의 지연·교차 응답";
+  const ids = await Promise.all([0, 1].map(() => seed(db, applications, {
+    userId: owner, status: "검토 중", servicePaid: false, paymentMethod: "nicepay", paymentStatus: "결제대기",
+    paymentInfo: { provider: "nicepay", status: "결제대기" }, totalPrice: amount, nicePaymentAttempt: { status: "unstarted" },
+  })));
+  const [c, d] = ids;
+  const cOrder = await payment.prepared(c);
+  const dOrder = await payment.prepared(d);
+  const before = payment.approvals();
+  assert.equal(redirectCode(await payment.returned(c, cOrder, amount + 1)), "PAYMENT_AUTH_UNVERIFIED");
+  const session = await payment.paymentSession(cOrder);
+  await db.collection(sessions).updateOne(owned(sessions, { _id: session._id }), { $set: { stringingAttemptId: d.toHexString() } });
+  assert.equal(redirectCode(await payment.returned(c, cOrder)), "PAYMENT_CHECK_REQUIRED");
+  await db.collection(sessions).updateOne(owned(sessions, { _id: session._id }), { $set: { stringingAttemptId: session.stringingAttemptId } });
+  assert.equal(payment.approvals(), before);
+  payment.setCancel("success", c);
+  try {
+    assert.equal(redirectCode(await payment.returned(d, dOrder)), null);
+    const responses = await Promise.all([payment.returned(c, cOrder), payment.returned(d, dOrder)]);
+    assert.equal(redirectCode(responses[0]), "AUTO_CANCEL_CONFIRMED");
+    assert.equal(redirectCode(responses[1]), null);
+  } finally { payment.setCancel(undefined); }
+  assert.equal(payment.approvals(), before + 2);
+  assert.equal((await payment.application(c)).servicePaid, false);
+  assert.equal((await payment.application(d)).servicePaid, true);
+  assert.equal((await payment.paymentSession(cOrder)).applicationId, String(c));
+  assert.equal((await payment.paymentSession(dOrder)).applicationId, String(d));
+  print("T11·T13");
+  phase = "복구 목록 실행 계획";
+  const other = new ObjectId();
+  const fixtures = Array.from({ length: 600 }, (_, index) => ({
+    userId: index % 3 === 0 ? accountOwner : other, orderId: null, rentalId: null,
+    status: "검토 중", paymentStatus: index % 5 === 0 ? "결제취소" : "결제대기",
+    paymentMethod: "nicepay", totalPrice: amount,
+    createdAt: new Date(Date.now() - index * 1000), nicePaymentAttempt: { status: "unstarted" },
+  }));
+  await apps.insertMany(fixtures);
+  const eventDate = loadModule("lib/date/payment-event-date.ts");
+  const policy = loadModule("lib/payments/nice/stringing-payment-policy.ts", { "@/lib/date/payment-event-date": eventDate });
+  const checkoutViews = loadModule("lib/payments/nice/stringing-checkout-view.ts", {
+    mongodb: { ObjectId },
+    "@/lib/payments/toss/session": loadModule("lib/payments/toss/session.ts"),
+    "@/lib/date/payment-event-date": eventDate,
+    "@/app/features/stringing-applications/lib/collection": collection,
+    "@/lib/status/flow-status": loadModule("lib/status/flow-status.ts"),
+    "./stringing-attempt": loadModule("lib/payments/nice/stringing-attempt.ts", {
+      "node:crypto": { createHash, timingSafeEqual }, "node:buffer": { Buffer }, mongodb: { ObjectId },
+      "@/app/features/stringing-applications/lib/collection": collection,
+      "@/app/features/stringing-applications/lib/visitReservationGuard": guard,
+      "@/lib/date/payment-event-date": eventDate,
+      "@/lib/payments/toss/session": loadModule("lib/payments/toss/session.ts"),
+    }),
+    "./stringing-payment-policy": policy,
+  });
+  let query;
+  const recovery = loadModule("app/features/stringing-applications/api/member-card-recovery.ts", {
+    "@/lib/payments/nice/stringing-checkout-view": checkoutViews,
+    "@/lib/payments/nice/stringing-payment-policy": policy,
+  });
+  const list = await recovery.readMemberCardRecovery({ collection(name) {
+    if (name !== applications) return db.collection(name);
+    return { find(filter) { query = filter; return apps.find(filter); } };
+  } }, accountOwner);
+  assert.equal(list.applications.length, 8);
+  assert.equal(list.hasMore, true);
+  assert.equal(await apps.countDocuments({
+    _id: { $in: list.applications.map((row) => new ObjectId(row.id)) }, userId: accountOwner,
+  }), list.applications.length);
+  const plan = (hint) => {
+    const cursor = apps.find(query).sort({ createdAt: -1, _id: -1 }).limit(9);
+    return (hint ? cursor.hint(hint) : cursor).explain("executionStats");
+  };
+  const stats = (result) => ({
+    examined: result.executionStats.totalDocsExamined, returned: result.executionStats.nReturned,
+    sort: /"stage":"SORT"/.test(JSON.stringify(result.queryPlanner.winningPlan)),
+  });
+  const baseline = stats(await plan());
+  const index = await apps.createIndex({ userId: 1, createdAt: -1, _id: -1 }, { name: "sp03b03_recovery_candidate" });
+  const candidate = stats(await plan(index));
+  assert.equal(candidate.returned, 9);
+  assert.ok(candidate.examined < baseline.examined && !candidate.sort);
+  console.log(`복구 explain: 기본 ${JSON.stringify(baseline)} / ${index} ${JSON.stringify(candidate)}`);
 }
 
 async function cleanup(db) {
@@ -598,6 +916,7 @@ async function checkReservation(readReserved, expected) {
 function reportFailure(error) {
   process.exitCode = 1;
   console.error(`실패: ${phase} / ${runId}`);
+  if (isolated && typeof error?.stack === "string") console.error(error.stack);
   if (error instanceof assert.AssertionError && typeof error.stack === "string") {
     const locations = [...error.stack.matchAll(/stringing-nicepay-attempt\.mongo-integration\.mjs:(\d+):(\d+)/g)];
     for (const [, line, column] of locations.slice(0, 3)) {
@@ -607,12 +926,13 @@ function reportFailure(error) {
 }
 
 async function main() {
-  const client = new MongoClient(demoUri(), {
-    tls: true, readPreference: "primary", monitorCommands: true,
+  const client = new MongoClient(isolated ? isolatedUri() : demoUri(), {
+    tls: !isolated, serverSelectionTimeoutMS: 8000, readPreference: "primary", monitorCommands: true,
     mongodbLogComponentSeverities: { default: "off" }, mongodbLogPath: { write() {} },
   });
   const db = client.db();
-  assert.equal(db.databaseName, demo);
+  assert.equal(db.databaseName, isolated ? localName : demo);
+  let verifiedLocal = false;
   const errors = new Map();
   const errorCount = (code) => errors.get(code) ?? 0;
   const record = (code) => {
@@ -624,13 +944,22 @@ async function main() {
   });
   try {
     await client.connect();
-    await verifyDemo(db);
+    if (isolated) {
+      await prepareIsolatedDb(db);
+      verifiedLocal = true;
+    } else await verifyDemo(db);
     await exercise(db, errorCount);
-    console.log(`통과: 데모 결제 시도·복구 보호·동기화 / write conflict ${errorCount(112)}건`);
+    console.log(`통과: 결제 시도·복구 보호·동기화 / write conflict ${errorCount(112)}건, duplicate key ${errorCount(11000)}건`);
   } catch (error) {
     reportFailure(error);
   } finally {
-    try { await cleanup(db); }
+    try {
+      if (verifiedLocal) {
+        await db.dropDatabase();
+        assert.deepEqual(await db.listCollections({}, { nameOnly: true }).toArray(), []);
+        console.log("격리 테스트 DB 정리 완료");
+      } else if (!isolated) await cleanup(db);
+    }
     finally { await client.close(); }
   }
 }
