@@ -174,7 +174,7 @@ function load(path, imports, clock, env = {}) {
   vm.runInNewContext(`(function(require,module,exports){${outputText}\n})`, {
     // 라우트·슬롯 가드·MongoDB 드라이버가 같은 Error 계층으로 오류를 판별한다.
     Date: FixtureDate, Error, Request, Response, URL, URLSearchParams,
-    process: { env: Object.freeze({ NICEPAY_CLIENT_KEY: syntheticKey, NICEPAY_SECRET_KEY: syntheticSecret, ...env }) },
+    process: { env: Object.freeze({ NICEPAY_CLIENT_KEY: syntheticKey, NICEPAY_SECRET_KEY: syntheticSecret, STRINGING_MEMBER_INTENTS_ORIGIN: "https://integration.invalid", ...env }) },
     fetch: () => { throw new Error("LIVE_IO_FORBIDDEN"); },
   })((id) => {
     assert.ok(Object.hasOwn(imports, id));
@@ -634,7 +634,7 @@ async function exerciseMemberIntents(db, errorCount, payment) {
       "@/lib/admin-alerts/formatters": loadModule("lib/admin-alerts/formatters.ts"),
       "@/lib/admin-alerts/sendAdminOperationalAlert": { sendAdminOperationalAlert: async () => { notifications++; } },
     }).handleSubmitStringingApplication(new Request("https://integration.invalid/submit", {
-      method: "POST", headers: { Origin: "https://integration.invalid", "Content-Type": "application/json" },
+      method: "POST", headers: { Origin: "https://integration.invalid", Host: "integration.invalid", "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }));
   };

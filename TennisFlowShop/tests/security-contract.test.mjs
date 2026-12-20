@@ -18,6 +18,72 @@ function loadSecurityTs(source, dependencies = {}, globals = {}) {
   }, compiledModule, compiledModule.exports);
   return compiledModule.exports;
 }
+test("회원 신청 의도 변경은 정확한 배포 출처와 개발 루프백만 허용한다", () => {
+  const source = read("app/features/stringing-applications/api/member-submission-intent.ts");
+  const primary = "https://www.dokkaebitennis.com";
+  const demo = "https://demo.dokkaebitennis.com";
+  const preview = "https://tennisflow-fixture.vercel.app";
+  const policy = (env) => loadSecurityTs(source, { mongodb: {} }, { process: { env } }).isMemberIntentMutation;
+  const production = policy({ NODE_ENV: "production", STRINGING_MEMBER_INTENTS_ORIGIN: primary });
+  const request = (target, origin, hints = {}, contentType = "application/json") => new Request(`${target}/api/applications/stringing/intents`, {
+    method: "POST",
+    headers: {
+      Host: new URL(target).host, "Content-Type": contentType,
+      ...(origin !== null ? { Origin: origin } : {}), ...hints,
+    },
+  });
+  assert.equal(production(request(primary, primary, {}, "application/json; charset=utf-8")), true);
+  assert.equal(production(request("http://internal.invalid", primary, {
+    "X-Forwarded-Host": "www.dokkaebitennis.com", "X-Forwarded-Proto": "https", "X-Forwarded-Port": "443",
+  })), true);
+  const negative = [
+    [primary, demo],
+    [primary, preview],
+    [primary, null],
+    [primary, "null"],
+    [primary, "https://www.dokkaebitennis.com/path"],
+    [primary, "http://www.dokkaebitennis.com"],
+    [primary, "https://www.dokkaebitennis.com:444"],
+    [primary, "ftp://www.dokkaebitennis.com"],
+    [primary, "https://dokkaebitennis.com"],
+    [primary, `${primary}, ${demo}`],
+    [primary, "http://localhost:4319"],
+    [primary, "http://127.0.0.1:4319"],
+    [primary, primary, { Host: "evil.invalid" }],
+    ["http://internal.invalid", primary, { Host: "www.dokkaebitennis.com" }],
+    [primary, "https://evil.invalid", { Host: "evil.invalid", "X-Forwarded-Host": "evil.invalid", "X-Forwarded-Proto": "https" }],
+    [primary, primary, { "X-Forwarded-Host": "www.dokkaebitennis.com, evil.invalid" }],
+    [primary, primary, { "X-Forwarded-Proto": "https, http" }],
+    [primary, primary, { "X-Forwarded-Port": "443, 80" }],
+    [primary, primary, {}, "text/plain"],
+  ];
+  for (const args of negative) assert.equal(production(request(...args)), false, JSON.stringify(args));
+
+  const demoPolicy = policy({ NODE_ENV: "production", STRINGING_MEMBER_INTENTS_ORIGIN: demo });
+  assert.equal(demoPolicy(request(demo, demo)), true);
+  assert.equal(demoPolicy(request(demo, primary)), false);
+  const previewPolicy = policy({ NODE_ENV: "production", VERCEL_ENV: "preview",
+    STRINGING_MEMBER_INTENTS_ORIGIN: primary, VERCEL_URL: new URL(preview).host });
+  assert.equal(previewPolicy(request(preview, preview)), true);
+  assert.equal(previewPolicy(request(preview, primary)), false);
+  assert.equal(previewPolicy(request("https://arbitrary.vercel.app", "https://arbitrary.vercel.app")), false);
+  assert.equal(policy({ NODE_ENV: "production" })(request(primary, primary)), false);
+  for (const unsafe of ["https://localhost", "https://127.0.0.1", "https://*.vercel.app", `${primary}/path`]) {
+    assert.equal(policy({ NODE_ENV: "production", STRINGING_MEMBER_INTENTS_ORIGIN: unsafe })(
+      request(unsafe, unsafe)), false);
+  }
+
+  const dev = policy({ NODE_ENV: "development" });
+  const local = "http://localhost:4319";
+  const numeric = "http://127.0.0.1:4319";
+  assert.equal(dev(request(local, local)), true);
+  assert.equal(dev(request(local, numeric, { Host: "127.0.0.1:4319", "X-Forwarded-Host": "127.0.0.1:4319" })), true);
+  assert.equal(dev(request(local, numeric)), false);
+  assert.equal(dev(request(local, numeric, { Host: "127.0.0.1:4319", "X-Forwarded-Host": "untrusted.invalid" })), false);
+  assert.equal(dev(request(local, "http://127.0.0.1:4320", { Host: "127.0.0.1:4320" })), false);
+  assert.equal(dev(request(primary, primary)), false);
+});
+
 function niceSyncSecurityFixture(options = {}) {
   const origin = "https://synthetic.invalid";
   const clientToken = options.clientToken ?? "synthetic-csrf";

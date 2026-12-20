@@ -249,7 +249,7 @@ function handlers(m) {
 const memberIntentPath = "app/features/stringing-applications/api/member-submission-intent.ts";
 const memberIntentImport = "@/app/features/stringing-applications/api/member-submission-intent";
 const loadMemberIntent = (enabled = false) => load(memberIntentPath, { mongodb: { ObjectId } },
-  { STRINGING_MEMBER_INTENTS_ENABLED: String(enabled) });
+  { STRINGING_MEMBER_INTENTS_ENABLED: String(enabled), STRINGING_MEMBER_INTENTS_ORIGIN: "https://synthetic.invalid" });
 
 function submit(m, memberIntents = loadMemberIntent()) {
   const path = "app/features/stringing-applications/api/submit-core.ts";
@@ -1149,8 +1149,8 @@ test("회원 신청 의도 API는 인증·출처·계정 전환을 검증하고 
   });
   const url = "https://synthetic.invalid/api/applications/stringing/intents";
   const owner = `member:${userId}`;
-  const post = (data, origin = "https://synthetic.invalid") => endpoint.POST(new Request(url, {
-    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(data),
+  const post = (data, origin = "https://synthetic.invalid", headers = {}) => endpoint.POST(new Request(url, {
+    method: "POST", headers: { Origin: origin, Host: "synthetic.invalid", "Content-Type": "application/json", ...headers }, body: JSON.stringify(data),
   }));
   const expectError = async (response, status, code) => {
     assert.equal(response.status, status);
@@ -1159,6 +1159,9 @@ test("회원 신청 의도 API는 인증·출처·계정 전환을 검증하고 
   await expectError(await post({ owner, expectedVersion: 0 }), 401, "MEMBER_REQUIRED");
   currentUser = userId;
   await expectError(await post({ owner, expectedVersion: 0 }, "https://other.invalid"), 403, "INVALID_ORIGIN");
+  await expectError(await post({ owner, expectedVersion: 0 }, "https://other.invalid", {
+    Host: "other.invalid", "X-Forwarded-Host": "other.invalid", "X-Forwarded-Proto": "https",
+  }), 403, "INVALID_ORIGIN");
   await expectError(await post({ owner, expectedVersion: -1 }), 400, "INVALID_INTENT");
   const initial = await (await endpoint.GET(new Request(url))).json();
   assert.equal(initial.version, 0);
