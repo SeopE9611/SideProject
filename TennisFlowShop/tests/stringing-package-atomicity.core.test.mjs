@@ -1115,12 +1115,33 @@ test("재요청 키는 저장된 카드 신청을 재사용하고 다른 계정�
   assert.equal(String(guestReplay.applicationId), String(other.applicationId));
 });
 
+test("단독 신청의 확인된 신청자가 다른 세션으로 바뀌면 저장하지 않는다", async () => {
+  const m = model(seed(false));
+  const run = submit(m);
+  const before = JSON.stringify(m.data);
+  const fields = { ...input, applicationId: undefined, paymentMethod: "bank_transfer", packageOptOut: true };
+  for (const [sessionUser, expectedApplicantOwner] of [
+    [new ObjectId(), `member:${userId}`],
+    [null, `member:${userId}`],
+    [userId, "guest"],
+  ]) {
+    await assert.rejects(run({ db: m.db, userId: sessionUser, input: {
+      ...fields, expectedApplicantOwner,
+    } }), { status: 403, code: "OWNER_CHANGED" });
+  }
+  assert.equal(JSON.stringify(m.data), before);
+});
+
 test("회원 신청 의도 API는 인증·출처·계정 전환을 검증하고 조회 중 생성하지 않는다", async () => {
   const m = model({ stringing_nice_intent_heads: [{ _id: "policy", version: 1 }] });
   const intents = loadMemberIntent(true);
   let currentUser = null;
   const endpoint = load("app/api/applications/stringing/intents/route.ts", {
     [memberIntentImport]: intents,
+    "@/app/features/stringing-applications/api/member-card-recovery": { readMemberCardRecovery: async (_db, member) => {
+      assert.equal(String(member), String(userId));
+      return { applications: [{ id: String(appId), intentId: null, state: "check_required" }], hasMore: false };
+    } },
     "@/lib/auth.utils": { verifyAccessToken: () => currentUser ? { sub: String(currentUser) } : null },
     "@/lib/mongodb": { getDb: async () => m.db },
     mongodb: { ObjectId }, "next/headers": { cookies: async () => ({ get: () => ({ value: "fixture" }) }) },
@@ -1142,6 +1163,8 @@ test("회원 신청 의도 API는 인증·출처·계정 전환을 검증하고 
   const initial = await (await endpoint.GET(new Request(url))).json();
   assert.equal(initial.version, 0);
   assert.equal(initial.intent, null);
+  const recovery = await (await endpoint.GET(new Request(`${url}?recovery=1`))).json();
+  assert.deepEqual(recovery.applications.map((app) => app.id), [String(appId)]);
   assert.equal(m.data.stringing_nice_intent_heads.length, 1);
   assert.equal(m.data.stringing_nice_submission_intents?.length ?? 0, 0);
   const created = await post({ owner, expectedVersion: 0 });
@@ -1159,6 +1182,33 @@ test("회원 신청 의도 API는 인증·출처·계정 전환을 검증하고 
   await expectError(await endpoint.GET(new Request(`${url}?intentId=${first.intent.id}`)), 404, "INTENT_NOT_FOUND");
   await expectError(await post({ owner, expectedVersion: first.version }), 403, "OWNER_CHANGED");
   assert.equal(JSON.stringify(m.data), beforeReplay);
+});
+
+test("회원 카드 복구 목록은 소유자를 제한하고 저장처와 결제 상태만 반환한다", async () => {
+  const recovery = load("app/features/stringing-applications/api/member-card-recovery.ts", {
+    "@/lib/payments/nice/stringing-payment-policy": { stringingNeedsNicePaymentCheckFilter: { orderId: null } },
+    "@/lib/payments/nice/stringing-checkout-view": { getStringingNiceCheckoutViews: async (_db, apps) =>
+      apps.map(() => ({ state: "check_required", amount: 10000, preferredDate: null, preferredTime: null })) },
+  });
+  const legacy = { _id: appId, name: "private", niceSubmissionRequestHash: "private" };
+  const modern = { _id: requestedId, niceSubmissionIntentId: requestedId };
+  const db = { collection(name) {
+    assert.equal(name, "stringing_applications");
+    return { find(query) {
+      assert.equal(String(query.userId), String(userId));
+      assert.equal(query.orderId, null);
+      return { sort: () => ({ limit: (limit) => {
+        assert.equal(limit, 9);
+        return { toArray: async () => [legacy, modern] };
+      } }) };
+    } };
+  } };
+  const result = await recovery.readMemberCardRecovery(db, userId);
+  assert.equal(result.applications.length, 2);
+  assert.equal(result.applications[0].intentId, null);
+  assert.equal(result.applications[0].state, "check_required");
+  assert.equal(result.applications[1].intentId, String(requestedId));
+  assert.doesNotMatch(JSON.stringify(result), /private|niceSubmissionRequestHash/);
 });
 
 test("회원 카드 의도는 다른 기기의 시작 경쟁과 제출 재전송을 한 신청으로 수렴시킨다", async () => {

@@ -57,6 +57,7 @@ export type StringingApplicationInput = {
   niceSubmissionKey?: string;
   niceSubmissionIntentId?: string;
   niceSubmissionOwner?: string;
+  expectedApplicantOwner?: string;
   recoverNiceSubmission?: boolean;
   orderId?: string;
   rentalId?: string;
@@ -269,6 +270,11 @@ export async function submitStringingApplicationCore({
     selectedColorImage,
     lines,
   } = input;
+
+  if (input.expectedApplicantOwner !== undefined &&
+      input.expectedApplicantOwner !== (userId ? `member:${userId}` : "guest")) {
+    throw intentError("OWNER_CHANGED", "신청자가 변경되었습니다. 다시 확인해 주세요.", 403);
+  }
 
   const hashSubmissionRequest = () => createHash("sha256").update(JSON.stringify([
     name, phone, email, shippingInfo, racketType, stringTypes, customStringName, preferredDate, preferredTime,

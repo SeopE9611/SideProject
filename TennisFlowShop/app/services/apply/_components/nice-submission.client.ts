@@ -1,8 +1,8 @@
 const STORAGE_KEY = "dokkaebi:stringing-nice-submission";
 const storageKey = (owner: string) => `${STORAGE_KEY}:${owner}`;
 
-export async function getNiceSubmissionOwner(): Promise<string | null> {
-  const response = await fetch("/api/users/me", { credentials: "include", cache: "no-store" });
+export async function getNiceSubmissionOwner(signal?: AbortSignal): Promise<string | null> {
+  const response = await fetch("/api/users/me", { credentials: "include", cache: "no-store", signal });
   if (response.status === 401) return "guest";
   if (!response.ok) return null;
   const user = await response.json();

@@ -1,3 +1,4 @@
+import { readMemberCardRecovery } from "@/app/features/stringing-applications/api/member-card-recovery";
 import {
   getMemberIntentMode, intentError, isMemberIntentId, isMemberIntentMutation, readMemberIntentState, startMemberIntent,
 } from "@/app/features/stringing-applications/api/member-submission-intent";
@@ -29,12 +30,17 @@ function failure(error: unknown) {
 export async function GET(req: Request) {
   try {
     const userId = await readMember();
-    const id = new URL(req.url).searchParams.get("intentId");
+    const params = new URL(req.url).searchParams;
+    const id = params.get("intentId");
     if (id !== null && !isMemberIntentId(id)) throw intentError("INVALID_INTENT", "신청 의도 ID를 확인해 주세요.", 400);
     const db = await getDb();
     const mode = await getMemberIntentMode(db);
     if (mode === "legacy") throw intentError("INTENT_DISABLED", "신청 의도 기능을 사용할 수 없습니다.", 404);
-    return response({ mode, ...await readMemberIntentState(db, userId, id ? new ObjectId(id) : undefined) });
+    const state = await readMemberIntentState(db, userId, id ? new ObjectId(id) : undefined);
+    if (params.get("recovery") === "1" && !id) {
+      return response({ mode, ...state, ...await readMemberCardRecovery(db, userId) });
+    }
+    return response({ mode, ...state });
   } catch (error) {
     return failure(error);
   }
