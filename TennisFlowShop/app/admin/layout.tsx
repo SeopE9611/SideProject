@@ -1,14 +1,14 @@
-import AdminDesktopViewportPolicy from "@/components/admin/AdminDesktopViewportPolicy";
 import AdminNavigationShell from "@/components/admin/AdminNavigationShell";
 import PortfolioDemoCustomerReturnButton from "@/components/admin/PortfolioDemoCustomerReturnButton";
 import AccessDenied from "@/components/system/AccessDenied";
 import { isPortfolioDemoReadOnly } from "@/lib/admin/portfolio-demo-readonly.server";
-import { isAdminRole } from "@/lib/admin/roles";
+import { ADMIN_SIDEBAR_PREFERENCE } from "@/lib/admin-nav";
+import { getUserRoleLabel, isAdminRole } from "@/lib/admin/roles";
 import { getCurrentUser } from "@/lib/hooks/get-current-user";
 import { logInfo } from "@/lib/logger";
 import { isPortfolioDemoTourSession } from "@/lib/portfolio-demo/tour.server";
 import type { Metadata } from "next";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
@@ -75,52 +75,42 @@ export default async function AdminLayout({ children }: { children: ReactNode })
   const isDemoReadOnly = isPortfolioDemoReadOnly();
   const isDemoTour = isDemoReadOnly && (await isPortfolioDemoTourSession());
 
+  let accountLabel = "관리자";
+  let accountName: string | null = null;
   if (!e2eBypass) {
     const user = await getCurrentUser();
     if (!user || !isAdminRole(user.role)) {
       return <AccessDenied />;
     }
+
+    accountLabel = getUserRoleLabel(user.role);
+    accountName = user.name || user.email;
   }
 
+  const sidebarPreference = (await cookies()).get(ADMIN_SIDEBAR_PREFERENCE)?.value;
+
   return (
-    <div className="flex min-h-screen min-w-[1280px] flex-col bg-muted/30">
-      <AdminDesktopViewportPolicy />
-      <div
-        className="admin-narrow-viewport-notice border-b border-border bg-foreground px-6 py-3 text-sm text-background shadow-sm"
-        role="status"
-      >
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <strong className="font-bold">관리자 콘솔은 데스크톱 전용입니다</strong>
-          <span className="font-medium">
-            정확한 업무 처리를 위해 1280px 이상의 PC 환경을 사용해 주세요
-          </span>
-        </p>
-      </div>
-      <div className="border-b border-border/60 bg-background px-3 py-1.5 2xl:px-6 2xl:py-2">
-        <div className="mx-auto flex w-full max-w-[1800px] items-center justify-between gap-3">
+    <AdminNavigationShell
+      initialSidebarCollapsed={sidebarPreference === "1" ? true : sidebarPreference === "0" ? false : null}
+      accountLabel={accountLabel}
+      accountName={accountName}
+      storeAction={
+        isDemoTour ? (
+          <PortfolioDemoCustomerReturnButton />
+        ) : (
           <Link
-            href="/admin/dashboard"
-            className="rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            href="/"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex min-h-10 items-center rounded-md px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <div className="text-ui-body-sm font-semibold text-foreground hover:text-primary">
-              도깨비테니스 <span className="font-normal text-muted-foreground">운영 관리</span>
-            </div>
+            쇼핑몰 홈
           </Link>
-          <div className="flex items-center gap-3 text-ui-label text-muted-foreground">
-            <span>관리자 콘솔</span>
-            {isDemoTour ? <PortfolioDemoCustomerReturnButton /> : <Link
-              href="/"
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-md font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-            >
-              쇼핑몰 홈
-            </Link>}
-          </div>
-        </div>
-      </div>
+        )
+      }
+    >
       {isDemoReadOnly ? (
-        <div className="border-b border-border bg-muted px-6 py-3 text-foreground" role="status">
+        <div className="mb-4 rounded-lg border border-border bg-card px-4 py-3 text-foreground" role="status">
           <p className="font-semibold">포트폴리오 데모 · 조회 전용</p>
           <p className="text-ui-body-sm text-muted-foreground">
             관리자 데이터는 조회만 가능하며 등록·수정·삭제 등 변경 작업은 제한됩니다.
@@ -130,11 +120,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
           </p>
         </div>
       ) : null}
-      <div className="mx-auto flex w-full max-w-[1920px] flex-1 flex-row gap-2 px-2 pb-8 pt-2 xl:gap-3 xl:px-3 xl:pt-3 2xl:gap-5 2xl:px-6 2xl:pb-10 2xl:pt-4">
-        <AdminNavigationShell />
-
-        <main className="min-w-0 flex-1">{children}</main>
-      </div>
-    </div>
+      {children}
+    </AdminNavigationShell>
   );
 }
