@@ -42,31 +42,39 @@ export default function AdminNextActionPanel({
 }: AdminNextActionPanelProps) {
   return (
     <Card className={cn("border shadow-none", toneClass[tone], className)}>
-      <CardContent className="p-5">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4">
-          <div className="min-w-0 space-y-2">
+      <CardContent className="p-4">
+        <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
+          <div className="min-w-0 flex-1 basis-80 space-y-2 [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-center gap-2">
-              <p className={adminTypography.panelTitle}>다음 작업</p>
-              <Badge variant="outline" className="bg-background">
-                {badgeLabel}
-              </Badge>
+              {nextActionTitle !== "다음 작업" && (
+                <p className={adminTypography.panelTitle}>다음 작업</p>
+              )}
+              {badgeLabel && badgeLabel !== "다음 작업" && badgeLabel !== nextActionTitle && (
+                <Badge variant="outline">{badgeLabel}</Badge>
+              )}
             </div>
-            <div className="space-y-1.5">
-              <p className={cn("text-muted-foreground", adminTypography.caption)}>{stageLabel}</p>
-              <p className={adminTypography.bodyStrong}>{stage}</p>
-              <p className={cn("pt-1", adminTypography.body)}>
-                <span className="font-medium text-foreground">{nextActionTitle}</span>
-                {nextActionDescription ? (
-                  <span className="text-muted-foreground"> · {nextActionDescription}</span>
-                ) : null}
-              </p>
-              {note ? <div className={cn("pt-1", adminTypography.meta)}>{note}</div> : null}
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className={adminTypography.caption}>{stageLabel}</span>
+              <div className={adminTypography.bodyStrong}>{stage}</div>
             </div>
+            <div>
+              <div className="text-ui-body font-semibold text-foreground">{nextActionTitle}</div>
+              {nextActionDescription ? (
+                <div className={cn(adminTypography.body, "mt-0.5 text-foreground/85")}>
+                  {nextActionDescription}
+                </div>
+              ) : null}
+            </div>
+            {note ? <div className={adminTypography.meta}>{note}</div> : null}
           </div>
           {(primaryAction || secondaryActions) && (
-            <div className="flex max-w-[360px] flex-row flex-wrap justify-end gap-2">
-              {primaryAction}
-              {secondaryActions}
+            <div className="ml-auto flex min-w-0 max-w-full flex-wrap justify-end gap-2 sm:max-w-[22.5rem]">
+              <div className="flex min-w-0 flex-wrap justify-end gap-2 empty:hidden">
+                {primaryAction}
+              </div>
+              <div className="flex min-w-0 flex-wrap justify-end gap-2 empty:hidden">
+                {secondaryActions}
+              </div>
             </div>
           )}
         </div>

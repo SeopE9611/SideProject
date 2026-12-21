@@ -2,11 +2,11 @@
 // text-ui-* 토큰을 우선 연결하고, 관리자 화면 전용 크기/대비는 이 파일에서만 보정합니다.
 
 export const adminTypography = {
-  pageTitle: "break-keep text-ui-page-title-lg font-semibold tracking-tight text-foreground",
-  sectionTitle: "break-keep text-ui-section-title font-semibold tracking-tight text-foreground",
+  pageTitle: "break-keep [overflow-wrap:anywhere] text-ui-page-title-lg font-semibold tracking-tight text-foreground",
+  sectionTitle: "break-keep [overflow-wrap:anywhere] text-ui-section-title font-semibold tracking-tight text-foreground",
   panelTitle: "text-ui-body-sm font-semibold tracking-normal text-foreground",
   panelTitleCompact: "text-ui-label font-semibold tracking-normal text-foreground/85",
-  body: "text-ui-body-sm leading-relaxed text-foreground",
+  body: "text-ui-body-sm leading-relaxed [overflow-wrap:anywhere] text-foreground",
   bodyStrong: "text-ui-body-sm font-medium tracking-normal text-foreground",
   meta: "text-ui-label leading-relaxed text-foreground/80",
   metaMuted: "text-ui-label leading-relaxed text-foreground/80",
@@ -24,7 +24,7 @@ export const adminTypography = {
   warning: "text-ui-label font-medium text-warning",
 
   // 공용 컴포넌트 전용 토큰 (badge / row / panel / sidebar)
-  badgeLabel: "text-ui-label leading-[1.1]",
+  badgeLabel: "gap-1 text-ui-label leading-snug",
   rowMeta: "text-ui-label text-foreground/80",
   panelMeta: "text-ui-label text-foreground/80",
   sidebarSection: "text-ui-label font-semibold uppercase tracking-widest text-foreground/80",
@@ -37,9 +37,9 @@ export const adminSurface = {
   cardMuted: "rounded-xl border border-border bg-muted/20",
   filterCard: "rounded-xl border border-border/70 bg-card/70 p-4",
   tableCard: "overflow-hidden rounded-xl border border-border bg-card",
-  tableHeader: "bg-muted/30",
+  tableHeader: "bg-muted/40",
   detailCard: "rounded-xl border border-border bg-card",
-  detailHeader: "border-b border-border/70 bg-muted/15 px-5 py-3",
+  detailHeader: "border-b border-border/70 px-5 py-3",
   detailContent: "space-y-4 p-5",
   fieldPanel: "rounded-lg border border-border/60 bg-background p-3",
   fieldPanelMuted: "rounded-lg border border-border/60 bg-muted/20 p-3",

@@ -15,17 +15,10 @@ type AdminPageHeaderProps = {
 };
 
 const headerStyles = {
-  default: "mb-4 px-1 py-1",
-  compact: "mb-3 px-1 py-0.5",
-  detail: "mb-4 rounded-xl border border-border bg-card px-5 py-4",
-  form: "mb-4 rounded-xl border border-border/70 bg-card/70 px-5 py-3.5",
-} as const;
-
-const iconStyles = {
-  default: "h-9 w-9 text-primary",
-  compact: "h-8 w-8 text-primary",
-  detail: "h-10 w-10 rounded-lg border border-primary/20 bg-primary/10 text-primary dark:bg-primary/20",
-  form: "h-9 w-9 rounded-lg border border-primary/20 bg-primary/10 text-primary dark:bg-primary/20",
+  default: "mb-4 py-1",
+  compact: "mb-3 py-0.5",
+  detail: "mb-4 rounded-xl border border-border bg-card p-4",
+  form: "mb-4 rounded-xl border border-border bg-card px-4 py-3",
 } as const;
 
 export default function AdminPageHeader({
@@ -46,35 +39,30 @@ export default function AdminPageHeader({
         className,
       )}
     >
-      <div className="flex min-w-[min(100%,32rem)] flex-1 items-start gap-3">
+      <div className="flex min-w-0 flex-1 basis-80 items-start gap-2.5">
         {Icon ? (
-          <div
-            className={cn(
-              "flex shrink-0 items-center justify-center",
-              iconStyles[variant],
-            )}
-          >
-            <Icon className="h-4 w-4" />
-          </div>
+          <Icon className="mt-2 size-4 shrink-0 text-muted-foreground" />
         ) : null}
 
         <div className="min-w-0">
           <h1 className={adminTypography.pageTitle}>{title}</h1>
-          <p className={cn("mt-1 text-foreground/75", adminTypography.body)}>{description}</p>
+          {description && (
+            <p className={cn(adminTypography.body, "mt-1 text-foreground/85")}>{description}</p>
+          )}
 
           {(scope || helperText) && (
             <div
               className={cn("mt-1.5 flex flex-wrap items-center gap-1.5", adminTypography.caption)}
             >
-              {scope ? <span className="break-words">{scope}</span> : null}
+              {scope ? <span className="font-medium text-foreground/85 [overflow-wrap:anywhere]">{scope}</span> : null}
               {scope && helperText ? <span aria-hidden="true">·</span> : null}
-              {helperText ? <span>{helperText}</span> : null}
+              {helperText ? <span className="[overflow-wrap:anywhere]">{helperText}</span> : null}
             </div>
           )}
         </div>
       </div>
 
-      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">{actions}</div> : null}
     </div>
   );
 }
