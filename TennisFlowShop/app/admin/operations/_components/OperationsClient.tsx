@@ -1,15 +1,12 @@
 "use client";
 
 import {
-  AlertTriangle,
-  BellRing,
   ClipboardCheck,
   CreditCard,
   Inbox,
   Link2,
   RefreshCw,
   Search,
-  Siren,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -26,7 +23,6 @@ import {
   AdminListPrimary,
   AdminListRow,
   AdminListTable,
-  AdminMoneyBlock,
   AdminRowActions,
   AdminStatusGroup,
 } from "@/components/admin/AdminListTable";
@@ -36,8 +32,6 @@ import AdminPageShell from "@/components/admin/AdminPageShell";
 import AdminReferencePopover from "@/components/admin/AdminReferencePopover";
 import AdminRowActionMenu from "@/components/admin/AdminRowActionMenu";
 import { AdminSemanticBadge as Badge } from "@/components/admin/AdminSemanticBadge";
-import AdminSummaryCard from "@/components/admin/AdminSummaryCard";
-import { Section, SectionHeader } from "@/components/admin/Section";
 import AsyncState from "@/components/system/AsyncState";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -85,16 +79,13 @@ import type {
   AdminOperationsGroup,
   AdminOperationsListResponseDto,
   AdminOperationsQuickView,
-  AdminOperationsSummary,
-  OperationGroupCounts,
-  OperationSignalCounts,
   OperationTaskCounts,
 } from "@/types/admin/operations";
 import { copyToClipboard } from "./actions/operationsActions";
 import { prevMonthYyyymmKST, type Kind } from "./filters/operationsFilters";
 import {
   buildOperationsViewQueryString,
-  initOperationsStateFromQuery,
+  readOperationsStateFromQuery,
   useSyncOperationsQuery,
   type FlowValue,
 } from "./hooks/useOperationsQueryState";
@@ -102,24 +93,13 @@ import { formatKST, type OpItem, type ReviewLevel } from "./table/operationsTabl
 
 const won = (n: number) => (n || 0).toLocaleString("ko-KR") + "원";
 
-type NavigationBadgeCounts = Partial<Record<"offline" | "academyApplications", number>>;
-
 type NavigationSummaryResponse = {
-  counts?: NavigationBadgeCounts;
   operationTaskCounts?: Partial<OperationTaskCounts>;
-  operationGroupCounts?: Partial<OperationGroupCounts>;
-  operationSignalCounts?: Partial<OperationSignalCounts>;
 };
 
 const PAGE_COPY = {
   title: "운영 업무",
   description: "대표 업무와 결제·정산 확인 항목을 구분해 남은 운영 업무를 확인합니다.",
-  dailyTodoTitle: "남은 대표 업무",
-  dailyTodoLabels: {
-    dataIssue: "데이터 오류",
-    priorityReview: "우선 확인",
-    pending: "미처리",
-  },
   actionsTitle: "도움말",
   actions: [
     {
@@ -523,21 +503,22 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
     [router],
   );
 
-  const [q, setQ] = useState("");
-  const [inputValue, setInputValue] = useState("");
-  const [kind, setKind] = useState<"all" | Kind>("all");
-  const [flow, setFlow] = useState<FlowValue>("all");
-  const [integrated, setIntegrated] = useState<"all" | "1" | "0">("all"); // 1=통합만, 0=단독만
-  const [onlyWarn, setOnlyWarn] = useState(false);
-  const [warnFilter, setWarnFilter] = useState<
-    "all" | "warn" | "caution" | "review" | "pending" | "clean"
-  >("all");
-  const [warnSort, setWarnSort] = useState<"default" | "warn_first" | "safe_first">("default");
-  const [page, setPage] = useState(1);
+  const [initialFilters] = useState(() => readOperationsStateFromQuery(sp));
+  const [q, setQ] = useState(initialFilters.q);
+  const [inputValue, setInputValue] = useState(initialFilters.q);
+  const [kind, setKind] = useState(initialFilters.kind);
+  const [flow, setFlow] = useState(initialFilters.flow);
+  const [integrated, setIntegrated] = useState(initialFilters.integrated);
+  const [onlyWarn, setOnlyWarn] = useState(initialFilters.onlyWarn);
+  const [warnFilter, setWarnFilter] = useState(initialFilters.warnFilter);
+  const [warnSort, setWarnSort] = useState(initialFilters.warnSort);
+  const [page, setPage] = useState(initialFilters.page);
   const [showActionsGuide, setShowActionsGuide] = useState(false);
   const [isFilterScrolled, setIsFilterScrolled] = useState(false);
   const [displayDensity, setDisplayDensity] = useState<"default" | "compact">("default");
-  const [activeQuickView, setActiveQuickView] = useState<AdminOperationsQuickView>("all");
+  const [activeQuickView, setActiveQuickView] = useState<AdminOperationsQuickView>(
+    () => QUICK_VIEWS.find(({ key }) => key === sp.get("view"))?.key ?? "all",
+  );
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [isRefreshingList, setIsRefreshingList] = useState(false);
   const [syncingNiceOrderId, setSyncingNiceOrderId] = useState<string | null>(null);
@@ -550,7 +531,10 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
       appendQuickViewParam(params, activeQuickView);
 
       const nextQuery = params.toString();
-      replaceNoScroll(nextQuery ? `${base}?${nextQuery}` : base);
+      const nextHref = nextQuery ? `${base}?${nextQuery}` : base;
+      if (nextHref !== `${window.location.pathname}${window.location.search}`) {
+        replaceNoScroll(nextHref);
+      }
     },
     [activeQuickView, replaceNoScroll],
   );
@@ -568,23 +552,19 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
     [settlementYyyymm],
   );
 
-  // 1) 최초 1회: URL → 상태 주입(새로고침 대응)
+  // 뒤로 가기나 링크 이동으로 URL이 바뀌면 검색과 필터 상태를 복원한다.
   useEffect(() => {
-    const queryFromUrl = sp.get("q") ?? "";
-    const viewFromUrl = sp.get("view");
-    initOperationsStateFromQuery(sp, {
-      setQ,
-      setKind,
-      setFlow,
-      setIntegrated,
-      setOnlyWarn,
-      setWarnFilter,
-      setWarnSort,
-      setPage,
-    });
-    const matched = QUICK_VIEWS.find((view) => view.key === viewFromUrl);
-    setActiveQuickView(matched?.key ?? "all");
-    setInputValue((prev) => (queryFromUrl === q ? prev : queryFromUrl));
+    const filters = readOperationsStateFromQuery(sp);
+    setInputValue(filters.q);
+    setQ(filters.q);
+    setKind(filters.kind);
+    setFlow(filters.flow);
+    setIntegrated(filters.integrated);
+    setOnlyWarn(filters.onlyWarn);
+    setWarnFilter(filters.warnFilter);
+    setWarnSort(filters.warnSort);
+    setPage(filters.page);
+    setActiveQuickView(QUICK_VIEWS.find(({ key }) => key === sp.get("view"))?.key ?? "all");
   }, [sp]);
 
   useEffect(() => {
@@ -665,7 +645,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
         dedupingInterval: 60_000,
       },
     );
-  const { data: appsInTossReconciliation, isLoading: isAppsInTossLoading } =
+  const { data: appsInTossReconciliation, isLoading: isAppsInTossLoading, error: appsInTossError } =
     useSWR<AppsInTossReconciliationResponse>(
       "/api/admin/apps-in-toss/reconciliation?issueType=all&environment=all&page=1&limit=1",
       authenticatedSWRFetcher,
@@ -760,9 +740,6 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
 
   const shouldShowGlobalError = Boolean(error) && !Array.isArray(data?.groups);
 
-  const todayTodoCount: AdminOperationsSummary | null =
-    data?.summaryAll ?? (data ? { dataIssue: 0, priorityReview: 0, pending: 0 } : null);
-
   const shareViewHref = useMemo(() => {
     const qs = buildOperationsViewQueryString({
       q,
@@ -839,9 +816,11 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
 
   function applyQuickView(view: AdminOperationsQuickView) {
     setActiveQuickView(view);
+    setPage(1);
     scrollToOperationsList();
     const nextParams = new URLSearchParams(sp.toString());
     appendQuickViewParam(nextParams, view);
+    nextParams.delete("page");
     const nextQuery = nextParams.toString();
     replaceNoScroll(nextQuery ? `${pathname}?${nextQuery}` : pathname);
   }
@@ -903,132 +882,104 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
     }
   }, [activeFilterCount]);
 
-  const navigationTaskCounts =
-    navigationSummary?.operationSignalCounts ?? navigationSummary?.operationTaskCounts;
-  const taskCounts = data?.operationSignalCounts
-    ? {
-        ...data.operationSignalCounts,
-        offline:
-          navigationTaskCounts?.offline ??
-          dailySummary?.remaining.offline ??
-          data.operationSignalCounts.offline,
-        academyApplications:
-          navigationTaskCounts?.academyApplications ??
-          dailySummary?.remaining.academyApplications ??
-          data.operationSignalCounts.academyApplications,
-      }
-    : (navigationTaskCounts ?? dailySummary?.operationSignalCounts);
-  const groupCounts = data?.operationGroupCounts ?? navigationSummary?.operationGroupCounts;
-  const representativeTodayCount =
-    groupCounts?.todayRepresentativeTasks ??
-    dailySummary?.operationGroupCounts?.todayRepresentativeTasks ??
-    (todayTodoCount
-      ? todayTodoCount.dataIssue + todayTodoCount.priorityReview + todayTodoCount.pending
-      : undefined);
-  const representativeTotalCount =
-    groupCounts?.totalRepresentativeTasks ??
-    dailySummary?.operationGroupCounts?.totalRepresentativeTasks ??
-    dailySummary?.remaining.total;
-  const practicalTaskCards = useMemo(() => {
-    return [
-      {
-        title: "취소 요청",
-        count: taskCounts?.cancelRequests ?? 0,
-        description: "취소 요청과 환불 정보를 우선 확인",
-        action: "취소 요청 검토",
-        onClick: () => applyQuickView("cancelRequests"),
-        tone: "danger" as const,
-      },
-      {
-        title: "결제 확인 신호",
-        count: taskCounts?.paymentCheck ?? 0,
-        description: "입금·결제 확인이 필요한 대표 업무",
-        action: "결제 확인 처리",
-        onClick: () => applyQuickView("paymentCheck"),
-        tone: "warning" as const,
-      },
-      {
-        title: "패키지 결제 확인",
-        count: taskCounts?.packagePaymentCheck ?? 0,
-        description: "입금 확인 후 이용권 활성화",
-        action: "패키지 결제 확인",
-        onClick: () => {
-          router.push("/admin/packages?preset=payment-check");
-        },
-        tone: "warning" as const,
-      },
-      {
-        title: "배송/반송 정보 신호",
-        count: taskCounts?.shippingMissing ?? 0,
-        description: "운송장·방문 수령 정보 등록 필요",
-        action: "운송장 등록 필요",
-        onClick: () => applyQuickView("shippingMissing"),
-        tone: "warning" as const,
-      },
-      {
-        title: "교체 작업 단계 신호",
-        count: taskCounts?.stringingWork ?? 0,
-        description: "교체 작업 진행 단계 확인",
-        action: "교체 단계 처리",
-        onClick: () => {
-          setKind("stringing_application");
-          setPage(1);
-        },
-        tone: "info" as const,
-      },
-      {
-        title: "대여 반납",
-        count: taskCounts?.rentalDue ?? 0,
-        description: "반납·연체·보증금 환불 확인",
-        action: "바로 처리",
-        onClick: () => applyQuickView("rentalDue"),
-        tone: "warning" as const,
-      },
-      {
-        title: "연결 오류 확인",
-        count: taskCounts?.linkedReview ?? 0,
-        description: "연결 문서 상태 불일치 점검",
-        action: "바로 처리",
-        onClick: () => applyQuickView("linkedIssues"),
-        tone: "warning" as const,
-      },
-    ];
-  }, [router, taskCounts]);
-
-  const activeKpi = useMemo(() => {
-    if (warnFilter === "warn") return "dataIssue";
-    if (warnFilter === "caution") return "priorityReview";
-    if (warnFilter === "pending") return "pending";
-    return null;
-  }, [warnFilter]);
+  const taskCounts = error ? undefined : data?.operationSignalCounts;
+  const offlineCount =
+    navigationSummary?.operationTaskCounts?.offline ?? dailySummary?.remaining.offline;
+  const academyCount =
+    navigationSummary?.operationTaskCounts?.academyApplications ??
+    dailySummary?.remaining.academyApplications;
+  const operationCountStatus = error ? "조회 실패" : isLoading ? "조회 중" : "미조회";
+  const externalCountStatus = dailySummaryError ? "조회 실패" : dailySummary ? "미조회" : "조회 중";
+  const referenceTasks = [
+    {
+      title: "취소 요청",
+      count: taskCounts?.cancelRequests,
+      description: "취소 요청과 환불 정보를 우선 확인",
+      action: "취소 요청 검토",
+      onClick: () => applyQuickView("cancelRequests"),
+      tone: "danger" as const,
+    },
+    {
+      title: "결제 확인 신호",
+      count: taskCounts?.paymentCheck,
+      description: "입금·결제 확인이 필요한 대표 업무",
+      action: "결제 확인 처리",
+      onClick: () => applyQuickView("paymentCheck"),
+      tone: "warning" as const,
+    },
+    {
+      title: "패키지 결제 확인",
+      count: error ? undefined : data?.operationGroupCounts?.packageRepresentativeRows,
+      description: "입금 확인 후 이용권 활성화",
+      action: "패키지 결제 확인",
+      href: "/admin/operations?kind=package_purchase",
+      tone: "warning" as const,
+    },
+    {
+      title: "배송/반송 정보 신호",
+      count: taskCounts?.shippingMissing,
+      description: "운송장·방문 수령 정보 등록 필요",
+      action: "운송장 등록 필요",
+      onClick: () => applyQuickView("shippingMissing"),
+      tone: "warning" as const,
+    },
+    {
+      title: "교체 작업 단계 참고",
+      count: taskCounts?.stringingWork,
+      description: "연결 업무를 포함한 참고 건수입니다. 교체서비스 목록은 별도 기준으로 표시됩니다.",
+      action: "교체서비스 목록",
+      href: "/admin/orders?preset=stringing",
+      tone: "info" as const,
+    },
+    {
+      title: "대여 반납",
+      count: taskCounts?.rentalDue,
+      description: "반납·연체·보증금 환불 확인",
+      action: "바로 처리",
+      onClick: () => applyQuickView("rentalDue"),
+      tone: "warning" as const,
+    },
+    {
+      title: "연결 오류 확인",
+      count: taskCounts?.linkedReview,
+      description: "연결 문서 상태 불일치 점검",
+      action: "바로 처리",
+      onClick: () => applyQuickView("linkedIssues"),
+      tone: "warning" as const,
+    },
+    {
+      title: "오프라인 미결제/보정",
+      count: offlineCount,
+      unavailable: externalCountStatus,
+      description: "미결제·발급 실패·보정 필요 확인",
+      action: "미결제 보정",
+      href: "/admin/offline/reconciliation",
+      tone: "warning" as const,
+    },
+    {
+      title: "Apps in Toss 결제 점검",
+      count: appsInTossError ? undefined : appsInTossReconciliation?.summary.total,
+      unavailable: appsInTossError ? "조회 실패" : isAppsInTossLoading ? "조회 중" : "미조회",
+      description: "토스 앱 결제 중 자동 처리 미완료·대사 필요 건 확인",
+      action: "결제 점검 열기",
+      href: "/admin/operations/apps-in-toss-reconciliation",
+      tone: "warning" as const,
+    },
+    {
+      title: "아카데미 상담",
+      count: academyCount,
+      unavailable: externalCountStatus,
+      description: "상담 대기·등록 확정 대기 확인",
+      action: "상담 대기 확인",
+      href: "/admin/academy/applications",
+      tone: "info" as const,
+    },
+  ];
 
   const dailySummaryValue = (value?: number) =>
     typeof value === "number" ? `${value.toLocaleString("ko-KR")}건` : "-";
   const dailySummaryInlineValue = (label: string, value?: number) =>
     `${label} ${typeof value === "number" ? value.toLocaleString("ko-KR") : "-"}`;
-  const immediateSignalCount = taskCounts
-    ? (taskCounts.cancelRequests ?? 0) + (taskCounts.rentalDue ?? 0)
-    : undefined;
-  const followupSignalCount = taskCounts
-    ? (taskCounts.paymentCheck ?? 0) +
-      (taskCounts.packagePaymentCheck ?? 0) +
-      (taskCounts.shippingMissing ?? 0) +
-      (taskCounts.stringingWork ?? 0) +
-      (taskCounts.linkedReview ?? 0) +
-      (taskCounts.offline ?? 0) +
-      (taskCounts.academyApplications ?? 0)
-    : undefined;
-  const dailySummaryStatusMessage =
-    typeof immediateSignalCount === "number" && immediateSignalCount > 0
-      ? "즉시 처리 신호가 남아 있습니다. 취소 요청과 대여 반납/연체를 먼저 확인하세요."
-      : typeof followupSignalCount === "number" && followupSignalCount > 0
-        ? "후속 확인 신호가 남아 있습니다. 결제, 배송, 교체서비스와 상담 대기 건을 점검하세요."
-        : dailySummaryError
-          ? "마감 요약을 불러오지 못했습니다. 기존 업무 목록은 계속 사용할 수 있습니다."
-          : taskCounts
-            ? "현재 확인 신호가 모두 정리되었습니다."
-            : "불러오는 중...";
-
   return (
     <AdminPageShell variant="wide">
       {shouldShowGlobalError && (
@@ -1050,8 +1001,6 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
           title={PAGE_COPY.title}
           description={PAGE_COPY.description}
           icon={Inbox}
-          scope="운영 통합 센터"
-          helperText="긴급 업무부터 확인하고 바로 처리할 수 있습니다."
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -1113,313 +1062,6 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
           </dl>
         )}
 
-        <Section variant="plain" className="mt-3 space-y-2">
-          <SectionHeader
-            title="지금 확인할 업무"
-            className="border-0 bg-transparent px-0 py-0"
-            aside={
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <span className={adminTypography.bodyStrong}>
-                  처리 필요 총{" "}
-                  {dailySummaryValue(representativeTotalCount ?? representativeTodayCount)}
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => applyQuickView("today")}
-                >
-                  오늘 업무 보기
-                </Button>
-              </div>
-            }
-          />
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-            <AdminSummaryCard
-              title={PAGE_COPY.dailyTodoLabels.dataIssue}
-              value={todayTodoCount ? `${todayTodoCount.dataIssue}건` : "-"}
-              description="연결·무결성 오류 신호가 있는 항목"
-              icon={Siren}
-              tone="danger"
-              compact
-              active={activeKpi === "dataIssue"}
-              onAction={() => {
-                setActiveQuickView("all");
-                setWarnFilter("warn");
-                setOnlyWarn(false);
-                setPage(1);
-                scrollToOperationsList();
-              }}
-            />
-            <AdminSummaryCard
-              title={PAGE_COPY.dailyTodoLabels.priorityReview}
-              value={todayTodoCount ? `${todayTodoCount.priorityReview}건` : "-"}
-              description="운영자가 우선 확인할 항목"
-              icon={BellRing}
-              tone="warning"
-              compact
-              active={activeKpi === "priorityReview"}
-              onAction={() => {
-                setActiveQuickView("all");
-                setOnlyWarn(false);
-                setWarnFilter("caution");
-                setPage(1);
-                scrollToOperationsList();
-              }}
-            />
-            <AdminSummaryCard
-              title={PAGE_COPY.dailyTodoLabels.pending}
-              value={todayTodoCount ? `${todayTodoCount.pending}건` : "-"}
-              description="아직 처리가 시작되지 않은 항목"
-              icon={ClipboardCheck}
-              tone="info"
-              compact
-              active={activeKpi === "pending"}
-              onAction={() => {
-                setActiveQuickView("all");
-                setOnlyWarn(false);
-                setWarnFilter("pending");
-                setPage(1);
-                scrollToOperationsList();
-              }}
-            />
-          </div>
-        </Section>
-
-        <details className={cn(adminSurface.card, "mt-3 overflow-hidden")}>
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2 text-ui-body-sm font-semibold text-foreground [&::-webkit-details-marker]:hidden">
-            <span className="inline-flex items-center gap-2">
-              <ClipboardCheck className="h-4 w-4 text-primary" />
-              업무 참고
-            </span>
-            <span className="text-ui-label font-normal text-muted-foreground">
-              대표 업무 합계에 더하지 않는 유형별 참고 신호 · 필요할 때 펼쳐 확인
-            </span>
-          </summary>
-          <div className="space-y-4 border-t border-border/60 p-3">
-            <section aria-labelledby="operation-reference-types">
-              <h2 id="operation-reference-types" className={adminTypography.panelTitle}>
-                업무 유형별 현황
-              </h2>
-              <p className={cn("mt-1", adminTypography.metaMuted)}>
-                상단 대표 업무 합계와 별도로 확인하는 운영 신호입니다.
-              </p>
-              <div className="mt-2 space-y-1.5">
-                {!taskCounts || isAppsInTossLoading ? (
-                  <p className={adminTypography.metaMuted}>확인 중</p>
-                ) : practicalTaskCards.filter((task) => task.count > 0).length === 0 &&
-                  (taskCounts.offline ?? 0) === 0 &&
-                  (appsInTossReconciliation?.summary.total ?? 0) === 0 &&
-                  (taskCounts.academyApplications ?? 0) === 0 ? (
-                  <p className={adminTypography.metaMuted}>
-                    별도 확인이 필요한 업무 유형이 없습니다.
-                  </p>
-                ) : (
-                  [
-                    ...practicalTaskCards,
-                    {
-                      title: "오프라인 미결제/보정",
-                      count: taskCounts.offline ?? 0,
-                      description: "미결제·발급 실패·보정 필요 확인",
-                      action: "미결제 보정",
-                      href: "/admin/offline/reconciliation",
-                      tone: "warning" as const,
-                    },
-                    {
-                      title: "Apps in Toss 결제 점검",
-                      count: appsInTossReconciliation?.summary.total ?? 0,
-                      description: "토스 앱 결제 중 자동 처리 미완료·대사 필요 건 확인",
-                      action: "결제 점검 열기",
-                      href: "/admin/operations/apps-in-toss-reconciliation",
-                      tone: "warning" as const,
-                    },
-                    {
-                      title: "아카데미 상담",
-                      count: taskCounts.academyApplications ?? 0,
-                      description: "상담 대기·등록 확정 대기 확인",
-                      action: "상담 대기 확인",
-                      href: "/admin/academy/applications",
-                      tone: "info" as const,
-                    },
-                  ]
-                    .filter((task) => task.count > 0)
-                    .map((task) => (
-                      <div
-                        key={task.title}
-                        className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border/60 bg-background/50 px-3 py-2"
-                      >
-                        <div className="min-w-[min(100%,18rem)] flex-1">
-                          <p className={cn("break-words", adminTypography.panelTitle)}>
-                            {task.title}
-                          </p>
-                          <p className={cn("break-words", adminTypography.metaMuted)}>
-                            {task.description}
-                          </p>
-                        </div>
-                        <Badge variant={task.tone} className="shrink-0 whitespace-nowrap">
-                          {task.count.toLocaleString("ko-KR")}건
-                        </Badge>
-                        {"href" in task && task.href ? (
-                          <Button asChild size="sm" variant="outline" className="w-fit shrink-0">
-                            <Link href={task.href}>{task.action}</Link>
-                          </Button>
-                        ) : (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="w-fit shrink-0"
-                            onClick={"onClick" in task ? task.onClick : undefined}
-                          >
-                            {task.action}
-                          </Button>
-                        )}
-                      </div>
-                    ))
-                )}
-              </div>
-            </section>
-
-            <section aria-labelledby="operation-processing-order">
-              <h2 id="operation-processing-order" className={adminTypography.panelTitle}>
-                처리 순서
-              </h2>
-              <ol className={cn("mt-2 space-y-1.5", adminTypography.metaMuted)}>
-                <li>
-                  <span className="font-semibold text-foreground">1. 주의 업무</span> — 취소 요청과
-                  결제 확인을 먼저 처리합니다.
-                </li>
-                <li>
-                  <span className="font-semibold text-foreground">2. 패키지</span> — 패키지 결제
-                  확인은 패키지 목록에서 분리 확인합니다.
-                </li>
-                <li>
-                  <span className="font-semibold text-foreground">3. 배송·교체</span> — 배송/반송
-                  미등록과 교체 작업 단계를 확인합니다.
-                </li>
-                <li>
-                  <span className="font-semibold text-foreground">4. 마감 업무</span> — 대여 반납,
-                  오프라인 보정, 상담 대기를 마감합니다.
-                </li>
-              </ol>
-            </section>
-
-            <section aria-labelledby="operation-daily-close">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 id="operation-daily-close" className={adminTypography.panelTitle}>
-                  오늘 업무 마감
-                </h2>
-                <Badge variant="neutral">{dailySummary?.date ?? "오늘"}</Badge>
-              </div>
-              <dl className="mt-2 divide-y divide-border/60 rounded-md border border-border/60 bg-background/50 px-3">
-                <div className="flex flex-wrap justify-between gap-2 py-2">
-                  <dt className={adminTypography.bodyStrong}>오늘 상태 변경 참고</dt>
-                  <dd className="min-w-0 text-right">
-                    <span className={adminTypography.kpiValue}>
-                      {dailySummaryValue(dailySummary?.completedToday.total)}
-                    </span>
-                    <p className={adminTypography.metaMuted}>
-                      {dailySummary
-                        ? [
-                            dailySummaryInlineValue("주문", dailySummary.completedToday.orders),
-                            dailySummaryInlineValue(
-                              "교체",
-                              dailySummary.completedToday.stringingApplications,
-                            ),
-                            dailySummaryInlineValue("대여", dailySummary.completedToday.rentals),
-                            dailySummaryInlineValue(
-                              "오프라인",
-                              dailySummary.completedToday.offline,
-                            ),
-                            dailySummaryInlineValue(
-                              "아카데미",
-                              dailySummary.completedToday.academyApplications,
-                            ),
-                          ].join(" · ")
-                        : dailySummaryError
-                          ? "요약을 불러오지 못했습니다."
-                          : "불러오는 중..."}
-                    </p>
-                  </dd>
-                </div>
-                <div className="flex flex-wrap justify-between gap-2 py-2">
-                  <dt className={adminTypography.bodyStrong}>남은 대표 업무</dt>
-                  <dd className="min-w-0 text-right">
-                    <span className={adminTypography.kpiValue}>
-                      {dailySummaryValue(
-                        representativeTotalCount ??
-                          dailySummary?.operationGroupCounts?.totalRepresentativeTasks,
-                      )}
-                    </span>
-                    <p className={adminTypography.metaMuted}>
-                      {taskCounts
-                        ? [
-                            dailySummaryInlineValue("취소", taskCounts.cancelRequests),
-                            dailySummaryInlineValue("결제", taskCounts.paymentCheck),
-                            dailySummaryInlineValue("배송", taskCounts.shippingMissing),
-                            dailySummaryInlineValue("교체", taskCounts.stringingWork),
-                            dailySummaryInlineValue("반납", taskCounts.rentalDue),
-                          ].join(" · ")
-                        : dailySummaryError
-                          ? "요약을 불러오지 못했습니다."
-                          : "불러오는 중..."}
-                    </p>
-                  </dd>
-                </div>
-                <div className="flex flex-wrap justify-between gap-2 py-2">
-                  <dt className={adminTypography.bodyStrong}>확인 항목</dt>
-                  <dd className="text-right">
-                    <span className={adminTypography.kpiValue}>
-                      {dailySummaryValue(
-                        taskCounts?.packagePaymentCheck ??
-                          dailySummary?.remaining.packagePaymentCheck,
-                      )}
-                    </span>
-                    <p className={adminTypography.metaMuted}>
-                      패키지 처리 대상은 전체 대표 업무 합계에 포함됩니다.
-                    </p>
-                  </dd>
-                </div>
-                <div className="flex flex-wrap justify-between gap-2 py-2">
-                  <dt className={adminTypography.bodyStrong}>마감 전 확인</dt>
-                  <dd className="min-w-0 text-right">
-                    <p className={adminTypography.bodyStrong}>
-                      즉시 처리 신호 {dailySummaryValue(immediateSignalCount)} / 후속 확인 신호{" "}
-                      {dailySummaryValue(followupSignalCount)}
-                    </p>
-                    <p
-                      className={cn(
-                        dailySummaryError ? "text-warning" : "text-muted-foreground",
-                        adminTypography.meta,
-                      )}
-                    >
-                      {dailySummaryStatusMessage}
-                    </p>
-                    <div className="mt-2 flex flex-wrap justify-end gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => applyQuickView("cancelRequests")}
-                      >
-                        취소 요청 보기
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => applyQuickView("all")}
-                      >
-                        남은 업무 보기
-                      </Button>
-                    </div>
-                  </dd>
-                </div>
-              </dl>
-            </section>
-          </div>
-        </details>
-
         <div className="mt-2 space-y-2">
           <AdminFilterBar
             className="bg-card shadow-none"
@@ -1439,72 +1081,9 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <p className={adminTypography.panelTitle}>빠른 보기</p>
-                <Badge variant="outline">{activeQuickViewMeta.label}</Badge>
               </div>
             </div>
           </AdminFilterBar>
-          <section className="rounded-lg border border-border/60 bg-muted/10 px-3 py-2">
-            <h2 className="text-ui-body-sm font-semibold text-foreground">주의 항목 정밀 검수</h2>
-            <p className={cn("mt-1", adminTypography.metaMuted)}>
-              결제 불일치, 연결 검수, 단독 신청처럼 추가 확인이 필요한 신호만 좁혀 봅니다.
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant={presetActive.paymentMismatch ? "default" : "outline"}
-                size="sm"
-                aria-pressed={presetActive.paymentMismatch}
-                onClick={() => applyPreset(PRESET_CONFIG.paymentMismatch.params)}
-                className={cn(
-                  "h-9 min-h-9 px-3 text-xs font-semibold",
-                  presetActive.paymentMismatch
-                    ? "border-primary/70 bg-primary text-primary-foreground shadow-sm"
-                    : "border-border bg-background text-foreground hover:bg-muted/70",
-                )}
-              >
-                {PRESET_CONFIG.paymentMismatch.label}
-              </Button>
-              <Button
-                type="button"
-                variant={presetActive.integratedReview ? "default" : "outline"}
-                size="sm"
-                aria-pressed={presetActive.integratedReview}
-                onClick={() => applyPreset(PRESET_CONFIG.integratedReview.params)}
-                className={cn(
-                  "h-9 min-h-9 px-3 text-xs font-semibold",
-                  presetActive.integratedReview
-                    ? "border-primary/70 bg-primary text-primary-foreground shadow-sm"
-                    : "border-border bg-background text-foreground hover:bg-muted/70",
-                )}
-              >
-                {PRESET_CONFIG.integratedReview.label}
-              </Button>
-              <Button
-                type="button"
-                variant={presetActive.singleApplication ? "default" : "outline"}
-                size="sm"
-                aria-pressed={presetActive.singleApplication}
-                onClick={() => applyPreset(PRESET_CONFIG.singleApplication.params)}
-                className={cn(
-                  "h-9 min-h-9 px-3 text-xs font-semibold",
-                  presetActive.singleApplication
-                    ? "border-primary/70 bg-primary text-primary-foreground shadow-sm"
-                    : "border-border bg-background text-foreground hover:bg-muted/70",
-                )}
-              >
-                {PRESET_CONFIG.singleApplication.label}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={clearPresetMode}
-                className="h-9 min-h-9 px-3 text-xs font-semibold text-muted-foreground hover:text-foreground"
-              >
-                전체 보기
-              </Button>
-            </div>
-          </section>
         </div>
       </div>
 
@@ -1524,7 +1103,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
             isFilterScrolled && adminSurface.stickyToolbar,
           )}
         >
-          <CardHeader className="flex flex-row items-center justify-between gap-3 p-0">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 p-0">
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="text-ui-body-sm">고급 필터</CardTitle>
@@ -1552,6 +1131,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
                 type="button"
                 variant="outline"
                 size="sm"
+                aria-expanded={showAdvancedFilters}
                 onClick={() => setShowAdvancedFilters((prev) => !prev)}
                 className="bg-transparent"
               >
@@ -1568,56 +1148,132 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
               </Button>
             </div>
           </CardHeader>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <div className="relative w-full max-w-md">
+              <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                type="search"
+                aria-label="운영 업무 검색"
+                className="pl-8 text-xs h-9 w-full"
+                value={inputValue}
+                onChange={(e) => {
+                  setInputValue(e.target.value);
+                }}
+                placeholder="ID, 고객명, 이메일, 요약(상품명/모델명) 검색..."
+              />
+            </div>
+
+            <Button
+              type="button"
+              variant={onlyWarn ? "default" : "outline"}
+              size="sm"
+              title={onlyWarn ? "주의(오류) 항목만 조회 중" : "주의(오류) 항목만 모아보기"}
+              className={cn("h-9", !onlyWarn && "bg-transparent")}
+              onClick={() => {
+                setOnlyWarn((v) => {
+                  const next = !v;
+                  if (next) setWarnFilter("warn");
+                  return next;
+                });
+                setPage(1);
+              }}
+            >
+              주의(오류)만 보기
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9 bg-transparent"
+              onClick={copyShareViewLink}
+            >
+              <Link2 className="mr-1.5 h-4 w-4" />
+              {shareLinkCopied ? "링크 복사됨" : "현재 뷰 링크 복사"}
+            </Button>
+
+            <Button asChild variant="outline" size="sm" className="h-9 bg-transparent">
+              <Link href={settlementsHref}>정산 관리</Link>
+            </Button>
+          </div>
           {showAdvancedFilters && (
             <CardContent className="space-y-3 px-0 pb-1 pt-3">
-              {/* 검색 + 주요 버튼 */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative w-full max-w-md">
-                  <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                  <Input
-                    type="search"
-                    className="pl-8 text-xs h-9 w-full"
-                    value={inputValue}
-                    onChange={(e) => {
-                      setInputValue(e.target.value);
-                    }}
-                    placeholder="ID, 고객명, 이메일, 요약(상품명/모델명) 검색..."
-                  />
+              <section className="rounded-lg border border-border/60 bg-muted/10 px-3 py-2">
+                <h2 className="text-ui-body-sm font-semibold text-foreground">주의 항목 정밀 검수</h2>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant={presetActive.paymentMismatch ? "default" : "outline"}
+                    size="sm"
+                    aria-pressed={presetActive.paymentMismatch}
+                    onClick={() => applyPreset(PRESET_CONFIG.paymentMismatch.params)}
+                    className={cn(
+                      "h-9 min-h-9 px-3 text-xs font-semibold",
+                      presetActive.paymentMismatch
+                        ? "border-primary/70 bg-primary text-primary-foreground shadow-sm"
+                        : "border-border bg-background text-foreground hover:bg-muted/70",
+                    )}
+                  >
+                    {PRESET_CONFIG.paymentMismatch.label}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={presetActive.integratedReview ? "default" : "outline"}
+                    size="sm"
+                    aria-pressed={presetActive.integratedReview}
+                    onClick={() => applyPreset(PRESET_CONFIG.integratedReview.params)}
+                    className={cn(
+                      "h-9 min-h-9 px-3 text-xs font-semibold",
+                      presetActive.integratedReview
+                        ? "border-primary/70 bg-primary text-primary-foreground shadow-sm"
+                        : "border-border bg-background text-foreground hover:bg-muted/70",
+                    )}
+                  >
+                    {PRESET_CONFIG.integratedReview.label}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={presetActive.singleApplication ? "default" : "outline"}
+                    size="sm"
+                    aria-pressed={presetActive.singleApplication}
+                    onClick={() => applyPreset(PRESET_CONFIG.singleApplication.params)}
+                    className={cn(
+                      "h-9 min-h-9 px-3 text-xs font-semibold",
+                      presetActive.singleApplication
+                        ? "border-primary/70 bg-primary text-primary-foreground shadow-sm"
+                        : "border-border bg-background text-foreground hover:bg-muted/70",
+                    )}
+                  >
+                    {PRESET_CONFIG.singleApplication.label}
+                  </Button>
+                  {(["warn", "caution", "pending"] as const).map((filter) => (
+                    <Button
+                      key={filter}
+                      type="button"
+                      size="sm"
+                      variant={warnFilter === filter ? "default" : "outline"}
+                      aria-pressed={warnFilter === filter}
+                      onClick={() => {
+                        setActiveQuickView("all");
+                        setWarnFilter(filter);
+                        setOnlyWarn(false);
+                        setPage(1);
+                      }}
+                    >
+                      {{ warn: "데이터 오류", caution: "우선 확인", pending: "미처리" }[filter]}
+                    </Button>
+                  ))}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={clearPresetMode}
+                    className="h-9 min-h-9 px-3 text-xs font-semibold text-muted-foreground hover:text-foreground"
+                  >
+                    전체 보기
+                  </Button>
                 </div>
-
-                <Button
-                  type="button"
-                  variant={onlyWarn ? "default" : "outline"}
-                  size="sm"
-                  title={onlyWarn ? "주의(오류) 항목만 조회 중" : "주의(오류) 항목만 모아보기"}
-                  className={cn("h-9", !onlyWarn && "bg-transparent")}
-                  onClick={() => {
-                    setOnlyWarn((v) => {
-                      const next = !v;
-                      if (next) setWarnFilter("warn");
-                      return next;
-                    });
-                    setPage(1);
-                  }}
-                >
-                  주의(오류)만 보기
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-9 bg-transparent"
-                  onClick={copyShareViewLink}
-                >
-                  <Link2 className="mr-1.5 h-4 w-4" />
-                  {shareLinkCopied ? "링크 복사됨" : "현재 뷰 링크 복사"}
-                </Button>
-
-                <Button asChild variant="outline" size="sm" className="h-9 bg-transparent">
-                  <Link href={settlementsHref}>정산 관리</Link>
-                </Button>
-              </div>
+              </section>
 
               {/* 필터 컴포넌트들 */}
               <div className="grid w-full grid-cols-1 gap-2 border-t border-border pt-2.5 md:grid-cols-2 xl:grid-cols-5">
@@ -1748,15 +1404,6 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
                   </div>
                 </div>
               )}
-              <div className="pt-1">
-                <div className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs leading-relaxed text-muted-foreground/90">
-                  <AlertTriangle className="h-3.5 w-3.5 text-warning" />
-                  <span>
-                    상태 배지는 목록에 보이는 <strong>주의 / 확인 필요</strong>만 사용합니다. 운영
-                    흐름은 각 행 텍스트를 직접 확인하세요.
-                  </span>
-                </div>
-              </div>
             </CardContent>
           )}
         </Card>
@@ -1773,7 +1420,6 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
             ? `총 ${totalGroups.toLocaleString("ko-KR")}건 · ${totalPages ? `${page}/${totalPages}페이지` : "페이지 계산 중"}`
             : "목록을 불러오는 중…"
         }
-        description="우선순위, 업무 대상, 고객, 상태와 부가 작업을 한 행에서 확인합니다."
         columnsClassName={OPERATIONS_LIST_COLUMNS}
         ariaLabel="운영업무 목록"
         headerActions={
@@ -1826,7 +1472,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
             고객 / 참조
           </div>
           <div role="columnheader" className="min-w-0 px-4 py-2.5">
-            상태 / 금액
+            상태 / 다음 작업
           </div>
           <div role="columnheader" className="min-w-0 px-2 py-2.5 text-right">
             작업
@@ -1915,6 +1561,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
                 (primarySignal ? toOperatorSentence(primarySignal.title) : null) ??
                 cancelBadge?.label ??
                 null;
+              const nextAction = toOperatorSentence(g.anchor.nextAction);
               const paymentVariant =
                 g.anchor.paymentStateKind === "paid"
                   ? "success"
@@ -2062,10 +1709,11 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
                           groupCancelRequested || anchorCancelQuickSignal ? "danger" : "attention"
                         }
                       />
-                      <AdminMoneyBlock
-                        amount={won(g.anchor.amount)}
-                        className="items-start text-left"
-                      />
+                      {nextAction && (
+                        <p className={adminTypography.body}>
+                          {nextAction}
+                        </p>
+                      )}
                     </div>
                   </AdminListCell>
 
@@ -2169,6 +1817,105 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
           </div>
         ) : null}
       </AdminListTable>
+      <details className={cn(adminSurface.card, "mt-3 overflow-hidden")}>
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2 text-ui-body-sm font-semibold text-foreground [&::-webkit-details-marker]:hidden">
+          <span className="inline-flex items-center gap-2">
+            <ClipboardCheck className="h-4 w-4 text-primary" />
+            업무 참고
+          </span>
+          <span className="text-ui-label font-normal text-muted-foreground">
+            유형별 참고 신호와 오늘 상태 변경
+          </span>
+        </summary>
+        <div className="space-y-4 border-t border-border/60 p-3">
+          <section aria-labelledby="operation-reference-types">
+            <h2 id="operation-reference-types" className={adminTypography.panelTitle}>
+              업무 유형별 현황
+            </h2>
+            <p className={cn("mt-1", adminTypography.metaMuted)}>
+              항목은 서로 겹칠 수 있으며, 일부 참고 건수는 현재 목록의 검색 조건을 따릅니다.
+            </p>
+            <div className="mt-2 space-y-1.5">
+              {referenceTasks.map((task) => (
+                <div
+                  key={task.title}
+                  className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border/60 bg-background/50 px-3 py-2"
+                >
+                  <div className="min-w-[min(100%,18rem)] flex-1">
+                    <p className={cn("break-words", adminTypography.panelTitle)}>
+                      {task.title}
+                    </p>
+                    <p className={cn("break-words", adminTypography.metaMuted)}>
+                      {task.description}
+                    </p>
+                  </div>
+                  <Badge variant={task.tone} className="shrink-0 whitespace-nowrap">
+                    {typeof task.count === "number"
+                      ? dailySummaryValue(task.count)
+                      : task.unavailable ?? operationCountStatus}
+                  </Badge>
+                  {"href" in task && task.href ? (
+                    <Button asChild size="sm" variant="outline" className="w-fit shrink-0">
+                      <Link href={task.href}>{task.action}</Link>
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="w-fit shrink-0"
+                      onClick={"onClick" in task ? task.onClick : undefined}
+                    >
+                      {task.action}
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section aria-labelledby="operation-daily-close">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="operation-daily-close" className={adminTypography.panelTitle}>
+                오늘 업무 마감
+              </h2>
+              <Badge variant="neutral">{dailySummary?.date ?? "오늘"}</Badge>
+            </div>
+            <dl className="mt-2 divide-y divide-border/60 rounded-md border border-border/60 bg-background/50 px-3">
+              <div className="flex flex-wrap justify-between gap-2 py-2">
+                <dt className={adminTypography.bodyStrong}>오늘 상태 변경 참고</dt>
+                <dd className="min-w-0 text-right">
+                  <span className={adminTypography.kpiValue}>
+                    {dailySummaryValue(dailySummary?.completedToday.total)}
+                  </span>
+                  <p className={adminTypography.metaMuted}>
+                    {dailySummary
+                      ? [
+                          dailySummaryInlineValue("주문", dailySummary.completedToday.orders),
+                          dailySummaryInlineValue(
+                            "교체",
+                            dailySummary.completedToday.stringingApplications,
+                          ),
+                          dailySummaryInlineValue("대여", dailySummary.completedToday.rentals),
+                          dailySummaryInlineValue(
+                            "오프라인",
+                            dailySummary.completedToday.offline,
+                          ),
+                          dailySummaryInlineValue(
+                            "아카데미",
+                            dailySummary.completedToday.academyApplications,
+                          ),
+                        ].join(" · ")
+                      : dailySummaryError
+                        ? "요약을 불러오지 못했습니다."
+                        : "불러오는 중..."}
+                  </p>
+                </dd>
+              </div>
+            </dl>
+          </section>
+        </div>
+      </details>
     </AdminPageShell>
   );
 }

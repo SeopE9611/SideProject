@@ -7,6 +7,7 @@ const helper = read("../app/api/admin/apps-in-toss/_lib/reconciliation.ts");
 const route = read("../app/api/admin/apps-in-toss/reconciliation/route.ts");
 
 const operations = read("../app/admin/operations/_components/OperationsClient.tsx");
+const authenticatedFetcher = read("../lib/fetchers/authenticatedSWRFetcher.ts");
 const runtimeIndexes = read("../lib/apps-in-toss-payments.indexes.ts");
 const ensureIndexes = read("../scripts/db/ensure-runtime-indexes.mjs");
 const checkIndexes = read("../scripts/db/check-runtime-indexes.mjs");
@@ -86,7 +87,7 @@ test("DTO는 snapshot만 명시적으로 직렬화하고 민감정보를 노출�
   assert.doesNotMatch(route, /collection\(["']products|return intent|\.\.\.row/);
 });
 
-test("Operations 점검 카드는 읽기 전용 summary total을 로딩 완료 후 표시한다", () => {
+test("Operations 점검 카드는 인증된 조회의 건수와 미확정 상태를 구분한다", () => {
   const start = operations.indexOf('title: "Apps in Toss 결제 점검"');
   const end = operations.indexOf('title: "아카데미 상담"', start);
 
@@ -103,8 +104,39 @@ test("Operations 점검 카드는 읽기 전용 summary total을 로딩 완료 �
     operations,
     /useSWR<AppsInTossReconciliationResponse>\(\s*"\/api\/admin\/apps-in-toss\/reconciliation\?issueType=all&environment=all&page=1&limit=1",\s*authenticatedSWRFetcher/,
   );
-  assert.match(card, /count:\s*appsInTossReconciliation\?\.summary\.total\s*\?\?\s*0/);
+  assert.match(
+    operations,
+    /const\s*\{\s*data:\s*appsInTossReconciliation,\s*isLoading:\s*isAppsInTossLoading,\s*error:\s*appsInTossError\s*\}\s*=\s*useSWR<AppsInTossReconciliationResponse>/,
+  );
+  const request = authenticatedFetcher.match(/return fetch\(url,\s*\{([^}]+)\}\);/);
+  assert.ok(request, "인증된 SWR 요청의 옵션을 찾지 못했습니다.");
+  assert.match(request[1], /credentials:\s*"include"/);
+  assert.doesNotMatch(request[1], /\b(?:method|body)\s*:/);
+
+  assert.match(
+    card,
+    /count:\s*appsInTossError\s*\?\s*undefined\s*:\s*appsInTossReconciliation\?\.summary\.total\s*,/,
+  );
+  assert.match(
+    card,
+    /unavailable:\s*appsInTossError\s*\?\s*"조회 실패"\s*:\s*isAppsInTossLoading\s*\?\s*"조회 중"\s*:\s*"미조회"\s*,/,
+  );
+  const referenceList = operations.match(/referenceTasks\.map\(\(task\)\s*=>\s*\([\s\S]*?\)\)\}/);
+  assert.ok(referenceList, "점검 항목을 표시하는 목록을 찾지 못했습니다.");
+  assert.match(
+    referenceList[0],
+    /typeof task\.count === "number"\s*\?\s*dailySummaryValue\(task\.count\)\s*:\s*task\.unavailable\s*\?\?\s*operationCountStatus\s*\}/,
+  );
+  assert.match(
+    operations,
+    /const dailySummaryValue\s*=\s*\(value\?: number\)\s*=>\s*typeof value === "number"\s*\?\s*`\$\{value\.toLocaleString\("ko-KR"\)\}건`\s*:\s*"-";/,
+  );
   assert.match(card, /href:\s*"\/admin\/operations\/apps-in-toss-reconciliation"/);
+  assert.doesNotMatch(card, /\bonClick\s*:/);
+  const linkBranch = referenceList[0].match(/"href" in task && task\.href\s*\?\s*\(([\s\S]*?)\)\s*:/);
+  assert.ok(linkBranch, "점검 항목의 링크 분기를 찾지 못했습니다.");
+  assert.match(linkBranch[1], /<Button\s+asChild[^>]*>\s*<Link href=\{task\.href\}>\{task\.action\}<\/Link>\s*<\/Button>/);
+  assert.doesNotMatch(linkBranch[1], /\bonClick\s*=/);
 });
 
 test("신규 인덱스 2개는 runtime spec, ensure, check에 모두 일치한다", () => {
