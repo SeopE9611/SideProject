@@ -56,7 +56,7 @@ const revenueReportItem: SidebarItem = {
 
 export const SIDEBAR_SECTIONS: SidebarSection[] = [
   {
-    label: "오늘 업무",
+    label: "업무 현황",
     items: [
       {
         title: "대시보드",
@@ -70,6 +70,11 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         key: "operations",
         badgeLabel: "확인",
       },
+    ],
+  },
+  {
+    label: "매장 업무",
+    items: [
       {
         title: "주문 관리",
         href: "/admin/orders",
@@ -98,15 +103,10 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         key: "academyApplications",
         badgeLabel: "확인",
       },
-      {
-        title: "교체서비스 예약 설정",
-        href: "/admin/scheduling",
-        icon: CalendarClock,
-      },
     ],
   },
   {
-    label: "상품/콘텐츠",
+    label: "상품 관리",
     items: [
       {
         title: "상품 관리",
@@ -134,6 +134,24 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         href: "/admin/packages/settings",
         icon: Cog,
       },
+    ],
+  },
+  {
+    label: "고객 관리",
+    items: [
+      { title: "회원 관리", href: "/admin/users", icon: Users, key: "users", badgeLabel: "확인" },
+      {
+        title: "후기 관리",
+        href: "/admin/reviews",
+        icon: Star,
+        key: "reviews",
+        badgeLabel: "확인",
+      },
+    ],
+  },
+  {
+    label: "콘텐츠 관리",
+    items: [
       {
         title: "아카데미 클래스",
         href: "/admin/academy/classes",
@@ -146,19 +164,16 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         key: "boards",
         badgeLabel: "확인",
       },
-      {
-        title: "후기 관리",
-        href: "/admin/reviews",
-        icon: Star,
-        key: "reviews",
-        badgeLabel: "확인",
-      },
     ],
   },
   {
-    label: "고객/운영",
+    label: "운영 관리",
     items: [
-      { title: "회원 관리", href: "/admin/users", icon: Users, key: "users", badgeLabel: "확인" },
+      {
+        title: "교체서비스 예약 설정",
+        href: "/admin/scheduling",
+        icon: CalendarClock,
+      },
       { title: "개인결제 관리", href: "/admin/private-payments", icon: CreditCard },
       { title: "결제 대사", href: "/admin/payments/reconciliation", icon: ClipboardList },
       {
