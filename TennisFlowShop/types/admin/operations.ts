@@ -95,6 +95,17 @@ export type AdminOperationItem = {
   expectsStringingApplication?: boolean;
   needsStringingApplication?: boolean;
 
+  workStageFacts?: {
+    paymentConfirmed?: boolean;
+    stringingState?: "review" | "waiting" | "working" | "completed";
+    inbound?: "provided" | "visit" | "selfShipTracked" | "unverified";
+    dispatchPreparing?: boolean;
+    rentalHandoffPending?: boolean;
+    rentalReturnDue?: boolean;
+    depositRefundPending?: boolean;
+    blocked?: boolean;
+    cancelFollowup?: boolean;
+  };
   stage?: string;
   nextAction?: string;
   shippingMethod?: string | null;
@@ -196,7 +207,22 @@ export type AdminDailyOperationsSummaryResponse = {
 export type AdminOperationsKindFilter = AdminOperationKind | "all";
 export type AdminOperationsWarnFilter = "all" | "warn" | "caution" | "review" | "pending" | "clean";
 export type AdminOperationsWarnSort = "default" | "warn_first" | "safe_first";
+export type OperationWorkStage =
+  | "intakeReview"
+  | "inboundCheck"
+  | "stringingWaiting"
+  | "stringingWorking"
+  | "dispatchPreparing"
+  | "rentalHandoff"
+  | "rentalReturnDue"
+  | "depositRefund"
+  | "cancelFollowup"
+  | "otherReview";
+
+export type OperationWorkStageCounts = Record<OperationWorkStage, number>;
+
 export type AdminOperationsQuickView =
+  | OperationWorkStage
   | "all"
   | "today"
   | "cancelRequests"
@@ -224,6 +250,7 @@ export interface AdminOperationsListResponseDto {
   groups: AdminOperationsGroup[];
   operationGroupCounts?: OperationGroupCounts;
   operationSignalCounts?: OperationSignalCounts;
+  operationWorkStageCounts?: OperationWorkStageCounts;
   pagination: {
     page: number;
     pageSize: number;

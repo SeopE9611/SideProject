@@ -74,7 +74,7 @@ const isAppDone = (status?: string | null) => {
   return s.includes("교체완료") || s === "완료";
 };
 
-const isRentalDueSoon = (dueAt?: string | null) => {
+export const isRentalDueSoon = (dueAt?: string | null) => {
   if (!dueAt) return null;
   const dueTime = new Date(dueAt).getTime();
   if (!Number.isFinite(dueTime)) return null;
