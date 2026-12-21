@@ -248,14 +248,17 @@ function handlers(m) {
 }
 const memberIntentPath = "app/features/stringing-applications/api/member-submission-intent.ts";
 const memberIntentImport = "@/app/features/stringing-applications/api/member-submission-intent";
-const loadMemberIntent = (enabled = false) => load(memberIntentPath, { mongodb: { ObjectId } },
+const loadMemberIntent = (enabled = false, cardPaymentsEnabled = true) => load(memberIntentPath, {
+  mongodb: { ObjectId }, "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => cardPaymentsEnabled },
+},
   { STRINGING_MEMBER_INTENTS_ENABLED: String(enabled), STRINGING_MEMBER_INTENTS_ORIGIN: "https://synthetic.invalid" });
 
-function submit(m, memberIntents = loadMemberIntent()) {
+function submit(m, memberIntents = loadMemberIntent(), cardPaymentsEnabled = true) {
   const path = "app/features/stringing-applications/api/submit-core.ts";
   return load(path, stubImports(path, {
     mongodb: { ObjectId }, "node:crypto": { createHash },
     [memberIntentImport]: memberIntents,
+    "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => cardPaymentsEnabled },
     "@/lib/orders/cancel-write-guard": load("lib/orders/cancel-write-guard.ts", {
       "@/lib/orders/cancel-finalization": load("lib/orders/cancel-finalization.ts"),
       "@/lib/status/flow-status": load("lib/status/flow-status.ts"),
@@ -1258,6 +1261,20 @@ test("회원 카드 의도는 다른 기기의 시작 경쟁과 제출 재전송
   assert.equal(stale.intent.status, "submitted");
   const next = await service.startMemberIntent(m.db, userId, stale.version);
   const nextFields = { ...fields, niceSubmissionIntentId: next.intent.id };
+
+  const disabledService = loadMemberIntent(true, false);
+  const disabledSubmit = submit(m, disabledService, false);
+  const beforeDisabled = clone(m.data);
+  const slotsBeforeDisabled = m.slots.length;
+  await assert.rejects(disabledService.startMemberIntent(m.db, otherUser, 0), { code: "PAYMENT_DISABLED" });
+  await assert.rejects(disabledSubmit({ db: m.db, userId, input: {
+    ...nextFields, shippingInfo: { collectionMethod: "visit" }, preferredDate: "2099-04-01", preferredTime: "11:00",
+  } }), { code: "PAYMENT_DISABLED" });
+  await assert.rejects(submit(m, loadMemberIntent(false, false), false)({ db: m.db, userId, input: card }), { code: "PAYMENT_DISABLED" });
+  assert.equal((await disabledSubmit({ db: m.db, userId, input: fields })).replayed, true);
+  assert.equal((await disabledSubmit({ db: m.db, userId, input: { ...card, niceSubmissionKey: legacyKey } })).replayed, true);
+  assert.deepEqual(m.data, beforeDisabled);
+  assert.equal(m.slots.length, slotsBeforeDisabled);
 
   const appA = m.data.stringing_applications.find((record) => record._id.equals(saved.applicationId));
   appA.nicePaymentAttempt = { status: "approval_unknown" };

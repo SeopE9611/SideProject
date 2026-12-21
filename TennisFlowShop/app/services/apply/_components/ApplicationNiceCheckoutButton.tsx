@@ -3,6 +3,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { requestNicePayWithRootScrollGuard } from "@/lib/payments/nice/client-scroll-lock";
+import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
 import type { StringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
@@ -67,6 +68,7 @@ export default function ApplicationNiceCheckoutButton({
   disabled, payableAmount = 0, resolveCheckout, applicationId, disabledReason, onCheckoutResolved, readyAttemptId, visit, visitChangeRequired, submitApplication,
   onPaymentFlowStart, onPaymentFlowEnd, onVisitChanged, isCheckoutCurrent, renderActions, verifyCheckoutOwner,
 }: ApplicationNiceCheckoutButtonProps) {
+  const cardPaymentsEnabled = isNicePaymentsEnabled();
   const router = useRouter();
   const [stored, setStored] = useState<Awaited<ReturnType<NonNullable<ApplicationNiceCheckoutButtonProps["resolveCheckout"]>>>>();
   const savedId = applicationId ?? stored?.id;
@@ -94,14 +96,14 @@ export default function ApplicationNiceCheckoutButton({
   const canChangeVisitTime = Boolean(!disabled && savedId && slotUnavailable && isVisit && visitTime &&
     (reviewStatus === "visit_required" ? verifiedVisitChange : !retryBlocked && !amountChanged));
   const canReviewAgain = resolveCheckout && stored && reviewStatus !== "paid" && reviewStatus !== "canceled" &&
-    (checkingPayment || retryBlocked || amountChanged);
+    (checkingPayment || retryBlocked || amountChanged || !cardPaymentsEnabled);
   const reviewLabel = reviewStatus === "paid" ? "결제 완료"
     : reviewStatus === "canceled" ? "취소됨"
       : checkingPayment || verifiedVisitChange ? stringingCheckoutLabel(reviewStatus)
         : retryBlocked || amountChanged ? "결제 확인 필요"
           : paymentWindow === "unstarted" && reviewStatus === "available" ? "카드 결제 미시도"
             : paymentWindow === "expired" && reviewStatus === "available" ? "이전 결제 기한 만료"
-              : reviewStatus === "available" ? "카드 결제 이어가기 가능"
+              : reviewStatus === "available" ? (cardPaymentsEnabled ? "카드 결제 이어가기 가능" : "카드 결제 대기")
                 : stringingCheckoutLabel(reviewStatus) ?? "조회 전";
 
   useEffect(() => { flowEndRef.current = onPaymentFlowEnd; }, [onPaymentFlowEnd]);
@@ -112,6 +114,7 @@ export default function ApplicationNiceCheckoutButton({
   }, []);
 
   useEffect(() => {
+    if (!cardPaymentsEnabled) return;
     let mounted = true;
     const existing = document.querySelector(`script[src="${NICEPAY_SCRIPT_SRC}"]`) as HTMLScriptElement | null;
     const markReady = () => {
@@ -132,7 +135,7 @@ export default function ApplicationNiceCheckoutButton({
       script.removeEventListener("load", markReady);
       script.removeEventListener("error", markFailed);
     };
-  }, []);
+  }, [cardPaymentsEnabled]);
 
   useEffect(() => {
     if (previousApplicationId.current && previousApplicationId.current !== applicationId) {
@@ -165,7 +168,7 @@ export default function ApplicationNiceCheckoutButton({
   };
   const handleClick = async (reviewAgain = false) => {
     const reviewing = Boolean(resolveCheckout && (!savedId || reviewAgain));
-    if (busy.current || disabled || (!reviewing && (!scriptReady || retryBlocked || amountChanged || terminal || slotUnavailable ||
+    if (busy.current || disabled || (!reviewing && (!cardPaymentsEnabled || !scriptReady || retryBlocked || amountChanged || terminal || slotUnavailable ||
         (!resolveCheckout && payableAmount <= 0)))) return;
     if (isCheckoutCurrent && !isCheckoutCurrent()) return;
     const request = new AbortController();
@@ -255,8 +258,11 @@ export default function ApplicationNiceCheckoutButton({
     } catch (error) {
       if (request.signal.aborted) return;
       if (attemptId || (reviewing && savedId)) setRetryBlocked(true);
-      setMessage(error instanceof Error && error.message === "APPLICATION_ACCESS_REQUIRED"
-        ? PAYMENT_MESSAGES.APPLICATION_ACCESS_REQUIRED : PAYMENT_MESSAGES.PAYMENT_CHECK_REQUIRED);
+      setMessage(reviewing
+        ? error instanceof Error && ["APPLICATION_ACCESS_REQUIRED", "PAYMENT_CHECK_REQUIRED"].includes(error.message)
+          ? stringingPaymentMessage(error.message) : PAYMENT_MESSAGES.APPLICATION_LOOKUP_FAILED
+        : error instanceof Error && error.message === "APPLICATION_ACCESS_REQUIRED"
+          ? PAYMENT_MESSAGES.APPLICATION_ACCESS_REQUIRED : PAYMENT_MESSAGES.PAYMENT_CHECK_REQUIRED);
       finish();
     }
   };
@@ -310,7 +316,7 @@ export default function ApplicationNiceCheckoutButton({
 
   const actions = (
     <div className={resolveCheckout || renderActions ? "flex flex-wrap gap-2 bp-lg:justify-end" : undefined}>
-      {!terminal && !slotUnavailable && (
+      {!terminal && !slotUnavailable && (cardPaymentsEnabled || (resolveCheckout && !stored)) && (
         <Button type="button" onClick={() => handleClick()}
           disabled={disabled || loading || amountChanged || retryBlocked || (!(resolveCheckout && !stored) && !scriptReady) || (!resolveCheckout && payableAmount <= 0)}
           variant="highlight" className="min-h-11 w-full whitespace-normal bp-sm:w-auto">
@@ -341,12 +347,15 @@ export default function ApplicationNiceCheckoutButton({
   const notices = (
     <>
       {disabledReason && <p role="status" className="text-ui-label text-muted-foreground">{disabledReason}</p>}
-      {!disabledReason && !terminal && !slotUnavailable && (!resolveCheckout || stored) && !scriptReady && (
+      {!cardPaymentsEnabled && !disabledReason && !terminal && (!resolveCheckout || stored) && (
+        <p role="status" className="text-ui-label text-muted-foreground">{PAYMENT_MESSAGES.PAYMENT_DISABLED}</p>
+      )}
+      {cardPaymentsEnabled && !disabledReason && !terminal && !slotUnavailable && (!resolveCheckout || stored) && !scriptReady && (
         <p role="status" className="text-ui-label text-muted-foreground">
           {scriptFailed ? "결제창을 불러오지 못했습니다. 네트워크나 콘텐츠 차단 설정을 확인해 주세요." : "카드/간편결제창을 준비 중입니다."}
         </p>
       )}
-      {!message && !retryBlocked && !amountChanged && attemptId && <p className="text-ui-label text-muted-foreground">
+      {cardPaymentsEnabled && !message && !retryBlocked && !amountChanged && attemptId && <p className="text-ui-label text-muted-foreground">
         이전 결제창을 닫았는지 확인해 주세요. 이어가기를 누르면 새 결제창을 준비합니다.
       </p>}
       {message && <p role="status" className="text-ui-label text-foreground break-words">{message}</p>}

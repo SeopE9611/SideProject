@@ -38,7 +38,11 @@ export async function startMemberNiceIntent(owner: string, version: number, sign
     method: "POST", credentials: "include", signal, headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ owner, expectedVersion: version }),
   });
-  if (response.status !== 200 && response.status !== 201) throw new Error("PAYMENT_CHECK_REQUIRED");
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) throw new Error("APPLICATION_ACCESS_REQUIRED");
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.code === "PAYMENT_DISABLED" ? "PAYMENT_DISABLED" : "APPLICATION_LOOKUP_FAILED");
+  }
   const data: IntentState & { started: boolean } = await response.json();
   validateState(data, owner);
   if (data.version < version || data.started !== (response.status === 201) ||
