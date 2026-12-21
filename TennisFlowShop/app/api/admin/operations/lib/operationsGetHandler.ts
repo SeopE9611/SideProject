@@ -1,3 +1,4 @@
+import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import { createPackagePaymentCheckFilter } from "@/app/api/admin/_lib/packagePaymentCheckFilter";
 import {
   normalizeOrderStatus,
@@ -13,15 +14,19 @@ import { requireAdmin } from "@/lib/admin.guard";
 import { ADMIN_EXPENSIVE_ENDPOINT_POLICIES } from "@/lib/admin/adminEndpointCostPolicy";
 import { enforceAdminRateLimit } from "@/lib/admin/adminRateLimit";
 import { isApplicationEligibleForLinkedStage } from "@/lib/admin/linked-flow-stage";
-import { inferNextActionForOperationItem } from "@/lib/admin/next-action-guidance";
+import { inferNextActionForOperationItem, isRentalDueSoon } from "@/lib/admin/next-action-guidance";
 import { getNiceStringingPaymentLabel, isStandaloneNiceStringing, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
 import { getAdminOrderPaymentState } from "@/lib/admin/order-payment-display";
 import {
   countOperationSignalGroups,
+  countOperationWorkStages,
+  isOperationWorkStage,
   matchesOperationsQuickView,
 } from "@/lib/admin/operations-group-classification";
 import { getRefundBankLabel } from "@/lib/cancel-request/refund-account";
 import { getOrderStatusLabelForDisplay, isVisitPickupOrder } from "@/lib/order-shipping";
+import { labelOrderStatus, labelStringingStatus } from "@/lib/admin/status-labels";
+import { hasRentalStringingService } from "@/lib/rental-stringing-flow";
 import { needsOrderCancelFinalization } from "@/lib/orders/cancel-finalization";
 import { classifyPortfolioDemoData } from "@/lib/portfolio-demo/data-kind.server";
 import { getVerifiedPortfolioDemoTourContext } from "@/lib/portfolio-demo/tour.server";
@@ -898,6 +903,7 @@ function parseWarnSort(v: string | null): AdminOperationsWarnSort {
 }
 
 function parseQuickView(v: string | null): AdminOperationsQuickView {
+  if (isOperationWorkStage(v)) return v;
   if (
     v === "today" ||
     v === "cancelRequests" ||
@@ -1497,6 +1503,7 @@ export async function handleAdminOperationsGet(
         guestName: 1,
         guestEmail: 1,
         cancelRequest: 1,
+        collectionMethod: 1,
         shippingInfo: 1,
         userId: 1,
         isDemoData: 1,
@@ -1567,6 +1574,10 @@ export async function handleAdminOperationsGet(
 
   // 주문 아이템에서 '라켓 포함 여부'를 미리 계산해두면,
   // 신청서가 주문에 연결된 경우에도(Flow 2 vs 5) 정확히 판정가능
+  const orderProvidesInboundRacket = new Set(
+    rawOrders.filter((order) => asDocArray(order.items).some((item) => item.kind === "racket"))
+      .map((order) => String(order._id)),
+  );
   const orderHasRacket = new Map<string, boolean>();
   for (const o of rawOrders) {
     orderHasRacket.set(String(o?._id), hasRacketItems(o?.items));
@@ -1888,6 +1899,15 @@ export async function handleAdminOperationsGet(
           }
         : null,
     });
+    const paymentConfirmed = paymentState.kind === "paid" || paymentState.kind === "not_required";
+    const dispatchPreparing =
+      paymentConfirmed &&
+      labelOrderStatus(getString(o.status) ?? undefined) === "배송준비중" &&
+      Boolean(shippingMethod) &&
+      !isVisitPickupOrder(shippingMethod) &&
+      !hasOutboundTracking &&
+      !needsStringingApplication &&
+      (!appId || isStringingCompletedStatus(appById.get(appId)?.status));
     const canSyncNicePayment =
       paymentProvider === "nicepay" &&
       Boolean(paymentTid) &&
@@ -1931,6 +1951,7 @@ export async function handleAdminOperationsGet(
       },
 
       canSyncNicePayment,
+      workStageFacts: { paymentConfirmed, dispatchPreparing },
       amount: totalPrice ?? 0,
       shippingMethod,
 
@@ -2077,6 +2098,30 @@ export async function handleAdminOperationsGet(
     const reviewLevel: AdminOperationReviewLevel =
       reviewActionReasons.length > 0 ? "action" : reviewInfoReasons.length > 0 ? "info" : "none";
 
+    const storedStatus = getString(a.status);
+    const normalizedWorkStatus = storedStatus ? labelStringingStatus(storedStatus) : null;
+    const stringingState = normalizedWorkStatus === "검토 중" || normalizedWorkStatus === "검토중"
+      ? "review"
+      : normalizedWorkStatus === "접수완료" || normalizedWorkStatus === "작업 대기"
+        ? "waiting"
+        : normalizedWorkStatus === "작업 중"
+          ? "working"
+          : isStringingCompletedStatus(storedStatus) ? "completed" : undefined;
+    const shippingInfo = asDoc(a.shippingInfo);
+    const collectionMethod = normalizeCollection(a.collectionMethod ?? shippingInfo?.collectionMethod);
+    const racketProvided = Boolean(
+      linkedRentalId || (linkedOrderId && orderProvidesInboundRacket.has(linkedOrderId)),
+    );
+    const inbound = racketProvided ? "provided"
+      : collectionMethod === "visit" ? "visit"
+      : collectionMethod === "self_ship" && getString(asDoc(shippingInfo?.selfShip)?.trackingNo)?.trim()
+        ? "selfShipTracked" : "unverified";
+    const paymentConfirmed =
+      !workPaymentCheckRequired &&
+      !a.orderId &&
+      !a.rentalId &&
+      !/^(order|rental):/.test(paymentSource.trim()) &&
+      (a.packageApplied === true || paymentDerived.paymentLabel === "결제완료");
     const shippingFollowupRequired = !workPaymentCheckRequired && needsStringingShippingFollowup(a);
     const stringingShippingPendingReason = "교체완료 상태지만 배송/반송 운송장 정보가 없습니다.";
     const stringingShippingNextAction = "배송/반송 운송장 등록 여부를 확인하세요.";
@@ -2104,6 +2149,13 @@ export async function handleAdminOperationsGet(
       statusLabel: String(a?.status ?? "접수완료"),
       paymentLabel: paymentDerived.paymentLabel,
       paymentNeedsCheck: isStandaloneNiceStringing(a) ? workPaymentCheckRequired : undefined,
+      workStageFacts: {
+        paymentConfirmed,
+        stringingState,
+        inbound,
+        blocked: ["취소", "환불", "결제취소", "환불완료", "결제실패", "부분취소"].includes(paymentDerived.paymentLabel) ||
+          isStringingPaymentCancelled(getString(a.paymentStatus)),
+      },
       amount,
       amountNote,
       amountReference: amount === 0 && serviceFeeBefore > 0 ? serviceFeeBefore : undefined,
@@ -2275,6 +2327,17 @@ export async function handleAdminOperationsGet(
       hasOutboundTracking,
       rentalDueAt,
       depositRefundedAt,
+      workStageFacts: {
+        paymentConfirmed: rentalPaymentMeta.label === "결제완료",
+        rentalHandoffPending:
+          rentalStatusLabel === "인도 대기" &&
+          rentalPaymentMeta.label === "결제완료" &&
+          (!(hasRentalStringingService(r) || appId) ||
+            isStringingCompletedStatus(linkedApplication?.status)),
+        rentalReturnDue: rentalStatusLabel === "대여중" && isRentalDueSoon(rentalDueAt) === true,
+        depositRefundPending: needsDepositRefund,
+        blocked: ["취소", "환불", "결제취소", "환불완료", "결제실패", "부분취소"].includes(rentalPaymentMeta.label),
+      },
       cancel,
       ...inferNextActionForOperationItem({
         kind: "rental",
@@ -2427,6 +2490,11 @@ export async function handleAdminOperationsGet(
       : [...cancelFinalizationSignal, ...buildItemSignals(item)];
     return {
       ...item,
+      workStageFacts: {
+        ...item.workStageFacts,
+        cancelFollowup: isCancelProcessingItem(item) || item.needsCancelFinalization === true,
+        blocked: isTerminal || item.workStageFacts?.blocked === true,
+      },
       signals,
       primarySignal: pickPrimarySignal(signals),
       nextAction: isTerminal ? "후속 조치 없음" : item.nextAction,
@@ -2526,6 +2594,7 @@ export async function handleAdminOperationsGet(
     todayRepresentativeTasks: allGroups.length,
   };
   const operationSignalCounts = countOperationSignalGroups(allGroups);
+  const operationWorkStageCounts = countOperationWorkStages(allGroups);
 
   groups = allGroups;
 
@@ -2572,6 +2641,7 @@ export async function handleAdminOperationsGet(
       groups: pagedGroups,
       operationGroupCounts,
       operationSignalCounts,
+      operationWorkStageCounts,
       pagination: {
         page,
         pageSize,

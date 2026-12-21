@@ -3,6 +3,8 @@ import type {
   AdminOperationsGroup,
   AdminOperationsQuickView,
   OperationSignalCounts,
+  OperationWorkStage,
+  OperationWorkStageCounts,
 } from "@/types/admin/operations";
 
 type OperationGroupLike = Pick<
@@ -152,10 +154,109 @@ export function hasLinkedReviewIssue(group: OperationGroupLike) {
   return Boolean(group.linkedFlowStatusIssue);
 }
 
+export const OPERATION_WORK_STAGE_LABELS = {
+  intakeReview: "주문·교체 신청 접수 확인",
+  inboundCheck: "발송 라켓 입고 확인",
+  stringingWaiting: "교체 작업 대기",
+  stringingWorking: "교체 작업 진행 중",
+  dispatchPreparing: "배송·반송 준비",
+  rentalHandoff: "대여 인도 준비",
+  rentalReturnDue: "대여 반납 임박·연체",
+  depositRefund: "보증금 환불 확인",
+  cancelFollowup: "결제 취소 후처리 확인",
+  otherReview: "기타 확인 필요",
+} satisfies Record<OperationWorkStage, string>;
+
+export function isOperationWorkStage(value: string | null): value is OperationWorkStage {
+  return value !== null && Object.prototype.hasOwnProperty.call(OPERATION_WORK_STAGE_LABELS, value);
+}
+
+function classifyOperationWorkStages(group: OperationGroupLike): Set<OperationWorkStage> {
+  const stages = new Set<OperationWorkStage>();
+  const { items } = group;
+  if (items.some((item) => item.workStageFacts?.cancelFollowup)) stages.add("cancelFollowup");
+
+  const hasBlockingIssue =
+    isCancelRequestedGroup(group) ||
+    stages.has("cancelFollowup") ||
+    group.linkedFlowStatusIssue?.severity === "warning";
+  if (!hasBlockingIssue) {
+    for (const item of items) {
+      const facts = item.workStageFacts;
+      if (!facts || facts.blocked) continue;
+
+      if (facts.depositRefundPending) stages.add("depositRefund");
+      if (facts.rentalReturnDue) stages.add("rentalReturnDue");
+      if (facts.rentalHandoffPending) stages.add("rentalHandoff");
+      if (facts.dispatchPreparing) stages.add("dispatchPreparing");
+
+      if (item.kind === "order" && facts.paymentConfirmed && item.needsStringingApplication) {
+        stages.add("intakeReview");
+      }
+      if (item.kind !== "stringing_application") continue;
+
+      const anchor = item.related
+        ? items.find(({ id, kind }) => id === item.related?.id && kind === item.related?.kind)
+        : undefined;
+      const paymentConfirmed = item.related
+        ? anchor?.workStageFacts?.paymentConfirmed && !anchor.workStageFacts.blocked
+        : !item.isIntegrated && facts.paymentConfirmed;
+      if (!paymentConfirmed || item.paymentNeedsCheck) continue;
+
+      if (facts.stringingState === "working") {
+        stages.add("stringingWorking");
+      } else if (facts.stringingState === "review" || facts.stringingState === "waiting") {
+        if (facts.inbound === "selfShipTracked") stages.add("inboundCheck");
+        if (facts.stringingState === "review") stages.add("intakeReview");
+        if (facts.stringingState === "waiting" && facts.inbound === "provided") {
+          stages.add("stringingWaiting");
+        }
+      } else if (facts.stringingState === "completed" && item.shippingFollowupRequired) {
+        stages.add("dispatchPreparing");
+      }
+    }
+  }
+
+  if (
+    stages.size === 0 &&
+    !isCancelRequestedGroup(group) &&
+    !hasPaymentCheckNeeded(group) &&
+    !hasShippingMissing(group) &&
+    !hasRentalDue(group) &&
+    !hasLinkedReviewIssue(group) &&
+    !items.some((item) => item.kind === "package_purchase")
+  ) {
+    stages.add("otherReview");
+  }
+
+  return stages;
+}
+
+export function countOperationWorkStages(groups: OperationGroupLike[]): OperationWorkStageCounts {
+  const counts: OperationWorkStageCounts = {
+    intakeReview: 0,
+    inboundCheck: 0,
+    stringingWaiting: 0,
+    stringingWorking: 0,
+    dispatchPreparing: 0,
+    rentalHandoff: 0,
+    rentalReturnDue: 0,
+    depositRefund: 0,
+    cancelFollowup: 0,
+    otherReview: 0,
+  };
+  for (const group of groups) {
+    for (const stage of classifyOperationWorkStages(group)) counts[stage] += 1;
+  }
+  return counts;
+}
+
 export function matchesOperationsQuickView(
   group: OperationGroupLike,
   view: AdminOperationsQuickView,
 ) {
+  if (isOperationWorkStage(view)) return classifyOperationWorkStages(group).has(view);
+
   switch (view) {
     case "today":
       return isTodayQueueGroup(group);

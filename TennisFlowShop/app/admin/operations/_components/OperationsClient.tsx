@@ -57,6 +57,8 @@ import {
   hasRentalDue,
   hasShippingMissing,
   matchesOperationsQuickView,
+  isOperationWorkStage,
+  OPERATION_WORK_STAGE_LABELS,
 } from "@/lib/admin/operations-group-classification";
 import { buildQueryString } from "@/lib/admin/urlQuerySync";
 import {
@@ -308,6 +310,14 @@ const QUICK_VIEWS: Array<{
   },
 ];
 
+const WORK_STAGE_VIEWS = Object.entries(OPERATION_WORK_STAGE_LABELS);
+const PRIMARY_QUICK_VIEWS = QUICK_VIEWS.filter(({ key }) => key !== "linkedWork");
+
+function readQuickView(value: string | null): AdminOperationsQuickView {
+  if (isOperationWorkStage(value)) return value;
+  return QUICK_VIEWS.find(({ key }) => key === value)?.key ?? "all";
+}
+
 function appendQuickViewParam(params: URLSearchParams, view: AdminOperationsQuickView) {
   if (view === "all") {
     params.delete("view");
@@ -517,7 +527,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
   const [isFilterScrolled, setIsFilterScrolled] = useState(false);
   const [displayDensity, setDisplayDensity] = useState<"default" | "compact">("default");
   const [activeQuickView, setActiveQuickView] = useState<AdminOperationsQuickView>(
-    () => QUICK_VIEWS.find(({ key }) => key === sp.get("view"))?.key ?? "all",
+    () => readQuickView(sp.get("view")),
   );
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [isRefreshingList, setIsRefreshingList] = useState(false);
@@ -564,7 +574,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
     setWarnFilter(filters.warnFilter);
     setWarnSort(filters.warnSort);
     setPage(filters.page);
-    setActiveQuickView(QUICK_VIEWS.find(({ key }) => key === sp.get("view"))?.key ?? "all");
+    setActiveQuickView(readQuickView(sp.get("view")));
   }, [sp]);
 
   useEffect(() => {
@@ -871,10 +881,9 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
     if (warnSort !== "default") count += 1;
     return count;
   }, [flow, integrated, kind, onlyWarn, q, warnFilter, warnSort]);
-  const activeQuickViewMeta = useMemo(
-    () => QUICK_VIEWS.find((view) => view.key === activeQuickView) ?? QUICK_VIEWS[0],
-    [activeQuickView],
-  );
+  const activeQuickViewLabel = isOperationWorkStage(activeQuickView)
+    ? OPERATION_WORK_STAGE_LABELS[activeQuickView]
+    : QUICK_VIEWS.find((view) => view.key === activeQuickView)?.label ?? "전체";
 
   useEffect(() => {
     if (activeFilterCount > 0) {
@@ -1065,7 +1074,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
         <div className="mt-2 space-y-2">
           <AdminFilterBar
             className="bg-card shadow-none"
-            quickFilters={QUICK_VIEWS.map((view) => (
+            quickFilters={PRIMARY_QUICK_VIEWS.map((view) => (
               <Button
                 key={view.key}
                 type="button"
@@ -1081,9 +1090,38 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <p className={adminTypography.panelTitle}>빠른 보기</p>
+                <span className={adminTypography.caption} aria-live="polite">{activeQuickViewLabel}</span>
               </div>
             </div>
           </AdminFilterBar>
+          <details open={isOperationWorkStage(activeQuickView) || activeQuickView === "linkedWork" || undefined}>
+            <summary className="w-fit cursor-pointer rounded-sm px-2 py-1 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+              추가 업무 필터
+            </summary>
+            <div className="flex flex-wrap gap-2 px-2 py-2">
+              {WORK_STAGE_VIEWS.map(([key, label]) => isOperationWorkStage(key) && (
+                <Button
+                  key={key}
+                  type="button"
+                  size="sm"
+                  variant={activeQuickView === key ? "default" : "outline"}
+                  aria-pressed={activeQuickView === key}
+                  onClick={() => applyQuickView(key)}
+                >
+                  {label}
+                </Button>
+              ))}
+              <Button
+                type="button"
+                size="sm"
+                variant={activeQuickView === "linkedWork" ? "default" : "outline"}
+                aria-pressed={activeQuickView === "linkedWork"}
+                onClick={() => applyQuickView("linkedWork")}
+              >
+                연결된 업무
+              </Button>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -1413,7 +1451,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
       <AdminListTable
         title="업무 목록"
         viewLabel={
-          activePresetKey ? PRESET_CONFIG[activePresetKey].label : activeQuickViewMeta.label
+          activePresetKey ? PRESET_CONFIG[activePresetKey].label : activeQuickViewLabel
         }
         resultLabel={
           typeof totalGroups === "number"

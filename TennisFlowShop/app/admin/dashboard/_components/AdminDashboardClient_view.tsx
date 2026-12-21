@@ -8,6 +8,7 @@ import AdminPageShell from "@/components/admin/AdminPageShell";
 import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
 import AsyncState from "@/components/system/AsyncState";
 import { Button } from "@/components/ui/button";
+import { isOperationWorkStage, OPERATION_WORK_STAGE_LABELS } from "@/lib/admin/operations-group-classification";
 import { formatAdminKRW, formatAdminNumber } from "@/lib/admin/formatters";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import { cn } from "@/lib/utils";
@@ -29,30 +30,53 @@ function quickViewHref(view: Exclude<AdminOperationsQuickView, "all">) {
   return `${OPERATIONS_HREF}?view=${view}`;
 }
 
+type TaskItem = { label: string; href: string; count?: number; attention?: boolean };
+
 function TaskList({
   items,
   loading,
   failed,
 }: {
-  items: { label: string; href: string; count?: number }[];
+  items: TaskItem[];
   loading: boolean;
   failed: boolean;
 }) {
   return (
     <ul className="divide-y divide-border">
-      {items.map(({ label, href, count }) => (
-        <li key={label}>
-          <Link
-            href={href}
-            className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-sm px-4 py-2 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <span className={adminTypography.bodyStrong}>{label}</span>
-            <span className={adminTypography.numeric}>
-              {failed ? "조회 실패" : loading ? "조회 중" : count === undefined ? "미조회" : `${formatAdminNumber(count)}건`}
-            </span>
-          </Link>
-        </li>
-      ))}
+      {items.map(({ label, href, count, attention }) => {
+        const hasWork = !failed && !loading && count !== undefined && count > 0;
+        const needsAttention = hasWork && attention;
+
+        return (
+          <li key={label}>
+            <Link
+              href={href}
+              className={cn(
+                "flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-sm px-4 py-2 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                needsAttention && "bg-warning/5",
+              )}
+            >
+              <span className={cn(
+                "min-w-0 break-keep [overflow-wrap:anywhere]",
+                hasWork ? adminTypography.bodyStrong : "text-sm text-muted-foreground",
+              )}>
+                {label}
+                {needsAttention && (
+                  <span className="ml-2 whitespace-nowrap text-xs font-medium text-foreground/80">
+                    우선 확인
+                  </span>
+                )}
+              </span>
+              <span className="ml-auto flex flex-wrap items-center gap-x-3">
+                <span className={cn(hasWork ? adminTypography.numeric : adminTypography.caption, needsAttention && "font-bold")}>
+                  {failed ? "조회 실패" : loading ? "조회 중" : count === undefined ? "미조회" : `${formatAdminNumber(count)}건`}
+                </span>
+                <span aria-hidden="true" className="text-xs text-muted-foreground">목록 보기</span>
+              </span>
+            </Link>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -72,6 +96,30 @@ export default function AdminDashboardClientView() {
   const signals = operations.data?.operationSignalCounts;
   const groups = operations.data?.operationGroupCounts;
   const countsState = { loading: operations.isLoading, failed: Boolean(operations.error) };
+  const stageCounts = operations.data?.operationWorkStageCounts;
+  const tasks: TaskItem[] = [
+    { label: "취소 요청·PG 취소 확인", count: signals?.cancelRequests, href: quickViewHref("cancelRequests"), attention: true },
+    { label: "결제·입금 확인", count: signals?.paymentCheck, href: quickViewHref("paymentCheck"), attention: true },
+    { label: "연결 문서 오류 확인", count: signals?.linkedReview, href: quickViewHref("linkedIssues"), attention: true },
+    { label: "패키지 결제·활성화 확인", count: groups?.packageRepresentativeRows, href: `${OPERATIONS_HREF}?kind=package_purchase` },
+    ...Object.entries(OPERATION_WORK_STAGE_LABELS).flatMap(([key, label]) =>
+      isOperationWorkStage(key) ? [{
+        label,
+        href: quickViewHref(key),
+        count: stageCounts?.[key],
+        attention: key === "cancelFollowup" || key === "rentalReturnDue",
+      }] : [],
+    ),
+    { label: "배송·반송 정보 확인", count: signals?.shippingMissing, href: quickViewHref("shippingMissing") },
+    { label: "반납·보증금 관련 업무 전체", count: signals?.rentalDue, href: quickViewHref("rentalDue") },
+  ];
+  const showCounts = !countsState.failed && !countsState.loading;
+  const activeTasks = showCounts
+    ? tasks.filter((task) => (task.count ?? 0) > 0)
+      .sort((a, b) => Number(Boolean(b.attention)) - Number(Boolean(a.attention)))
+    : [];
+  const emptyTasks = showCounts ? tasks.filter((task) => task.count === 0) : [];
+  const unresolvedTasks = showCounts ? tasks.filter((task) => task.count === undefined) : tasks;
   const data = metrics.data;
   const revenueItems = data ? [
     { label: "상품 주문", ...data.kpi.orders },
@@ -104,7 +152,7 @@ export default function AdminDashboardClientView() {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div>
             <h2 id="dashboard-tasks" className={adminTypography.sectionTitle}>오늘 할 일</h2>
-            <p className={adminTypography.caption}>이전 미처리 업무를 포함합니다. 한 업무가 여러 항목에 해당할 수 있습니다.</p>
+            <p className={adminTypography.caption}>이전 미처리 업무를 포함하며, 한 업무가 여러 항목에 표시될 수 있습니다.</p>
           </div>
           <Button asChild size="sm">
             <Link href={OPERATIONS_HREF}>
@@ -112,28 +160,16 @@ export default function AdminDashboardClientView() {
             </Link>
           </Button>
         </div>
-        <TaskList
-          {...countsState}
-          items={[
-            { label: "배송·반송 정보 확인", count: signals?.shippingMissing, href: quickViewHref("shippingMissing") },
-            { label: "대여 반납·연체 및 보증금 확인", count: signals?.rentalDue, href: quickViewHref("rentalDue") },
-          ]}
-        />
-      </section>
-
-      <section className={adminSurface.card} aria-labelledby="dashboard-priority">
-        <h2 id="dashboard-priority" className={cn(adminTypography.sectionTitle, "border-b border-border px-4 py-3")}>
-          결제·취소 및 긴급 확인
-        </h2>
-        <TaskList
-          {...countsState}
-          items={[
-            { label: "취소 요청·PG 취소 확인", count: signals?.cancelRequests, href: quickViewHref("cancelRequests") },
-            { label: "결제·입금 확인", count: signals?.paymentCheck, href: quickViewHref("paymentCheck") },
-            { label: "패키지 결제·활성화 확인", count: groups?.packageRepresentativeRows, href: `${OPERATIONS_HREF}?kind=package_purchase` },
-            { label: "연결 문서 오류 확인", count: signals?.linkedReview, href: quickViewHref("linkedIssues") },
-          ]}
-        />
+        <TaskList {...countsState} items={activeTasks} />
+        <TaskList {...countsState} items={unresolvedTasks} />
+        {emptyTasks.length > 0 && (
+          <details className="border-t border-border">
+            <summary className="cursor-pointer rounded-sm px-4 py-2 text-sm text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+              0건 업무 보기
+            </summary>
+            <TaskList {...countsState} items={emptyTasks} />
+          </details>
+        )}
       </section>
 
       <section className={cn(adminSurface.card, "space-y-3 p-4")} aria-labelledby="dashboard-ongoing">
@@ -151,6 +187,24 @@ export default function AdminDashboardClientView() {
             </Button>
           ))}
         </div>
+      </section>
+
+      <section className={cn(adminSurface.card, "space-y-3 p-4")} aria-labelledby="dashboard-completed">
+        <h2 id="dashboard-completed" className={adminTypography.sectionTitle}>완료 내역 조회</h2>
+        <ul className="space-y-2 text-sm">
+          <li>
+            <Link href="/admin/orders" className="font-medium underline underline-offset-4">주문 결제·배송 완료</Link>
+            <span className="ml-2 text-muted-foreground">상세 필터에서 결제완료 또는 배송완료 선택</span>
+          </li>
+          <li>
+            <Link href="/admin/orders?preset=stringing" className="font-medium underline underline-offset-4">교체서비스 완료 내역</Link>
+            <span className="ml-2 text-muted-foreground">교체서비스 주문 목록에서 신청 상태 확인</span>
+          </li>
+          <li>
+            <Link href="/admin/rentals?status=returned" className="font-medium underline underline-offset-4">대여 반납완료</Link>
+            <Link href="/admin/rentals?pay=paid" className="ml-3 font-medium underline underline-offset-4">대여 결제완료</Link>
+          </li>
+        </ul>
       </section>
 
       <section className="space-y-3" aria-labelledby="dashboard-metrics">

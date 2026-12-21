@@ -19,13 +19,10 @@ async function importOperationsClassification() {
 test("Dashboard 문서 신호 합계는 대표 업무 수와 구분한다", () => {
   const dashboard = read("app/admin/dashboard/_components/AdminDashboardClient_view.tsx");
 
-  assert.match(dashboard, /title="우선 확인 신호"/);
-  assert.doesNotMatch(dashboard, /title="긴급 확인"/);
-  assert.match(dashboard, /문서별 신호는 같은 대표 업무에 중복될 수 있으며/);
-  assert.match(
-    dashboard,
-    /data\.kpi\.queue\.cancelRequests \+ data\.kpi\.queue\.paymentPending24h \+ data\.kpi\.queue\.rentalOverdue/,
-  );
+  assert.match(dashboard, /groups\.totalRepresentativeTasks/);
+  assert.match(dashboard, /한 업무가 여러 항목에 표시될 수 있습니다/);
+  assert.match(dashboard, /operations\.data\?\.operationWorkStageCounts/);
+  assert.doesNotMatch(dashboard, /data\.kpi\.queue\.cancelRequests\s*\+/);
 });
 
 test("Operations 데이터 오류는 warn signal을 가진 대표 그룹으로 집계한다", () => {
@@ -34,7 +31,7 @@ test("Operations 데이터 오류는 warn signal을 가진 대표 그룹으로 �
 
   assert.match(handler, /group\.signals\.some\(\(signal\) => signal\.level === "warn"\)/);
   assert.match(handler, /if \(isGroupWarn\(group\)\) acc\.dataIssue \+= 1/);
-  assert.match(client, /dataIssue: "데이터 오류"/);
+  assert.match(client, /warn: "데이터 오류"/);
   assert.doesNotMatch(client, /dailyTodoLabels:\s*\{[\s\S]*?urgent: "긴급"/);
 });
 
@@ -169,7 +166,7 @@ test("완료 교체서비스의 모든 방문수령 필드는 배송 후속 대�
   assert.match(handler, /shippingInfo\?\.deliveryMethod/);
   assert.match(handler, /shippingInfo\?\.pickupMethod/);
   assert.match(handler, /shippingInfo\?\.servicePickupMethod/);
-  assert.match(handler, /if \(item\.shippingFollowupRequired\) return false/);
+  assert.match(handler, /if \(item\.shippingFollowupRequired \|\| item\.paymentNeedsCheck\) return false/);
 });
 
 test("반납완료 대여는 보증금 환불 완료 여부에 따라 대표 업무를 분류한다", () => {
@@ -180,4 +177,87 @@ test("반납완료 대여는 보증금 환불 완료 여부에 따라 대표 업
   assert.match(counts, /depositRefundedAt: \{ \$exists: false \}/);
   assert.match(handler, /if \(!isRentalReturnedStatus\(item\.statusLabel\)\) return false/);
   assert.match(handler, /return Boolean\(item\.depositRefundedAt\)/);
+});
+
+test("업무 단계 필터는 대표 그룹을 중복 합산하지 않고 미분류 집합을 조회한다", async () => {
+  const { countOperationWorkStages, matchesOperationsQuickView, OPERATION_WORK_STAGE_LABELS } =
+    await importOperationsClassification();
+  const order = {
+    id: "order",
+    kind: "order",
+    statusLabel: "결제완료",
+    workStageFacts: { paymentConfirmed: true },
+  };
+  const application = (facts, overrides = {}) => ({
+    id: "app",
+    kind: "stringing_application",
+    statusLabel: "접수완료",
+    workStageFacts: facts,
+    ...overrides,
+  });
+  const linked = (facts) => application(facts, {
+    related: { kind: "order", id: order.id },
+    isIntegrated: true,
+  });
+  const group = (...items) => ({ items });
+  const cases = [
+    [group(order, linked({ stringingState: "review", inbound: "visit" })), ["intakeReview"]],
+    [group(order, linked({ stringingState: "waiting", inbound: "selfShipTracked" })), ["inboundCheck"]],
+    [group(order, linked({ stringingState: "waiting", inbound: "provided" })), ["stringingWaiting"]],
+    [group(order, linked({ stringingState: "waiting", inbound: "visit" })), ["otherReview"]],
+    [group(application({ stringingState: "review", paymentConfirmed: true, inbound: "visit" })), ["intakeReview"]],
+    [group(application({ stringingState: "completed", paymentConfirmed: true, inbound: "visit" })), ["otherReview"]],
+    [group({ ...order, needsStringingApplication: true }), ["intakeReview"]],
+    [group(application({ stringingState: "working", paymentConfirmed: true })), ["stringingWorking"]],
+    [group(
+      order,
+      linked({ stringingState: "working" }),
+      { ...linked({ stringingState: "working" }), id: "app-2" },
+    ), ["stringingWorking"]],
+    [group(application({ stringingState: "completed", paymentConfirmed: true }, {
+      shippingFollowupRequired: true,
+    })), ["dispatchPreparing"]],
+    [group({ ...order, workStageFacts: { paymentConfirmed: true, dispatchPreparing: true } }), ["dispatchPreparing"]],
+    [group(application({ stringingState: "working", paymentConfirmed: true }, {
+      paymentNeedsCheck: true,
+    })), []],
+    [group({ ...order, paymentNeedsCheck: true, workStageFacts: { paymentConfirmed: false } },
+      linked({ stringingState: "review", inbound: "visit" })), []],
+    [group(application({ stringingState: "waiting", paymentConfirmed: true, inbound: "unverified" }, {
+      isIntegrated: true,
+    })), ["otherReview"]],
+    [group({ kind: "rental", statusLabel: "인도 대기", workStageFacts: { rentalHandoffPending: true } }), ["rentalHandoff"]],
+    [group(
+      { id: "rental", kind: "rental", statusLabel: "인도 대기", workStageFacts: { paymentConfirmed: true } },
+      application({ stringingState: "waiting", inbound: "provided" }, {
+        related: { kind: "rental", id: "rental" },
+        isIntegrated: true,
+      }),
+    ), ["stringingWaiting"]],
+    [group({ kind: "rental", statusLabel: "대여중", workStageFacts: { rentalReturnDue: true } }), ["rentalReturnDue"]],
+    [group({ kind: "rental", statusLabel: "반납완료", workStageFacts: { depositRefundPending: true } }), ["depositRefund"]],
+    [group({ ...order, cancel: { status: "requested" } }, linked({ stringingState: "working" })), []],
+    [group({ ...order, workStageFacts: { cancelFollowup: true, dispatchPreparing: true } }), ["cancelFollowup"]],
+    [group({ ...order, statusLabel: "환불완료", workStageFacts: { blocked: true, dispatchPreparing: true } }), ["otherReview"]],
+    [group({ kind: "package_purchase", statusLabel: "주문접수" }), []],
+    [group(order, linked({ stringingState: "review", inbound: "selfShipTracked" })), ["inboundCheck", "intakeReview"]],
+  ];
+  const counts = countOperationWorkStages(cases.map(([representative]) => representative));
+  for (const stage of Object.keys(OPERATION_WORK_STAGE_LABELS)) {
+    for (const [representative, expected] of cases) {
+      assert.equal(matchesOperationsQuickView(representative, stage), expected.includes(stage), stage);
+    }
+    assert.equal(counts[stage], cases.filter(([, expected]) => expected.includes(stage)).length, stage);
+  }
+});
+
+test("신규 업무 단계는 저장 근거를 사용하고 같은 집합에서 집계와 목록을 만든다", () => {
+  const handler = read("app/api/admin/operations/lib/operationsGetHandler.ts");
+  assert.match(handler, /isOperationWorkStage\(v\)\) return v/);
+  assert.match(handler, /selfShip\)\?\.trackingNo/);
+  assert.match(handler, /!workPaymentCheckRequired\s*&&/);
+  assert.match(handler, /a\.packageApplied === true \|\| paymentDerived\.paymentLabel === "결제완료"/);
+  assert.match(handler, /isStringingCompletedStatus\(linkedApplication\?\.status\)/);
+  assert.match(handler, /isRentalDueSoon\(rentalDueAt\) === true/);
+  assert.match(handler, /countOperationWorkStages\(allGroups\)[\s\S]*groups\.filter\(\(group\) => matchesOperationsQuickView\(group, view\)\)[\s\S]*groups\.slice\(start, start \+ pageSize\)/);
 });
