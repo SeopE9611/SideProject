@@ -2,12 +2,13 @@ import AdminNavigationShell from "@/components/admin/AdminNavigationShell";
 import PortfolioDemoCustomerReturnButton from "@/components/admin/PortfolioDemoCustomerReturnButton";
 import AccessDenied from "@/components/system/AccessDenied";
 import { isPortfolioDemoReadOnly } from "@/lib/admin/portfolio-demo-readonly.server";
+import { ADMIN_SIDEBAR_PREFERENCE } from "@/lib/admin-nav";
 import { getUserRoleLabel, isAdminRole } from "@/lib/admin/roles";
 import { getCurrentUser } from "@/lib/hooks/get-current-user";
 import { logInfo } from "@/lib/logger";
 import { isPortfolioDemoTourSession } from "@/lib/portfolio-demo/tour.server";
 import type { Metadata } from "next";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
@@ -86,8 +87,11 @@ export default async function AdminLayout({ children }: { children: ReactNode })
     accountName = user.name || user.email;
   }
 
+  const sidebarPreference = (await cookies()).get(ADMIN_SIDEBAR_PREFERENCE)?.value;
+
   return (
     <AdminNavigationShell
+      initialSidebarCollapsed={sidebarPreference === "1" ? true : sidebarPreference === "0" ? false : null}
       accountLabel={accountLabel}
       accountName={accountName}
       storeAction={

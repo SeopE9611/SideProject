@@ -1,3 +1,5 @@
+export const ADMIN_SIDEBAR_PREFERENCE = "admin.sidebar.collapsed";
+
 export function isAdminNavActive(pathname: string, href: string): boolean {
   const path = pathname || "";
 

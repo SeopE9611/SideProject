@@ -66,6 +66,11 @@ html body[data-scroll-locked] {
   padding-right: 0 !important;
 }
 
+/* 관리자 업무 화면이 넘치는 경우 문서에서 가로로 이동할 수 있게 한다. */
+html:has([data-admin-layout]):not([data-scroll-locked]) {
+  overflow-x: auto;
+}
+
 /* 라이트 모드용 CSS 변수 정의 (Premium Monotone) */
 :root {
   /* Page base */

@@ -2,12 +2,12 @@
 
 import { SIDEBAR_SECTIONS, type SidebarBadgeKey } from "@/components/admin/sidebar-navigation";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { isAdminNavActive } from "@/lib/admin-nav";
+import { ADMIN_SIDEBAR_PREFERENCE, isAdminNavActive } from "@/lib/admin-nav";
 import { cn } from "@/lib/utils";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 export type BadgeCounts = Partial<Record<SidebarBadgeKey, number>>;
 
@@ -100,20 +100,32 @@ export function AdminSidebarMenu({ badgeCounts, collapsed = false, onNavigate }:
   );
 }
 
-type Props = { defaultCollapsed?: boolean; badgeCounts?: BadgeCounts };
+type Props = { initialCollapsed: boolean | null; badgeCounts?: BadgeCounts };
 
-export default function AdminSidebar({ defaultCollapsed = false, badgeCounts = {} }: Props) {
-  const [collapsed, setCollapsed] = useState(defaultCollapsed);
+function saveSidebarPreference(collapsed: boolean) {
+  const value = collapsed ? "1" : "0";
+  document.cookie = `${ADMIN_SIDEBAR_PREFERENCE}=${value}; Path=/admin; Max-Age=31536000; SameSite=Lax`;
+  localStorage.setItem(ADMIN_SIDEBAR_PREFERENCE, value);
+}
 
-  useEffect(() => {
-    const saved = localStorage.getItem("admin.sidebar.collapsed");
-    setCollapsed(saved === null ? window.matchMedia("(max-width: 1440px)").matches : saved === "1");
-  }, []);
+export default function AdminSidebar({ initialCollapsed, badgeCounts = {} }: Props) {
+  const [collapsed, setCollapsed] = useState(initialCollapsed ?? false);
+
+  useLayoutEffect(() => {
+    if (initialCollapsed !== null) return;
+
+    const saved = localStorage.getItem(ADMIN_SIDEBAR_PREFERENCE);
+    if (saved === "1" || saved === "0") {
+      const savedCollapsed = saved === "1";
+      setCollapsed(savedCollapsed);
+      saveSidebarPreference(savedCollapsed);
+    }
+  }, [initialCollapsed]);
 
   function toggleCollapsed() {
     const next = !collapsed;
     setCollapsed(next);
-    localStorage.setItem("admin.sidebar.collapsed", next ? "1" : "0");
+    saveSidebarPreference(next);
   }
 
   return (
