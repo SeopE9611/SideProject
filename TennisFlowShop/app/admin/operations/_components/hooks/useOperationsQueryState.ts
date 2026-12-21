@@ -55,19 +55,7 @@ export function buildOperationsViewQueryString(params: Params) {
   });
 }
 
-export function initOperationsStateFromQuery(
-  sp: ReadonlyURLSearchParams,
-  setters: {
-    setQ: (v: string) => void;
-    setKind: (v: "all" | Kind) => void;
-    setFlow: (v: FlowValue) => void;
-    setIntegrated: (v: IntegratedValue) => void;
-    setOnlyWarn: (v: boolean) => void;
-    setWarnFilter: (v: "all" | "warn" | "caution" | "review" | "pending" | "clean") => void;
-    setWarnSort: (v: "default" | "warn_first" | "safe_first") => void;
-    setPage: (v: number) => void;
-  },
-) {
+export function readOperationsStateFromQuery(sp: ReadonlyURLSearchParams): Params {
   const k = (sp.get("kind") as "all" | Kind) ?? "all";
   const f = (sp.get("flow") as FlowValue) ?? "all";
   const i = (sp.get("integrated") as IntegratedValue) ?? "all";
@@ -96,14 +84,16 @@ export function initOperationsStateFromQuery(
     ? warnSort
     : "default";
 
-  setters.setKind(nextKind);
-  setters.setFlow(nextFlow);
-  setters.setIntegrated(nextIntegrated);
-  setters.setQ(query);
-  setters.setOnlyWarn(nextOnlyWarn);
-  setters.setWarnFilter(normalizedWarnFilter);
-  setters.setWarnSort(nextWarnSort);
-  setters.setPage(p);
+  return {
+    kind: nextKind,
+    flow: nextFlow,
+    integrated: nextIntegrated,
+    q: query,
+    onlyWarn: nextOnlyWarn,
+    warnFilter: normalizedWarnFilter,
+    warnSort: nextWarnSort,
+    page: p,
+  };
 }
 
 export function useSyncOperationsQuery(
