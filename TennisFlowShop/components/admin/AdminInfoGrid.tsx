@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
+import { adminTypography } from "@/components/admin/admin-typography";
 import { cn } from "@/lib/utils";
 
 type AdminInfoGridProps = {
@@ -41,15 +41,15 @@ export function AdminInfoItem({
   valueClassName,
 }: AdminInfoItemProps) {
   return (
-    <div className={cn(adminSurface.fieldPanel, className)}>
+    <div className={cn("min-w-0 rounded-md bg-muted/25 px-3 py-2.5 [overflow-wrap:anywhere]", className)}>
       <dt className={cn("flex items-center gap-1.5", adminTypography.metaMuted)}>
         {icon ? <span className="text-muted-foreground">{icon}</span> : null}
         <span>{label}</span>
       </dt>
-      <dd className={cn("mt-1 break-words", adminTypography.body, "font-medium", valueClassName)}>
+      <dd className={cn("mt-1", adminTypography.bodyStrong, valueClassName)}>
         {value ?? "-"}
       </dd>
-      {description ? <p className={cn("mt-1", adminTypography.caption)}>{description}</p> : null}
+      {description ? <dd className={cn("mt-1", adminTypography.caption)}>{description}</dd> : null}
     </div>
   );
 }

@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { adminTypography } from "@/components/admin/admin-typography";
 import {
   AdminSemanticBadge as Badge,
@@ -9,7 +11,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * 테이블에서 “뱃지 과다 노출”로 난잡해지는 문제를 막기 위한 공용 렌더러.
- * - 핵심 뱃지만 inline 노출하고, 나머지는 +N으로 접어서(hover title) 관리자 인지부하를 줄인다.
+ * - 핵심 뱃지만 inline 노출하고, 나머지는 외 N으로 접어서 관리자 인지부하를 줄인다.
  * - 비즈니스 로직(상태/flow 계산)은 각 페이지가 그대로 유지하고, “표시”만 이 컴포넌트가 담당한다.
  */
 export type BadgeItem = {
@@ -36,7 +38,6 @@ export function AdminBadgeRow({ items, maxVisible = 3, className }: Props) {
   // 나머지는 +N으로 접어서 노출(난잡도 감소)
   const hidden = items.slice(maxVisible);
 
-  // 접힌 뱃지들을 title에 요약해두면, Tooltip 없이도 hover로 의미 확인 가능(구조 단순/안정)
   const hiddenTitle = hidden.map((b) => (b.title ? `${b.label} — ${b.title}` : b.label)).join("\n");
 
   return (
@@ -59,18 +60,39 @@ export function AdminBadgeRow({ items, maxVisible = 3, className }: Props) {
       ))}
 
       {hidden.length > 0 && (
-        <Badge
-          // +N에 마우스를 올리면, 접힌 뱃지들의 목록을 확인 가능
-          title={hiddenTitle}
-          className={cn(
-            adminTypography.badgeLabel,
-            "whitespace-nowrap",
-            // overflow 표시는 중립 톤(너무 튀지 않게)
-            "bg-muted text-foreground dark:bg-card",
-          )}
-        >
-          외 {hidden.length}
-        </Badge>
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              title={hiddenTitle}
+              aria-label={`추가 상태 ${hidden.length}개 보기`}
+              className={cn("h-auto min-h-7 px-2 py-0.5 shadow-none", adminTypography.badgeLabel)}
+            >
+              외 {hidden.length}
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent
+            aria-label="추가 상태"
+            align="start"
+            className="max-h-[var(--radix-popover-content-available-height)] max-w-[var(--radix-popover-content-available-width)] overflow-auto p-3"
+          >
+            <ul className="space-y-2">
+              {hidden.map((badge, index) => (
+                <li key={`${badge.label}-${index}`} className="[overflow-wrap:anywhere]">
+                  <Badge tone={badge.tone} variant={badge.variant} className={badge.className} wrap="normal">
+                    {badge.icon}
+                    <span>{badge.label}</span>
+                  </Badge>
+                  {badge.title && (
+                    <p className={cn("mt-0.5", adminTypography.caption)}>{badge.title}</p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </PopoverContent>
+        </Popover>
       )}
     </div>
   );

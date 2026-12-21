@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { adminDataTable } from "@/components/admin/AdminDataTable";
-import { adminTypography } from "@/components/admin/admin-typography";
+import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
 import { cn } from "@/lib/utils";
 
 type AdminListTableProps = {
@@ -35,19 +35,19 @@ export function AdminListTable({
       aria-label={ariaLabel}
       className={cn("overflow-hidden rounded-lg border border-border bg-background", className)}
     >
-      <header className="border-b border-border bg-muted/15 px-4 py-2.5">
-        <div className="flex flex-wrap items-start justify-between gap-2">
+      <header className="border-b border-border bg-card px-3 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-ui-body font-semibold text-foreground">{title}</h2>
-              <span className="text-ui-label font-medium text-primary">{viewLabel}</span>
+              <h2 className="text-ui-body font-semibold text-foreground [overflow-wrap:anywhere]">{title}</h2>
+              <span className="text-ui-label text-muted-foreground">{viewLabel}</span>
             </div>
             {description ? (
               <p className="mt-1 text-ui-label text-muted-foreground">{description}</p>
             ) : null}
           </div>
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-            <p className="shrink-0 text-ui-label font-medium tabular-nums text-muted-foreground">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <p className="text-ui-label font-semibold tabular-nums text-foreground/85">
               {resultLabel}
             </p>
             {headerActions}
@@ -58,7 +58,7 @@ export function AdminListTable({
         role="table"
         aria-label={ariaLabel}
         data-columns-class={columnsClassName}
-        className={cn("min-w-0", contentClassName)}
+        className={cn("min-w-0 overflow-x-auto", contentClassName)}
       >
         {children}
       </div>
@@ -79,7 +79,8 @@ export function AdminListColumnHeader({
     <div
       role="row"
       className={cn(
-        "grid min-h-10 min-w-0 items-center border-b border-border bg-muted/20",
+        "grid min-h-10 min-w-0 items-center border-b border-border",
+        adminSurface.tableHeader,
         adminTypography.tableHeader,
         columnsClassName,
         className,
@@ -120,7 +121,7 @@ export function AdminListRow({
       role="row"
       aria-label={ariaLabel}
       className={cn(
-        "grid min-h-20 min-w-0 items-center border-b border-border transition-[background-color] last:border-b-0 hover:bg-muted/20",
+        "grid min-h-[4.5rem] min-w-0 items-center border-b border-border transition-[background-color] last:border-b-0 hover:bg-muted/20",
         columnsClassName,
         className,
       )}
@@ -143,7 +144,7 @@ export function AdminListCell({
     <div
       role="cell"
       className={cn(
-        "min-w-0 px-4 py-2.5",
+        "min-w-0 px-3 py-2",
         align === "start" && "text-left",
         align === "center" && "text-center [&>*]:mx-auto",
         align === "end" && "text-right [&>*]:ml-auto",
@@ -168,14 +169,14 @@ export function AdminListPrimary({
 }) {
   return (
     <div className={cn("min-w-0 space-y-1", className)}>
-      <div className={cn("line-clamp-2 break-keep", adminTypography.tablePrimary)}>{title}</div>
+      <div className={cn("line-clamp-2 break-keep [overflow-wrap:anywhere]", adminTypography.tablePrimary)}>{title}</div>
       {meta ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-label text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-label text-muted-foreground [overflow-wrap:anywhere]">
           {meta}
         </div>
       ) : null}
       {supporting ? (
-        <div className="line-clamp-2 text-ui-label leading-relaxed text-foreground/80">
+        <div className="line-clamp-2 text-ui-label leading-relaxed text-foreground/80 [overflow-wrap:anywhere]">
           {supporting}
         </div>
       ) : null}
@@ -200,7 +201,7 @@ export function AdminStatusGroup({
     <div className={cn("flex min-w-0 flex-col items-start gap-1", className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">{primary}</div>
       {secondary ? (
-        <div className={cn("line-clamp-2", adminDataTable.secondaryLine)}>{secondary}</div>
+        <div className={cn("line-clamp-2 [overflow-wrap:anywhere]", adminDataTable.secondaryText)}>{secondary}</div>
       ) : null}
       {alert ? (
         <div
@@ -236,5 +237,5 @@ export function AdminMoneyBlock({
 }
 
 export function AdminRowActions({ children }: { children: ReactNode }) {
-  return <div className="flex min-w-0 items-center justify-end gap-1">{children}</div>;
+  return <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">{children}</div>;
 }

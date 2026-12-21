@@ -20,7 +20,7 @@ export const adminDataTable = {
   primaryText: adminTypography.tablePrimary,
   secondaryText: adminTypography.tableSecondary,
   /** 기본 목록 셀은 primary 1줄 + secondary 1줄을 원칙으로 합니다. */
-  cellStack: "min-w-0 space-y-1",
+  cellStack: "min-w-0 space-y-0.5",
   primaryLine: `block truncate ${adminTypography.tablePrimary}`,
   secondaryLine: `block truncate ${adminTypography.tableSecondary}`,
   categoryText: "text-ui-label font-medium text-foreground/75",
