@@ -964,13 +964,13 @@ export default function OrdersClient() {
                   .replace(/\s*\(비회원\)\s*$/, "")
                   .replace(/\s*\(탈퇴한 회원\)\s*$/, "");
 
-                const rowFlowLabel = isLinkedProductOrder
-                  ? "교체서비스 포함"
-                  : order.__type === "stringing_application"
-                    ? order.linkedOrderId
-                      ? "주문 연결 신청서"
-                      : "단독 교체서비스 신청"
-                    : "일반 주문";
+                const rowFlowLabel = isApplication
+                  ? order.linkedOrderId ? "주문 연결 신청서" : "단독 교체서비스 신청"
+                  : isStringingCanceledStatus(linkedApplication?.status)
+                    ? "교체서비스 취소 이력"
+                    : isLinkedProductOrder
+                      ? "교체서비스 포함"
+                      : expectsStringingApplication ? "교체서비스 신청 확인" : "상품 주문";
                 const linkedDocumentHref = linkedDocumentId
                   ? isApplication
                     ? `/admin/orders/${linkedDocumentId}`

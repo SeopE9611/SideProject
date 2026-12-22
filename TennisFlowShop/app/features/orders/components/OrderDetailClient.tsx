@@ -90,7 +90,7 @@ import {
 } from "@/lib/orders/cancel-refund-policy";
 import { getPaymentDisplaySummary } from "@/lib/payments/payment-display";
 import { getCourierDisplayName } from "@/lib/shipping/courier-map";
-import { isOrderConfirmedStatus, isOrderDeliveredStatus } from "@/lib/status/flow-status";
+import { isOrderDeliveredStatus, isOrderTerminalStatus } from "@/lib/status/flow-status";
 import { getCommonApplicationStatusLabel, getCommonOrderStatusLabel } from "@/lib/status-labels/base";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -572,6 +572,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
   const isCanceled = ["취소", "결제취소", "환불", "취소완료", "취소승인", "환불완료"].includes(
     localStatus,
   );
+  const isOrderFulfillmentClosed = isCanceled || isOrderTerminalStatus(localStatus);
   const adminCancelHasTrackingNumber = Boolean(orderDetail?.shippingInfo?.invoice?.trackingNumber);
   const isCancelableByPolicy = isAdminCancelableOrderStatus(localStatus);
   const isForceCancelRequired = isAdminForceCancelRequired(
@@ -625,6 +626,16 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
     expectsStringingApplication ||
     orderDetail.isStringServiceApplied === true ||
     hasActiveLinkedStringingApplication || linkedStringingDisplay.kind !== "none";
+
+  const orderTypeLabel = linkedStringingDisplay.kind === "canceled"
+    ? "교체서비스 취소 이력"
+    : linkedStringingDisplay.kind === "error"
+      ? "교체서비스 연결 확인 필요"
+      : latestLinkedApplication
+        ? "교체서비스 포함"
+        : isLinkedStringingOrder
+          ? "교체서비스 신청 확인"
+          : "일반 주문";
 
   // 관리자 상세에서 “수령/배송(사용자가 체크아웃에서 선택한 값)”을 한눈에 보기 위한 배지
   // - 목록(/admin/orders)에서 쓰는 규칙과 동일한 기준으로 표시한다.
@@ -850,6 +861,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
   const paymentBadgeStatus =
     adminPaymentState.kind === "not_required" ? "결제완료" : orderDetail.paymentStatus;
   const needsShippingInfo =
+    !isOrderFulfillmentClosed &&
     !isShippingManagedByApplication &&
     !isVisitPickup &&
     !hasShippingInfoRegistered;
@@ -864,6 +876,15 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
   const isDispatchPreparation = orderGuide.nextAction === "배송중 처리 필요";
   const isVisitHandoff = orderGuide.nextAction === "방문 수령 완료 처리 필요";
   const needsOrderStatusControl = adminPaymentState.kind !== "not_required" && (isDispatchPreparation || isVisitHandoff);
+  const isCancelProcessing =
+    localStatus === "취소처리중" ||
+    [localStatus, orderDetail.paymentLifecycle?.cancelRequestStatus].some(
+      (status) => getCommonOrderStatusLabel(status) === "취소처리중" ||
+        status === "approved_pending_finalization",
+    );
+  const showCancelProgress = isCancelProcessing || cancelInfo?.status === "requested";
+  const showLinkedShippingAction =
+    !readOnly && !isOrderFulfillmentClosed && linkedStringingDisplay.kind !== "canceled";
   const nextActionGuide: AdminNextActionGuide = isCancelRequested
     ? {
         tone: "urgent",
@@ -881,10 +902,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
           actionLabel: "주문 취소 후처리",
           actionHref: "#admin-order-cancel-controls",
         }
-      : localStatus === "취소처리중" ||
-          [localStatus, orderDetail.paymentLifecycle?.cancelRequestStatus]
-            .some((status) => getCommonOrderStatusLabel(status) === "취소처리중" ||
-              status === "approved_pending_finalization")
+      : isCancelProcessing
         ? {
             tone: "urgent",
             title: "PG 취소 진행 상태 확인",
@@ -892,7 +910,8 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
             actionLabel: "결제 정보 확인",
             actionHref: "#admin-order-payment",
           }
-      : linkedStringingDisplay.kind === "canceled" || linkedStringingDisplay.kind === "error"
+      : linkedStringingDisplay.kind === "error" ||
+          (linkedStringingDisplay.kind === "canceled" && !isOrderFulfillmentClosed)
         ? {
             tone: linkedStringingDisplay.kind === "error" ? "warning" : "info",
             title: linkedStringingDisplay.label,
@@ -919,11 +938,13 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
                     ? "결제 실패 사유와 재결제 필요 여부를 확인하세요."
                     : "결제 반영 여부를 확인한 뒤 다음 처리 단계를 진행하세요.",
           }
-        : isCanceled || isOrderConfirmedStatus(localStatus)
+        : isOrderFulfillmentClosed
           ? {
               tone: "success",
               title: "주문 처리 종료",
               description: "결제 정보와 처리 이력에서 기존 기록을 확인할 수 있습니다.",
+              actionLabel: "처리 이력 보기",
+              actionHref: "#admin-order-history",
             }
           : isOrderDeliveredStatus(localStatus)
             ? {
@@ -968,7 +989,11 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
                 };
   const recommendedActions = [
     { label: "결제 정보 확인", href: "#admin-order-payment", show: true },
-    { label: "배송/수령 정보 확인", href: "#admin-order-shipping", show: true },
+    {
+      label: isOrderFulfillmentClosed ? "배송·수령 기록 보기" : "배송/수령 정보 확인",
+      href: "#admin-order-shipping",
+      show: true,
+    },
     {
       label: "취소 요청 확인",
       href: "#admin-order-cancel",
@@ -1175,7 +1200,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
         <AdminPageHeader
           variant="compact"
           title={`주문 #${shortOrderId} · ${orderDetail.customer.name || "고객명 미등록"}`}
-          description={`주문일시 ${formatDateTime(orderDetail.date)} · ${isLinkedStringingOrder ? "교체서비스 포함" : "일반 주문"}`}
+          description={`주문일시 ${formatDateTime(orderDetail.date)} · ${orderTypeLabel}`}
           actions={
             <>
               <PortfolioDemoDataBadge kind={orderDetail.portfolioDemoDataKind} />
@@ -1279,8 +1304,9 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
             <dt className={adminTypography.caption}>수령 방식</dt>
             <dd className={adminTypography.bodyStrong}>{shippingMethodBadge.label}</dd>
             <dd className={adminTypography.caption}>
-              {isShippingManagedByApplication ? "신청서에서 배송·반송 정보 관리"
-                : hasShippingInfoRegistered ? "배송·수령 정보 등록됨" : "배송·수령 정보 확인 필요"}
+              {isOrderFulfillmentClosed ? "배송·수령 기록 조회"
+                : isShippingManagedByApplication ? "신청서에서 배송·반송 정보 관리"
+                  : hasShippingInfoRegistered ? "배송·수령 정보 등록됨" : "배송·수령 정보 확인 필요"}
             </dd>
           </div>
           {isLinkedStringingOrder && (
@@ -1374,11 +1400,18 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
         {cancelInfo && (
           <div id="admin-order-cancel" className="mb-6">
             <AdminCancelRequestCard
-              className="border-solid border-destructive/40 bg-destructive/10"
-              badgeLabel={cancelInfo.badgeLabel}
-              description={cancelInfo.description}
+              className={cn(
+                "border-solid",
+                showCancelProgress
+                  ? "border-warning/30 bg-warning/5"
+                  : "border-border bg-card",
+                !showCancelProgress && cancelInfo.status === "rejected" &&
+                  "[&>div>div:first-child>p:not(:first-child)]:text-muted-foreground [&>div>div:first-child>p>span]:border-border [&>div>div:first-child>p>span]:bg-muted [&>div>div:first-child>p>span]:text-foreground",
+              )}
+              badgeLabel={isCancelProcessing ? "취소 처리 중" : cancelInfo.badgeLabel}
+              description={isCancelProcessing ? "결제 정보에서 PG 취소 진행 상태를 확인하세요." : cancelInfo.description}
               reasonSummary={cancelInfo.reasonSummary}
-              tone={cancelInfo.tone}
+              tone={showCancelProgress ? "warning" : cancelInfo.tone}
               rightSlot={
                 <div className="rounded-md border border-border/60 bg-background px-3 py-2">
                   <p className="text-ui-label font-medium text-muted-foreground">환불 계좌 정보</p>
@@ -1872,7 +1905,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                   ? "고객 발송·반송 정보"
                   : getOrderDeliveryInfoTitle(orderDetail.shippingInfo)}
               </CardTitle>
-              {!readOnly && !isShippingManagedByApplication && (
+              {!readOnly && !isOrderFulfillmentClosed && !isShippingManagedByApplication && (
                 <div className="flex justify-end">
                   <Button
                     type="button"
@@ -1896,8 +1929,9 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
               )}
               {isShippingManagedByApplication && (
                 <CardDescription>
-                  고객 발송 라켓, 입고 확인, 작업 완료 후 반송 운송장을 교체 작업 기준으로
-                  확인하거나 등록합니다.
+                  {showLinkedShippingAction
+                    ? "고객 발송·입고·반송 정보는 교체서비스 신청에서 관리합니다."
+                    : "교체서비스 신청에서 고객 발송·입고·반송 기록을 확인할 수 있습니다."}
                 </CardDescription>
               )}
             </CardHeader>
@@ -1942,7 +1976,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                           </Link>
                         </Button>
 
-                        {!readOnly && (
+                        {showLinkedShippingAction && (
                           <Button
                             size="sm"
                             className="bg-primary hover:bg-primary/90 text-primary-foreground"
@@ -1960,10 +1994,11 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                         )}
                       </div>
 
-                      <p className="text-ui-label text-foreground/75">
-                        이 영역은 고객 발송 라켓과 작업 완료 후 반송 정보를 확인하거나 등록하는
-                        곳입니다. 주문과 신청서의 진행 상태는 연결 진행 단계에서 함께 변경하세요.
-                      </p>
+                      {showLinkedShippingAction && (
+                        <p className={adminTypography.caption}>
+                          주문과 신청서의 진행 상태는 연결 진행 단계에서 함께 변경하세요.
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
