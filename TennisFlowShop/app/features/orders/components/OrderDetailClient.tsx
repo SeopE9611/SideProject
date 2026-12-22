@@ -859,11 +859,11 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
     paymentInfo: orderDetail.paymentInfo,
     paymentNiceSync: orderDetail.paymentNiceSync,
   });
-  const isDoneLikeStatus = ["완료", "구매확정", "취소", "cancel", "confirmed"].some((token) =>
-    String(localStatus ?? "")
-      .toLowerCase()
-      .includes(token.toLowerCase()),
-  );
+  const showPaymentReview = needsPaymentCheck || orderDetail.paymentLifecycle?.needsPaymentCheck;
+  // Keep the common guide's wording, and route the operator to the control or information it refers to.
+  const isDispatchPreparation = orderGuide.nextAction === "배송중 처리 필요";
+  const isVisitHandoff = orderGuide.nextAction === "방문 수령 완료 처리 필요";
+  const needsOrderStatusControl = adminPaymentState.kind !== "not_required" && (isDispatchPreparation || isVisitHandoff);
   const nextActionGuide: AdminNextActionGuide = isCancelRequested
     ? {
         tone: "urgent",
@@ -900,7 +900,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
             actionLabel: linkedStringingDisplay.applicationId ? "연결 신청서 이력 보기" : undefined,
             actionHref: linkedStringingDisplay.applicationId ? `/admin/applications/stringing/${linkedStringingDisplay.applicationId}` : undefined,
           }
-      : needsPaymentCheck || orderDetail.paymentLifecycle?.needsPaymentCheck
+      : showPaymentReview
         ? {
             tone: "warning",
             title: orderDetail.paymentLifecycle?.needsPaymentCheck
@@ -955,17 +955,17 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
                   actionLabel: "교체 작업 정보 보기",
                   actionHref: "#admin-order-linked",
                 }
-              : orderGuide.stage || isDoneLikeStatus
-                ? {
-                    tone: "success",
-                    title: "처리 이력 확인",
-                    description: "상세 처리 이력과 최근 변경 내역을 확인하세요.",
-                  }
-                : {
-                    tone: "success",
-                    title: "추가 조치 필요 없음",
-                    description: "현재 기준으로 즉시 필요한 선행 조치는 없습니다.",
-                  };
+              : {
+                  tone: "info",
+                  title: adminPaymentState.kind === "not_required"
+                    ? "배송·수령 상태 확인"
+                    : orderGuide.nextAction,
+                  description: needsOrderStatusControl
+                    ? "주문 진행 상태 영역에서 현재 상태를 확인한 뒤 직접 변경할 수 있습니다."
+                    : "배송·수령 정보에서 현재 준비 및 진행 상황을 확인하세요.",
+                  actionLabel: needsOrderStatusControl ? "주문 진행 상태 보기" : "배송·수령 정보 보기",
+                  actionHref: needsOrderStatusControl ? "#admin-order-status-controls" : "#admin-order-shipping",
+                };
   const recommendedActions = [
     { label: "결제 정보 확인", href: "#admin-order-payment", show: true },
     { label: "배송/수령 정보 확인", href: "#admin-order-shipping", show: true },
@@ -1267,6 +1267,13 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                 </Badge>
               )}
             </dd>
+            {showPaymentReview && (
+              <dd className="mt-1">
+                <Link href="#admin-order-payment" className="text-ui-label font-medium underline underline-offset-4">
+                  결제 확인 근거 보기
+                </Link>
+              </dd>
+            )}
           </div>
           <div>
             <dt className={adminTypography.caption}>수령 방식</dt>
@@ -1392,6 +1399,13 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                 </div>
               }
             />
+            {!readOnly && isCancelRequested && localStatus !== "취소" && (
+              <div className="mt-2 flex justify-end">
+                <Button asChild variant="outline" size="sm">
+                  <Link href="#admin-order-cancel-controls">취소 승인·거절 영역으로 이동</Link>
+                </Button>
+              </div>
+            )}
           </div>
         )}
 
@@ -2104,12 +2118,22 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
             </CardHeader>
 
             {orderDetail.paymentLifecycle && (
-              <details className="mx-5 mt-3 rounded-md border border-border">
+              <details
+                open={showPaymentReview || undefined}
+                className="mx-5 mt-3 rounded-md border border-border"
+              >
                 <summary className="cursor-pointer rounded-md px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
                   결제 승인·업무 반영 근거
                 </summary>
                 <PaymentLifecycleSummary view={orderDetail.paymentLifecycle} admin />
               </details>
+            )}
+            {showPaymentReview && !orderDetail.paymentLifecycle?.needsPaymentCheck && (
+              <p className={cn(adminTypography.body, "mx-5 mt-3")}>
+                <Link href="/admin/payments/reconciliation" className="font-medium underline underline-offset-4">
+                  결제 대사 열기
+                </Link>
+              </p>
             )}
 
             {editingPayment ? (
@@ -2327,7 +2351,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                         </p>
                       </div>
 
-                      <div className="max-w-[280px]">
+                      <div id="admin-order-status-controls" className="max-w-[280px]">
                         <OrderStatusSelect
                           orderId={orderId!}
                           currentStatus={localStatus}
