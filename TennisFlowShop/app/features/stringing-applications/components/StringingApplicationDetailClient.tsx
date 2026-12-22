@@ -34,7 +34,7 @@ import {
   getCustomerTransactionPaymentStatusLabel,
 } from "@/app/mypage/_lib/flow-display";
 import { useStringingStore } from "@/app/store/stringingStore";
-import { adminSurface } from "@/components/admin/admin-typography";
+import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
 import AdminCancelRequestCard from "@/components/admin/AdminCancelRequestCard";
 import AdminCompactField from "@/components/admin/AdminCompactField";
 import AdminConfirmDialog from "@/components/admin/AdminConfirmDialog";
@@ -45,7 +45,6 @@ import AdminNextActionPanel from "@/components/admin/AdminNextActionPanel";
 import AdminPageHeader from "@/components/admin/AdminPageHeader";
 import { PortfolioDemoDataBadge } from "@/components/admin/PortfolioDemoDataBadge";
 import AdminPageShell from "@/components/admin/AdminPageShell";
-import AdminStatusCard from "@/components/admin/AdminStatusCard";
 import LinkedDocsCard, { LinkedDocItem } from "@/components/admin/LinkedDocsCard";
 import SiteContainer from "@/components/layout/SiteContainer";
 import ServiceReviewCTA from "@/components/reviews/ServiceReviewCTA";
@@ -69,15 +68,12 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { inferNextActionForOperationItem } from "@/lib/admin/next-action-guidance";
 import {
   badgeBase,
   badgeSizeSm,
   badgeToneClass,
   getApplicationStatusBadgeSpec,
-  getOrderStatusBadgeSpec,
   getPaymentStatusBadgeSpec,
-  getRentalStatusBadgeSpec,
   getShippingMethodBadge,
   getWorkflowMetaBadgeSpec,
 } from "@/lib/badge-style";
@@ -93,7 +89,9 @@ import { formatGaugeLabel } from "@/lib/formatGaugeLabel";
 import { normalizeOrderShippingMethod } from "@/lib/order-shipping";
 import { getStringingPaymentMethodDisplayLabel } from "@/lib/payments/stringing-payment-method-display";
 import { getCourierDisplayName } from "@/lib/shipping/courier-map";
-import { getCommonApplicationStatusLabel, getCommonPaymentStatusLabel } from "@/lib/status-labels/base";
+import { inferNextActionForOperationItem } from "@/lib/admin/next-action-guidance";
+import { isOrderRefundedStatus, isStringingCanceledStatus, isStringingCompletedStatus } from "@/lib/status/flow-status";
+import { getCommonApplicationStatusLabel, getCommonOrderStatusLabel, getCommonPaymentStatusLabel } from "@/lib/status-labels/base";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -104,7 +102,6 @@ import {
   Copy,
   CreditCard,
   Edit3,
-  Settings,
   ShoppingCart,
   Target,
   Ticket,
@@ -398,6 +395,7 @@ interface ApplicationDetail {
     stringName?: string;
     tensionMain?: string;
     tensionCross?: string;
+    mountingFee?: number;
     note?: string;
   }>;
   shippingInfo?: {
@@ -1260,11 +1258,9 @@ export default function StringingApplicationDetailClient({
   const linkedOrderStatusLabel = linkedOrderSummary
     ? getCustomerOrderStatusLabel(linkedOrderSummary.status)
     : null;
-  const linkedOrderStatusBadgeSpec = getOrderStatusBadgeSpec(linkedOrderSummary?.status);
   const linkedRentalStatusLabel = linkedRentalSummary
     ? getCustomerRentalStatusLabel(linkedRentalSummary.status)
     : null;
-  const linkedRentalStatusBadgeSpec = getRentalStatusBadgeSpec(linkedRentalSummary?.status);
   const hasOrderLinkedPayment =
     primaryLinkedSource === "order" && linkedPayment?.source === "order";
   const hasRentalLinkedPayment =
@@ -1477,86 +1473,109 @@ export default function StringingApplicationDetailClient({
   const hasStoreShippingInfo =
     Boolean(shippingMethod) || Boolean(invoice?.trackingNumber) || Boolean(invoice?.shippedAt);
 
-  const appGuide = inferNextActionForOperationItem({
-    kind: "stringing_application",
-    statusLabel: data.status,
-    paymentLabel: paymentStatus,
-    hasInboundTracking: hasTracking,
-  });
-  const lowerStatus = String(data.status ?? "").toLowerCase();
-  const hasCancelRequest =
-    normalizeAdminCancelRequestStatus(data.cancelRequest?.status) === "requested";
-  const hasLinkedDocs = linkedDocs.length > 0;
-  const needsShippingCheck = !isLinkedApplication && isCourierShipping && !invoice?.trackingNumber;
-  const nextActionGuide: AdminNextActionGuide = isCancelled
-    ? {
-        tone: "info",
-        title: "취소된 교체서비스 신청서",
-        description: "이 신청서는 취소되었습니다. 기존 작업 이력과 연결 문서를 확인할 수 있습니다.",
-        actionLabel: linkedAdminHref ? "연결 문서 이력 보기" : undefined,
-        actionHref: linkedAdminHref ?? undefined,
-      }
-    : hasCancelRequest
-    ? {
+  const adminWorkStatus = getCommonApplicationStatusLabel(data.status) ?? data.status;
+  const isAdminApplicationClosed =
+    isCancelled || isStringingCanceledStatus(data.status) || isOrderRefundedStatus(data.status) ||
+    data.status === "반송완료" || Boolean(data.userConfirmedAt);
+  const adminPaymentReview = Boolean(data.workPaymentCheckRequired || data.paymentLifecycle?.needsPaymentCheck);
+  const isAdminCancelProcessing = [data.status, data.paymentLifecycle?.cancelRequestStatus].some(
+    (status) => status === "취소처리중" || getCommonOrderStatusLabel(status) === "취소처리중" ||
+      status === "approved_pending_finalization",
+  );
+  const needsAdminCancelReview = isCancelRequested || isAdminCancelProcessing;
+  const canShowAdminShippingAction = !readOnly && !isLinkedApplication && !isAdminApplicationClosed;
+  const nextActionGuide: AdminNextActionGuide = (() => {
+    if (isAdminCancelProcessing) {
+      return {
+        tone: "urgent",
+        title: "PG 취소 진행·후처리 확인",
+        description: "기존 결제 및 취소 처리 근거를 확인하세요.",
+        actionLabel: "결제 정보 보기",
+        actionHref: "#admin-stringing-payment",
+      };
+    }
+    if (isCancelRequested) {
+      return {
         tone: "urgent",
         title: "취소 요청 검토 필요",
-        description: "취소 요청 카드 기준으로 승인/거절 여부를 먼저 판단하세요.",
-      }
-    : hasLinkedDocs
-      ? {
-          tone: "info",
-          title: data.orderId
-            ? "주문 상세의 연결 진행 단계 확인"
-            : "대여 상세의 연결 진행 단계 확인",
-          description: data.orderId
-            ? readOnly
-              ? "이 작업은 주문에 포함된 하위 작업입니다. 주문 상세에서 연결 진행 단계를 확인하세요."
-              : "이 작업은 주문에 포함된 하위 작업입니다. 주문 상세의 연결 진행 단계에서 상태를 함께 변경하세요."
-            : "이 작업은 대여에 포함된 하위 작업입니다. 대여 상세의 연결 진행 단계에서 상태를 함께 변경하세요.",
-          actionLabel: linkedStageCtaLabel,
-          actionHref: linkedAdminHref ?? undefined,
-        }
-        : data.workPaymentCheckRequired
-          ? {
-              tone: "warning",
-              title: "카드 결제 승인 확인 필요",
-              description: "결제 승인 확인 후 접수·작업·교체 완료를 처리할 수 있습니다.",
-            }
-        : lowerStatus.includes("접수") || lowerStatus.includes("검토")
-          ? {
-              tone: "warning",
-              title: "신청 내용 검토 필요",
-              description: readOnly
-                ? "요청 스트링·장력·수령 방식과 현재 작업 단계를 확인하세요."
-                : "요청 스트링/장력/수령 방식을 확인한 뒤 작업 단계를 진행하세요.",
-          }
-        : lowerStatus.includes("작업")
-          ? {
-              tone: "info",
-              title: "교체 진행 상태 확인",
-              description: "작업 진행 상태와 수령/배송 준비 상태를 함께 점검하세요.",
-            }
-          : lowerStatus.includes("교체완료") || lowerStatus === "완료"
-            ? {
-                tone: "success",
-                title: "완료 처리 및 이력 확인",
-                description: readOnly
-                  ? "완료 상태와 연결 문서 반영 여부, 변경 이력을 확인하세요."
-                  : "완료 처리 후 연결 문서 반영 여부와 변경 이력을 확인하세요.",
-              }
-            : needsShippingCheck
-              ? {
-                  tone: "warning",
-                  title: "완성 라켓 운송장 확인",
-                  description: "작업 완료 후 완성 라켓 운송장 입력 여부를 확인하세요.",
-                  actionLabel: "완성 라켓 운송장 등록/수정",
-                  actionHref: `/admin/applications/stringing/${data.id}/shipping-update`,
-                }
-              : {
-                  tone: "success",
-                  title: "추가 조치 필요 없음",
-                  description: "현재 기준으로 즉시 필요한 추가 조치는 없습니다.",
-                };
+        description: "취소 사유와 환불 계좌를 확인한 뒤 기존 처리 절차를 따르세요.",
+        actionLabel: cancelInfo ? "취소 요청 보기" : "취소·환불 영역 보기",
+        actionHref: cancelInfo ? "#admin-stringing-cancel-request" : "#admin-stringing-cancel",
+      };
+    }
+    if (adminPaymentReview) {
+      return {
+        tone: "warning",
+        title: data.workPaymentCheckRequired ? "카드 결제 승인 확인 필요" : "결제 결과 확인 필요",
+        description: "결제 승인과 업무 반영 근거를 먼저 확인하세요.",
+        actionLabel: "결제 근거 보기",
+        actionHref: "#admin-stringing-payment",
+      };
+    }
+    if (isAdminApplicationClosed) {
+      return {
+        tone: "info",
+        title: "신청 처리 종료",
+        description: "기존 작업 기록과 연결 문서를 확인할 수 있습니다.",
+        actionLabel: "처리 이력 보기",
+        actionHref: "#admin-stringing-history",
+      };
+    }
+    if (isLinkedApplication) {
+      return {
+        tone: isUnresolvedLinkedApplication || isAmbiguousLinkedApplication ? "warning" : "info",
+        title: applicationContext.title,
+        description: applicationContext.description,
+        actionLabel: linkedAdminHref && !isUnresolvedLinkedApplication ? linkedStageCtaLabel : "결제 문맥 확인",
+        actionHref: linkedAdminHref && !isUnresolvedLinkedApplication ? linkedAdminHref : "#admin-stringing-payment",
+      };
+    }
+    if (data.paymentLifecycle?.paymentState === "waiting" || data.paymentLifecycle?.paymentState === "transfer" ||
+        ["결제대기", "입금대기"].includes(paymentStatus.replace(/\s/g, ""))) {
+      return {
+        tone: "warning",
+        title: "결제·입금 확인",
+        description: "결제 내역을 확인한 뒤 접수 정보를 검토하세요.",
+        actionLabel: "결제 정보 보기",
+        actionHref: "#admin-stringing-payment",
+      };
+    }
+    if (isStringingCompletedStatus(data.status) || data.status === "완료") {
+      return {
+        tone: "info",
+        title: isCourierShipping && !invoice?.trackingNumber ? "완성 라켓 반송 준비 확인" : "완성 라켓 배송·수령 확인",
+        description: "완성 라켓의 배송 방식과 반송·수령 기록을 확인하세요.",
+        actionLabel: "배송·수령 정보 보기",
+        actionHref: "#admin-stringing-shipping",
+      };
+    }
+    if (adminWorkStatus === "작업 중") {
+      return {
+        tone: "info",
+        title: inferNextActionForOperationItem({
+          kind: "stringing_application",
+          statusLabel: adminWorkStatus,
+          paymentLabel: paymentStatus,
+        }).nextAction,
+        description: "라켓별 작업 사양과 완료 여부를 확인하세요.",
+        actionLabel: "작업 상태 보기",
+        actionHref: "#admin-stringing-status",
+      };
+    }
+    return {
+      tone: "info",
+      title: adminWorkStatus === "작업 대기" ? "교체 대기 상태 확인"
+        : isVisit ? "매장 방문 접수 확인"
+          : inboundRequired ? "라켓 입고 및 신청 확인" : "신청 내용 확인",
+      description: isVisit
+        ? "희망 방문 일시와 실제 접수 여부를 확인하세요."
+        : inboundRequired
+          ? "발송 운송장과 매장 입고 여부를 확인하세요."
+          : "라켓별 작업 사양과 요청사항을 확인하세요.",
+      actionLabel: inboundRequired && !isVisit ? "라켓 발송 정보 보기" : "작업 정보 보기",
+      actionHref: inboundRequired && !isVisit ? "#admin-stringing-shipping" : "#admin-stringing-spec",
+    };
+  })();
   const recommendedActions = [
     {
       label: isLinkedApplication ? "결제 문맥 확인" : "결제 정보 확인",
@@ -1566,12 +1585,12 @@ export default function StringingApplicationDetailClient({
     {
       label: "물류 정보 확인",
       href: "#admin-stringing-shipping",
-      show: true,
+      show: !isLinkedApplication,
     },
     {
       label: "취소 요청 확인",
       href: "#admin-stringing-cancel-request",
-      show: hasCancelRequest,
+      show: isCancelRequested && Boolean(cancelInfo),
     },
     { label: "처리 이력 보기", href: "#admin-stringing-history", show: true },
   ].filter((action) => action.show);
@@ -1646,13 +1665,13 @@ export default function StringingApplicationDetailClient({
               : "매장 확인 대기");
   const showUserCancelStatusBanner = !isAdmin && isCancelRequested;
 
-  const detailGridClass = isAdmin ? "grid grid-cols-12 gap-4" : "w-full space-y-5";
+  const detailGridClass = isAdmin ? "grid grid-cols-12 gap-4 lg:items-start" : "w-full space-y-5";
   const detailColumnClass = isAdmin ? "contents" : "space-y-5";
   const detailCardClass = isAdmin
-    ? "overflow-hidden border-0 bg-card shadow-lg shadow-foreground/[0.03] ring-1 ring-border/50"
+    ? cn(adminSurface.card, "min-w-0 [overflow-wrap:anywhere]")
     : cn("overflow-hidden rounded-2xl border", mypageDetailLayout.transactionCard);
   const detailCardHeaderClass = isAdmin
-    ? "border-b border-border/70 bg-secondary/30 p-6"
+    ? "border-b border-border px-4 py-3"
     : cn("px-4 py-4 bp-sm:px-5", mypageDetailLayout.transactionCardHeader);
   const detailCardTitleClass = !isAdmin
     ? "text-ui-card-title font-medium text-foreground"
@@ -1771,7 +1790,7 @@ export default function StringingApplicationDetailClient({
           </Button>
         </section>
       )}
-      {data.paymentLifecycle ? <PaymentLifecycleSummary view={data.paymentLifecycle} admin={isAdmin} /> : null}
+      {!isAdmin && data.paymentLifecycle ? <PaymentLifecycleSummary view={data.paymentLifecycle} admin={isAdmin} /> : null}
       <StringingDetailShell isAdmin={isAdmin}>
         {isLoading ? (
           <div
@@ -1790,41 +1809,13 @@ export default function StringingApplicationDetailClient({
             {isAdmin && (
               <>
                 <AdminPageHeader
-                  variant="detail"
-                  className="flex-wrap"
-                  title={applicationContext.title}
-                  description={applicationContext.description}
-                  icon={Settings}
-                  scope={`전체 신청 ID: ${data.id}`}
-                  helperText={`신청번호 #${toShortApplicationId(data.id)} · 신청일 ${new Date(data.requestedAt).toLocaleDateString()}`}
+                  variant="compact"
+                  title={`신청 #${toShortApplicationId(data.id)} · ${data.customer?.name || "신청자 미등록"}`}
+                  description={`${new Date(data.requestedAt).toLocaleDateString()} · ${applicationContext.label}`}
                   actions={
                     <TooltipProvider>
                       <div className="flex w-auto flex-wrap items-center justify-end gap-1.5">
                         <PortfolioDemoDataBadge kind={data.portfolioDemoDataKind} />
-                        <ApplicationStatusBadge status={data.status} />
-                        <Badge
-                          variant={paymentStatusBadgeSpec.variant}
-                          className={cn(badgeBase, badgeSizeSm)}
-                          aria-label={`결제 상태: ${paymentStatusLabel}`}
-                        >
-                          {paymentStatusLabel}
-                        </Badge>
-                        {linkedOrderStatusLabel ? (
-                          <Badge
-                            variant={linkedOrderStatusBadgeSpec.variant}
-                            className={cn(badgeBase, badgeSizeSm)}
-                          >
-                            주문 · {linkedOrderStatusLabel}
-                          </Badge>
-                        ) : null}
-                        {linkedRentalStatusLabel ? (
-                          <Badge
-                            variant={linkedRentalStatusBadgeSpec.variant}
-                            className={cn(badgeBase, badgeSizeSm)}
-                          >
-                            대여 · {linkedRentalStatusLabel}
-                          </Badge>
-                        ) : null}
                         <Button
                           type="button"
                           variant="ghost"
@@ -1852,23 +1843,7 @@ export default function StringingApplicationDetailClient({
                         </Link>
                       </Button>
 
-                      {/* 관리자: 매장 발송 운송장 등록/수정 버튼 */}
-                      {!readOnly && !isLinkedApplication && (
-                        <Button
-                          asChild
-                          variant="outline"
-                          size="sm"
-                          className="h-9 w-auto whitespace-nowrap border-border bg-card hover:bg-muted"
-                        >
-                          <Link href={`/admin/applications/stringing/${data.id}/shipping-update`}>
-                            <Truck className="mr-1 h-4 w-4" />
-                            {invoice?.trackingNumber
-                              ? "완성 라켓 운송장 수정"
-                              : "완성 라켓 운송장 등록"}
-                          </Link>
-                        </Button>
-                      )}
-
+                      {(!isAdminApplicationClosed || isEditMode) && (
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <span
@@ -1905,24 +1880,61 @@ export default function StringingApplicationDetailClient({
                           </TooltipContent>
                         )}
                       </Tooltip>
+                      )}
                       </div>
                     </TooltipProvider>
                   }
                 />
 
+                <p className={cn(adminTypography.caption, "mb-3 [overflow-wrap:anywhere]")}>
+                  전체 신청 ID {data.id}{readOnly ? " · Portfolio Demo 조회 전용" : ""}
+                </p>
+                <dl className={cn(adminSurface.card, "mb-4 grid gap-x-6 gap-y-3 px-4 py-3 sm:grid-cols-2 xl:grid-cols-4")}>
+                  <div>
+                    <dt className={adminTypography.caption}>교체 작업 상태</dt>
+                    <dd className={adminTypography.bodyStrong}>{adminWorkStatus}</dd>
+                    {linkedOrderStatusLabel && <dd className={adminTypography.caption}>주문 · {linkedOrderStatusLabel}</dd>}
+                    {linkedRentalStatusLabel && <dd className={adminTypography.caption}>대여 · {linkedRentalStatusLabel}</dd>}
+                  </div>
+                  <div>
+                    <dt className={adminTypography.caption}>결제 상태</dt>
+                    <dd><Badge tone={paymentStatusBadgeSpec.tone} wrap="normal">{packageApplied ? "패키지 이용" : paymentStatusLabel}</Badge></dd>
+                    <dd className={adminTypography.caption}>{linkedPaymentContextLabel}</dd>
+                    {adminPaymentReview && (
+                      <dd><Link href="#admin-stringing-payment" className="text-sm underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring">결제 근거 보기</Link></dd>
+                    )}
+                  </div>
+                  <div>
+                    <dt className={adminTypography.caption}>라켓 접수</dt>
+                    <dd className={adminTypography.bodyStrong}>{!inboundRequired ? "별도 접수 불필요" : collectionMethodLabel(collectionMethodRaw)}</dd>
+                    {isVisit && <dd className={adminTypography.caption}>{visitTimeLabel}</dd>}
+                    {!isAdminApplicationClosed && inboundRequired && !isVisit && hasTracking && (
+                      <dd className={adminTypography.caption}>고객 발송 운송장 등록됨</dd>
+                    )}
+                  </div>
+                  <div>
+                    <dt className={adminTypography.caption}>총 작업 수 · 완성 라켓 수령</dt>
+                    <dd className={adminTypography.bodyStrong}>{racketCount}자루</dd>
+                    <dd className={adminTypography.caption}>
+                      {isLinkedApplication ? "부모 문서에서 배송·인도 확인" : shippingMethodBadge.label}
+                    </dd>
+                  </div>
+                </dl>
+
                 <AdminDetailSectionNav
                   className="mb-4"
                   items={[
-                    { href: "#admin-stringing-cancel", label: "처리 작업" },
+                    { href: "#admin-stringing-spec", label: "작업 정보" },
+                    { href: "#admin-stringing-status", label: "작업 상태" },
+                    { href: "#admin-stringing-cancel", label: "취소·환불" },
                     ...(cancelInfo
                       ? [{ href: "#admin-stringing-cancel-request", label: "취소 요청" }]
                       : []),
                     ...(linkedDocs.length > 0
                       ? [{ href: "#admin-stringing-linked-docs", label: "연결 문서" }]
                       : []),
-                    { href: "#admin-stringing-spec", label: "작업 정보" },
                     { href: "#admin-stringing-payment", label: "결제정보" },
-                    { href: "#admin-stringing-shipping", label: "수령/배송" },
+                    ...(!isLinkedApplication ? [{ href: "#admin-stringing-shipping", label: "수령/배송" }] : []),
                     { href: "#admin-stringing-request", label: "요청사항" },
                     { href: "#admin-stringing-history", label: "이력" },
                   ]}
@@ -1930,24 +1942,17 @@ export default function StringingApplicationDetailClient({
 
                 <AdminNextActionPanel
                   tone={nextActionGuide.tone}
-                  badgeLabel={applicationContext.label}
-                  stage={appGuide.stage}
+                  stage={adminWorkStatus}
                   nextActionTitle={nextActionGuide.title}
                   nextActionDescription={nextActionGuide.description}
                   primaryAction={
-                    nextActionGuide.actionHref &&
-                    nextActionGuide.actionLabel &&
-                    (!readOnly || isLinkedApplication) ? (
-                      <Button asChild size="sm" className="justify-center">
+                    nextActionGuide.actionHref && nextActionGuide.actionLabel ? (
+                      <Button asChild size="sm">
                         <Link href={nextActionGuide.actionHref}>{nextActionGuide.actionLabel}</Link>
-                      </Button>
-                    ) : !readOnly && !isLinkedApplication && !isCancelled ? (
-                      <Button asChild size="sm" className="justify-center">
-                        <a href="#admin-stringing-cancel">상태 변경 확인</a>
                       </Button>
                     ) : null
                   }
-                  secondaryActions={recommendedActions.slice(0, 2).map((action) => (
+                  secondaryActions={recommendedActions.filter((action) => action.href !== nextActionGuide.actionHref).slice(0, 2).map((action) => (
                     <Button
                       key={`${action.href}-${action.label}`}
                       asChild
@@ -1958,24 +1963,6 @@ export default function StringingApplicationDetailClient({
                       <a href={action.href}>{action.label}</a>
                     </Button>
                   ))}
-                  note={
-                    isLinkedApplication
-                      ? readOnly
-                        ? `연결된 ${data.orderId ? "주문" : "대여"}의 상태·취소·환불 정보를 확인합니다.`
-                        : `연결된 ${data.orderId ? "주문" : "대여"}에서 상태 변경·취소·환불을 처리합니다.`
-                      : applicationContext.description
-                  }
-                  footer={
-                    <div>
-                      <span className="font-medium text-foreground">최근 처리 이력:</span>{" "}
-                      {latestProcessingHistoryStatusLabel} · {latestProcessingDate}
-                      {latestProcessingHistory?.description ? (
-                        <span className="ml-2 text-muted-foreground">
-                          {latestProcessingHistory.description}
-                        </span>
-                      ) : null}
-                    </div>
-                  }
                 />
 
                 {/* 신청 요약 정보 */}
@@ -2210,11 +2197,16 @@ export default function StringingApplicationDetailClient({
                 {isAdmin && cancelInfo && (
                   <div id="admin-stringing-cancel-request" className="scroll-mt-6">
                     <AdminCancelRequestCard
-                      badgeLabel={cancelInfo.badgeLabel}
-                      description={cancelInfo.description}
+                      badgeLabel={isAdminCancelProcessing ? "취소 처리 중" : cancelInfo.badgeLabel}
+                      description={isAdminCancelProcessing ? "결제 정보에서 PG 처리 상태를 확인하세요." : cancelInfo.description}
                       reasonSummary={cancelInfo.reasonSummary}
-                      tone={cancelInfo.tone}
-                      className="border-solid border-border/80 bg-background/90 shadow-sm"
+                      tone={needsAdminCancelReview ? "warning" : cancelInfo.tone}
+                      className={cn(
+                        "border-solid",
+                        needsAdminCancelReview ? "border-warning/30 bg-warning/5" : "border-border bg-card",
+                        !needsAdminCancelReview && cancelInfo.status === "rejected" &&
+                          "[&>div>div:first-child>p:not(:first-child)]:text-muted-foreground [&>div>div:first-child>p>span]:border-border [&>div>div:first-child>p>span]:bg-muted [&>div>div:first-child>p>span]:text-foreground",
+                      )}
                       rightSlot={
                         <div className="rounded-md border border-border/60 bg-background px-3 py-2">
                           <p className="text-ui-label font-medium text-muted-foreground">
@@ -2246,77 +2238,16 @@ export default function StringingApplicationDetailClient({
                         </div>
                       }
                     />
+                    {!readOnly && isCancelRequested && !isCancelled && !hasOrderCancelRequested && !isLinkedApplication && (
+                      <div className="mt-2 flex justify-end">
+                        <Button asChild size="sm" variant="outline">
+                          <Link href="#admin-stringing-cancel">취소 승인·거절 영역으로 이동</Link>
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
               </>
-            )}
-
-            {isAdmin && (
-              <section className="mb-6 space-y-4" aria-label="관리자 운영 콘솔">
-                <div className={adminSurface.statusGrid}>
-                  <AdminStatusCard
-                    density="compact"
-                    title="작업 상태"
-                    value={<ApplicationStatusBadge status={data.status} />}
-                    description={
-                      isLinkedApplication
-                        ? "부모 문서에 포함된 하위 교체 작업입니다."
-                        : "이 화면이 대표 처리 화면입니다."
-                    }
-                    icon={Settings}
-                    tone={isCancelled ? "danger" : "primary"}
-                  />
-                  <AdminStatusCard
-                    density="compact"
-                    title="결제 문맥"
-                    value={linkedPaymentContextLabel}
-                    description={
-                      packageApplied
-                        ? "결제대기가 아니라 패키지 회차 차감으로 처리됩니다."
-                        : applicationContext.payment
-                    }
-                    icon={CreditCard}
-                    tone={packageApplied ? "success" : isLinkedApplication ? "primary" : "neutral"}
-                  />
-                  <AdminStatusCard
-                    density="compact"
-                    title="접수 / 방문"
-                    value={visitTimeLabel}
-                    description={`신청일 ${new Date(data.requestedAt).toLocaleDateString()}`}
-                    icon={Calendar}
-                  />
-                  <AdminStatusCard
-                    density="compact"
-                    title="라켓 발송 / 완성 라켓 배송"
-                    value={inboundStatusLabel}
-                    description={
-                      shouldShowReturnMethod
-                        ? isLinkedApplication
-                          ? isRentalLinkedApplication
-                            ? "부모 대여의 인도/반납 기준"
-                            : isOrderLinkedApplication
-                              ? "부모 주문의 수령 방식 기준"
-                              : "완성 라켓 배송 방식 정보 없음"
-                          : `${shippingMethodBadge.label}`
-                        : "완성 라켓 배송 방식 정보 없음"
-                    }
-                    icon={Truck}
-                    tone={needsInboundTracking && !hasTracking ? "warning" : "neutral"}
-                  />
-                </div>
-
-              </section>
-            )}
-
-            {isAdmin && linkedDocs.length > 0 && (
-              <div id="admin-stringing-linked-docs" className="scroll-mt-6">
-                <LinkedDocsCard
-                  title={data.orderId ? "부모 주문으로 이동" : "부모 대여로 이동"}
-                  docs={linkedDocs}
-                  description="이 신청서는 부모 문서에 포함된 하위 교체 작업입니다. 결제·취소·대표 진행은 부모 문서에서 확인하세요."
-                  className="mb-6"
-                />
-              </div>
             )}
 
             {showUserCancelStatusBanner && (
@@ -2340,180 +2271,6 @@ export default function StringingApplicationDetailClient({
                   </Button>
                 ) : null}
               </div>
-            )}
-
-            {/* 상태 카드 */}
-            {isAdmin && (
-              <Card id="admin-stringing-cancel" className={cn(detailCardClass, "mb-6 bp-sm:mb-8")}>
-                {isAdmin && (
-                  <CardHeader className={detailCardHeaderClass}>
-                    <div className="flex items-center justify-between gap-3">
-                      <CardTitle>{readOnly ? "작업 상태" : "작업 상태 관리"}</CardTitle>
-                      <ApplicationStatusBadge status={data.status} />
-                    </div>
-                    <CardDescription>
-                      {readOnly
-                        ? isLinkedApplication
-                          ? "연결된 주문·대여의 진행 단계와 현재 작업 상태를 확인합니다."
-                          : "접수·작업·완성 라켓 배송/수령 상태를 조회합니다."
-                        : isLinkedApplication
-                          ? "연결된 주문·대여의 진행 단계에서 상태를 함께 변경하세요. 이 화면에서는 현재 작업 상태를 확인합니다."
-                          : "단독 신청서는 접수·작업·완성 라켓 배송/수령 상태를 이 화면에서 직접 관리합니다."}
-                    </CardDescription>
-                  </CardHeader>
-                )}
-                <CardContent className={cn(isAdmin ? "p-4 lg:p-5" : "p-4 bp-sm:p-5")}>
-                  {isAdmin && (
-                    <div className={cn("grid gap-3 lg:grid-cols-[minmax(0,1fr)_300px]", isAdmin && "!grid-cols-[minmax(0,1fr)_300px]")}>
-                      <div className={cn("rounded-xl bg-muted/15 p-3 bp-sm:p-4", isAdmin && "!p-4")}>
-                        <div className="space-y-3">
-                          <div>
-                            <p className="text-ui-body-sm font-semibold text-foreground">
-                              교체 작업 상태
-                            </p>
-                            <p className="mt-1 text-ui-label text-foreground/75">
-                              {readOnly
-                                ? "접수·작업·완성 라켓 배송/수령의 현재 단계를 조회합니다."
-                                : isLinkedApplication
-                                  ? "연결 작업의 현재 단계를 확인합니다. 상태 변경은 부모 상세의 연결 진행 단계에서 처리하세요."
-                                  : "이 신청서의 접수·작업·완성 라켓 배송/수령 단계를 확인하고 필요한 경우 상태를 변경합니다."}
-                            </p>
-                          </div>
-
-                          <div className="max-w-[280px]">
-                            {readOnly ? (
-                              <div className="rounded-md border border-border bg-muted px-3 py-2 text-ui-body-sm text-muted-foreground">
-                                {applicationStatusLabel} · 조회 전용
-                              </div>
-                            ) : (
-                              <ApplicationStatusSelect
-                                applicationId={data.id}
-                                currentStatus={data.status}
-                                onUpdated={async () => {
-                                  await mutate();
-                                  if (historyMutateRef.current) {
-                                    await historyMutateRef.current();
-                                  }
-                                }}
-                                disabled={isCancelled || isLinkedApplication}
-                                workPaymentCheckRequired={data.workPaymentCheckRequired}
-                              />
-                            )}
-                          </div>
-
-                          {isLinkedApplication && linkedAdminHref && (
-                            <div className="border-l-2 border-primary/30 bg-primary/5 px-3 py-2 text-ui-label text-foreground/80">
-                              <p>
-                                {linkedRentalId
-                                  ? "이 작업은 대여에 포함되어 있습니다. 대여 상세의 연결 진행 단계에서 상태를 함께 변경하세요."
-                                  : "이 작업은 주문에 포함되어 있습니다. 주문 상세의 연결 진행 단계에서 상태를 함께 변경하세요."}
-                              </p>
-                              <Button asChild size="sm" variant="outline" className="mt-2">
-                                <Link href={linkedAdminHref}>{linkedStageCtaLabel}</Link>
-                              </Button>
-                            </div>
-                          )}
-
-                          <div className="text-ui-label text-foreground/75 space-y-1">
-                            {isCancelled ? (
-                              <p>취소된 신청서입니다. 상태 변경 및 추가 운영 액션이 제한됩니다.</p>
-                            ) : isCancelRequested ? (
-                              <p>취소 요청 처리 중입니다. 승인 또는 거절 후 이력에 반영됩니다.</p>
-                            ) : (
-                              <>
-                                <p>
-                                  {new Date(data.requestedAt).toLocaleDateString()}에 접수된
-                                  신청입니다.
-                                </p>
-                                <p>
-                                  {isOrderLinkedApplication
-                                    ? "이 교체서비스는 연결된 주문의 구매 확정과 함께 처리됩니다."
-                                    : isRentalLinkedApplication
-                                      ? "이 교체서비스는 연결된 대여의 수령 확인과 함께 처리됩니다."
-                                      : "단독 교체서비스는 이 화면에서 확정할 수 있습니다."}
-                                </p>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className={cn("rounded-xl bg-muted/15 p-3 bp-sm:p-4", isAdmin && "!p-4")}>
-                        <div className="space-y-3">
-                          <div>
-                            <p className="text-ui-body-sm font-semibold text-foreground">
-                              운영 액션
-                            </p>
-                            <p className="mt-1 text-ui-label text-foreground/75">
-                              고객 취소 요청 승인/거절을 처리합니다. 처리 후 신청 상태와 연결
-                              주문·패키지 이력이 변경될 수 있으니 처리 전 확인해주세요.
-                            </p>
-                          </div>
-
-                          <div className="flex min-h-[40px] flex-wrap items-center gap-2">
-                            {readOnly ? (
-                              <div className="rounded-xl bg-muted/15 px-3 py-2 text-ui-body-sm text-foreground/80">
-                                Portfolio Demo 조회 전용 · 취소/환불 처리를 실행할 수 없습니다.
-                              </div>
-                            ) : isCancelled ? (
-                              <div className="rounded-xl bg-muted/15 px-3 py-2 text-ui-body-sm text-foreground/80">
-                                취소된 신청서입니다. 추가 액션이 불가능합니다.
-                              </div>
-                            ) : isCancelRequested &&
-                              !hasOrderCancelRequested &&
-                              !isLinkedApplication ? (
-                              <>
-                                <Button
-                                  size="sm"
-                                  variant="destructive"
-                                  onClick={() => setIsApproveCancelDialogOpen(true)}
-                                  disabled={isPending}
-                                >
-                                  <XCircle className="mr-1 h-4 w-4" />
-                                  취소 승인
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={handleAdminRejectCancel}
-                                  disabled={isPending}
-                                >
-                                  취소 거절
-                                </Button>
-                              </>
-                            ) : canAdminDirectCancel ? (
-                              <Button
-                                size="sm"
-                                variant="destructive"
-                                onClick={() => setIsAdminCancelDialogOpen(true)}
-                                disabled={isPending}
-                              >
-                                <XCircle className="mr-1 h-4 w-4" />
-                                신청 직접 취소
-                              </Button>
-                            ) : (
-                              <div className="rounded-xl bg-muted/15 px-3 py-2 text-ui-body-sm text-foreground/80">
-                                {isLinkedApplication
-                                  ? "연결 신청서의 취소/환불은 연결된 주문/대여 상세에서 처리해야 합니다."
-                                  : hasOrderCancelRequested
-                                    ? "연결 주문에 취소 요청이 있어 주문 상세에서 최종 처리해야 합니다."
-                                    : "현재 진행 가능한 관리자 취소 액션이 없습니다."}
-                              </div>
-                            )}
-                          </div>
-
-                          {hasOrderCancelRequested && !isCancelled && (
-                            <p className="text-ui-label text-destructive">
-                              이 신청이 연결된 주문에 이미 취소 요청이 걸려 있습니다. 최종 취소
-                              승인/거절은 주문 상세 화면에서 처리해 주세요.
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
             )}
 
             <div className={detailGridClass}>
@@ -2547,7 +2304,7 @@ export default function StringingApplicationDetailClient({
                         detailCardTitleClass,
                       )}
                     >
-                      {isAdmin ? "신청 스트링 정보" : "신청 서비스"}
+                      {isAdmin ? "라켓·스트링 작업 정보" : "신청 서비스"}
                     </CardTitle>
                   </CardHeader>
 
@@ -2760,7 +2517,7 @@ export default function StringingApplicationDetailClient({
                             className={cn(
                               "space-y-3 px-3 py-3",
                               isAdmin
-                                ? "border-l-2 border-primary/25 bg-primary/5"
+                                ? "rounded-md bg-muted/20"
                                 : "rounded-xl border border-border/60 bg-card",
                             )}
                           >
@@ -2776,7 +2533,8 @@ export default function StringingApplicationDetailClient({
                               type="button"
                               variant="outline"
                               size="sm"
-                              className={cn("min-h-11 w-full bp-sm:w-auto", isAdmin && "!w-auto")}
+                              className={cn("min-h-11 w-full bp-sm:w-auto", isAdmin && "!w-auto", isAdmin && lineCount <= 3 && "hidden")}
+                              aria-expanded={isAdmin ? isLineDetailsExpanded : undefined}
                               onClick={() => setIsLineDetailsExpanded((prev) => !prev)}
                             >
                               {isLineDetailsExpanded
@@ -2789,9 +2547,9 @@ export default function StringingApplicationDetailClient({
                             </Button>
                           </div>
 
-                          {isLineDetailsExpanded && (
+                          {(isAdmin || isLineDetailsExpanded) && (
                             <div className="space-y-3">
-                              {data.lines.map((line, index) => (
+                              {(isAdmin && !isLineDetailsExpanded ? data.lines.slice(0, 3) : data.lines).map((line, index) => (
                                 <div
                                   key={line.id ?? index}
                                   className={cn(
@@ -2809,7 +2567,7 @@ export default function StringingApplicationDetailClient({
                                     </p>
                                     {(line.tensionMain || line.tensionCross) && (
                                       <Badge
-                                        variant="info"
+                                        variant={isAdmin ? "neutral" : "info"}
                                         className="whitespace-normal break-keep px-2 py-1 text-left text-ui-label"
                                       >
                                         텐션 {line.tensionMain ? `${line.tensionMain}LB` : "-"} /{" "}
@@ -2822,6 +2580,12 @@ export default function StringingApplicationDetailClient({
                                   {line.stringName && (
                                     <p className="min-w-0 break-words text-ui-label leading-relaxed text-foreground">
                                       스트링: <span className="font-medium">{line.stringName}</span>
+                                    </p>
+                                  )}
+
+                                  {isAdmin && typeof line.mountingFee === "number" && (
+                                    <p className={cn(adminTypography.caption, "tabular-nums")}>
+                                      장착비 {line.mountingFee.toLocaleString("ko-KR")}원
                                     </p>
                                   )}
 
@@ -3015,6 +2779,193 @@ export default function StringingApplicationDetailClient({
                     </DialogContent>
                   </Dialog>
                 </Card>
+
+            {isAdmin && linkedDocs.length > 0 && (
+                  <div id="admin-stringing-linked-docs" className="col-span-12 scroll-mt-6">
+                    <LinkedDocsCard
+                      title={data.orderId ? "부모 주문으로 이동" : "부모 대여로 이동"}
+                      docs={linkedDocs}
+                      description="결제·취소·대표 진행은 부모 문서에서 확인하세요."
+                    />
+                  </div>
+                )}
+
+                {/* 상태 카드 */}
+            {isAdmin && (
+              <Card id="admin-stringing-cancel" className={cn(detailCardClass, "col-span-12")}>
+                {isAdmin && (
+                  <CardHeader className={detailCardHeaderClass}>
+                    <div className="flex items-center justify-between gap-3">
+                      <CardTitle>작업 상태 및 취소·환불</CardTitle>
+                    </div>
+                    <CardDescription>
+                      {isAdminApplicationClosed
+                        ? "종료된 신청의 작업 상태와 취소·환불 기록을 조회합니다."
+                        : readOnly
+                        ? isLinkedApplication
+                          ? "연결된 주문·대여의 진행 단계와 현재 작업 상태를 확인합니다."
+                          : "접수·작업·완성 라켓 배송/수령 상태를 조회합니다."
+                        : isLinkedApplication
+                          ? "연결된 주문·대여의 진행 단계에서 상태를 함께 변경하세요. 이 화면에서는 현재 작업 상태를 확인합니다."
+                          : "단독 신청서는 접수·작업·완성 라켓 배송/수령 상태를 이 화면에서 직접 관리합니다."}
+                    </CardDescription>
+                  </CardHeader>
+                )}
+                <CardContent className={cn(isAdmin ? "p-4 lg:p-5" : "p-4 bp-sm:p-5")}>
+                  {isAdmin && (
+                    <div className={cn("grid gap-3 lg:grid-cols-[minmax(0,1fr)_300px]")}>
+                      <div id="admin-stringing-status" className="rounded-lg border border-border p-4">
+                        <div className="space-y-3">
+                          <div>
+                            <p className="text-ui-body-sm font-semibold text-foreground">
+                              교체 작업 상태
+                            </p>
+                            <p className="mt-1 text-ui-label text-foreground/75">
+                              {isAdminApplicationClosed || readOnly
+                                ? "접수·작업·완성 라켓 배송/수령의 현재 단계를 조회합니다."
+                                : isLinkedApplication
+                                  ? "연결 작업의 현재 단계를 확인합니다. 상태 변경은 부모 상세의 연결 진행 단계에서 처리하세요."
+                                  : "이 신청서의 접수·작업·완성 라켓 배송/수령 단계를 확인하고 필요한 경우 상태를 변경합니다."}
+                            </p>
+                          </div>
+
+                          <div className="max-w-[280px]">
+                            {readOnly || isAdminApplicationClosed ? (
+                              <div className="rounded-md border border-border bg-muted px-3 py-2 text-ui-body-sm text-muted-foreground">
+                                {applicationStatusLabel} · 조회 전용
+                              </div>
+                            ) : (
+                              <ApplicationStatusSelect
+                                applicationId={data.id}
+                                currentStatus={data.status}
+                                onUpdated={async () => {
+                                  await mutate();
+                                  if (historyMutateRef.current) {
+                                    await historyMutateRef.current();
+                                  }
+                                }}
+                                disabled={isCancelled || isLinkedApplication}
+                                workPaymentCheckRequired={data.workPaymentCheckRequired}
+                              />
+                            )}
+                          </div>
+
+                          {isLinkedApplication && linkedAdminHref && (
+                            <div className="border-l-2 border-primary/30 bg-primary/5 px-3 py-2 text-ui-label text-foreground/80">
+                              <p>
+                                {isAdminApplicationClosed
+                                  ? "부모 문서에서 기존 진행 기록을 확인할 수 있습니다."
+                                  : linkedRentalId
+                                  ? "이 작업은 대여에 포함되어 있습니다. 대여 상세의 연결 진행 단계에서 상태를 함께 변경하세요."
+                                  : "이 작업은 주문에 포함되어 있습니다. 주문 상세의 연결 진행 단계에서 상태를 함께 변경하세요."}
+                              </p>
+                              <Button asChild size="sm" variant="outline" className="mt-2">
+                                <Link href={linkedAdminHref}>{isAdminApplicationClosed ? "연결 문서 이력 보기" : linkedStageCtaLabel}</Link>
+                              </Button>
+                            </div>
+                          )}
+
+                          <div className="text-ui-label text-foreground/75 space-y-1">
+                            {isAdminApplicationClosed ? (
+                              <p>종료된 신청입니다. 기존 처리 기록을 확인할 수 있습니다.</p>
+                            ) : isCancelRequested ? (
+                              <p>취소 요청 처리 중입니다. 승인 또는 거절 후 이력에 반영됩니다.</p>
+                            ) : (
+                              <>
+                                <p>
+                                  {new Date(data.requestedAt).toLocaleDateString()}에 접수된
+                                  신청입니다.
+                                </p>
+                                <p>
+                                  {isOrderLinkedApplication
+                                    ? "이 교체서비스는 연결된 주문의 구매 확정과 함께 처리됩니다."
+                                    : isRentalLinkedApplication
+                                      ? "이 교체서비스는 연결된 대여의 수령 확인과 함께 처리됩니다."
+                                      : "단독 교체서비스는 이 화면에서 확정할 수 있습니다."}
+                                </p>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className={cn("rounded-xl bg-muted/15 p-3 bp-sm:p-4", isAdmin && "!p-4")}>
+                        <div className="space-y-3">
+                          <div>
+                            <p className="text-ui-body-sm font-semibold text-foreground">
+                              취소·환불
+                            </p>
+                            <p className="mt-1 text-ui-label text-foreground/75">
+                              고객 취소 요청 승인/거절을 처리합니다. 처리 후 신청 상태와 연결
+                              주문·패키지 이력이 변경될 수 있으니 처리 전 확인해주세요.
+                            </p>
+                          </div>
+
+                          <div className="flex min-h-[40px] flex-wrap items-center gap-2">
+                            {readOnly ? (
+                              <div className="rounded-xl bg-muted/15 px-3 py-2 text-ui-body-sm text-foreground/80">
+                                Portfolio Demo 조회 전용 · 취소/환불 처리를 실행할 수 없습니다.
+                              </div>
+                            ) : isCancelled ? (
+                              <div className="rounded-xl bg-muted/15 px-3 py-2 text-ui-body-sm text-foreground/80">
+                                취소된 신청서입니다. 추가 액션이 불가능합니다.
+                              </div>
+                            ) : isCancelRequested &&
+                              !hasOrderCancelRequested &&
+                              !isLinkedApplication ? (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="destructive"
+                                  onClick={() => setIsApproveCancelDialogOpen(true)}
+                                  disabled={isPending}
+                                >
+                                  <XCircle className="mr-1 h-4 w-4" />
+                                  취소 승인
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={handleAdminRejectCancel}
+                                  disabled={isPending}
+                                >
+                                  취소 거절
+                                </Button>
+                              </>
+                            ) : canAdminDirectCancel ? (
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                onClick={() => setIsAdminCancelDialogOpen(true)}
+                                disabled={isPending}
+                              >
+                                <XCircle className="mr-1 h-4 w-4" />
+                                신청 직접 취소
+                              </Button>
+                            ) : (
+                              <div className="rounded-xl bg-muted/15 px-3 py-2 text-ui-body-sm text-foreground/80">
+                                {isLinkedApplication
+                                  ? "연결 신청서의 취소/환불은 연결된 주문/대여 상세에서 처리해야 합니다."
+                                  : hasOrderCancelRequested
+                                    ? "연결 주문에 취소 요청이 있어 주문 상세에서 최종 처리해야 합니다."
+                                    : "현재 진행 가능한 관리자 취소 액션이 없습니다."}
+                              </div>
+                            )}
+                          </div>
+
+                          {hasOrderCancelRequested && !isCancelled && (
+                            <p className="text-ui-label text-destructive">
+                              이 신청이 연결된 주문에 이미 취소 요청이 걸려 있습니다. 최종 취소
+                              승인/거절은 주문 상세 화면에서 처리해 주세요.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
 
                 {!isAdmin && (
                   <Card className={cn(detailCardClass, "order-2")}>
@@ -3219,7 +3170,7 @@ export default function StringingApplicationDetailClient({
                 {/* 결제 정보 */}
                 <Card
                   id="admin-stringing-payment"
-                  className={cn(detailCardClass, isAdmin && "col-span-6", !isAdmin && "order-3")}
+                  className={cn(detailCardClass, isAdmin && "col-span-12 lg:col-span-6", !isAdmin && "order-3")}
                 >
                   <CardHeader
                     className={cn(
@@ -3238,7 +3189,7 @@ export default function StringingApplicationDetailClient({
                       결제 정보
                     </CardTitle>
                     <div className="flex items-center space-x-2">
-                      {(() => {
+                      {!isAdmin && (() => {
                         const pay = getPaymentStatusBadgeSpec(paymentStatusLabel);
                         return (
                           <Badge
@@ -3255,6 +3206,14 @@ export default function StringingApplicationDetailClient({
                   </CardHeader>
 
                   <CardContent className={cn("p-4 bp-sm:p-5", isAdmin && "!p-5")}>
+                    {isAdmin && data.paymentLifecycle && (
+                      <details open={adminPaymentReview || undefined} className="mb-3 rounded-md border border-border">
+                        <summary className="cursor-pointer rounded-sm px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+                          결제 승인·업무 반영 근거
+                        </summary>
+                        <PaymentLifecycleSummary view={data.paymentLifecycle} admin />
+                      </details>
+                    )}
                     {editingPayment ? (
                       <PaymentEditForm
                         tone={isAdmin ? "admin" : "user"}
@@ -3370,7 +3329,7 @@ export default function StringingApplicationDetailClient({
                           </div>
                         )}
                         {isAdmin && (
-                          <details className="group border-t border-border/60 py-1">
+                          <details open={adminPaymentReview || undefined} className="group border-t border-border/60 py-1">
                             <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 rounded-md px-3 py-2 text-ui-body-sm font-medium text-foreground transition-colors hover:bg-muted/30 [&::-webkit-details-marker]:hidden">
                               입금/PG 상세 정보
                               <span className="text-ui-label font-medium text-muted-foreground group-open:hidden">
@@ -3600,7 +3559,7 @@ export default function StringingApplicationDetailClient({
 
                 {/* 고객 정보 */}
                 {isAdmin && (
-                  <Card className={cn(detailCardClass, "col-span-6")}>
+                  <Card className={cn(detailCardClass, "col-span-12 lg:col-span-6")}>
                     <CardHeader className={detailCardHeaderClass}>
                       <CardTitle
                         className={cn("flex items-center justify-between", detailCardTitleClass)}
@@ -3729,15 +3688,32 @@ export default function StringingApplicationDetailClient({
               {isAdmin && !isLinkedApplication && (
                 <Card id="admin-stringing-shipping" className={cn(detailCardClass, "mb-8")}>
                   <CardHeader
-                    className={cn(detailCardHeaderClass, "flex flex-row items-center gap-2")}
+                    className={cn(detailCardHeaderClass, "flex flex-row flex-wrap items-center gap-2")}
                   >
                     <Truck className="h-5 w-5 text-foreground" />
                     <CardTitle className="text-ui-card-title font-medium">
                       라켓 발송·완성 라켓 배송 정보
                     </CardTitle>
+                    {canShowAdminShippingAction && (
+                      <div className="ml-auto">
+                        <Button
+                          asChild
+                          variant="outline"
+                          size="sm"
+                          className="h-9 w-auto whitespace-nowrap border-border bg-card hover:bg-muted"
+                        >
+                          <Link href={`/admin/applications/stringing/${data.id}/shipping-update`}>
+                            <Truck className="mr-1 h-4 w-4" />
+                            {invoice?.trackingNumber
+                              ? "완성 라켓 배송 정보 수정"
+                              : isCourierShipping ? "완성 라켓 운송장 등록" : "완성 라켓 수령 정보 등록"}
+                          </Link>
+                        </Button>
+                      </div>
+                    )}
                   </CardHeader>
 
-                  <CardContent className={cn("grid gap-4 p-4 md:grid-cols-2 bp-sm:p-6", isAdmin && "!grid-cols-2 !p-6")}>
+                  <CardContent className="grid gap-4 p-4 lg:grid-cols-2">
                     {/* 자가 발송(사용자 → 매장) */}
                     <div className={cn("border-l-2 border-border bg-background/60 px-3 py-3 bp-sm:px-4", isAdmin && "!px-4")}>
                       <p className="text-ui-body-sm font-semibold text-foreground">
@@ -3776,7 +3752,7 @@ export default function StringingApplicationDetailClient({
                         </div>
                       ) : (
                         <AdminInlineEmpty className="mt-2">
-                          라켓 발송 운송장 미등록
+                          {isVisit ? "매장 방문 접수" : !inboundRequired ? "별도 발송 불필요" : isAdminApplicationClosed ? "등록된 발송 기록 없음" : "라켓 발송 운송장 미등록"}
                         </AdminInlineEmpty>
                       )}
                     </div>
@@ -3840,7 +3816,7 @@ export default function StringingApplicationDetailClient({
                         </div>
                       ) : (
                         <AdminInlineEmpty className="mt-2">
-                          완성 라켓 배송 정보 미등록
+                          {isVisit && !isCourierShipping ? "방문 수령 정보 확인" : isAdminApplicationClosed ? "등록된 배송 기록 없음" : "완성 라켓 배송 정보 미등록"}
                         </AdminInlineEmpty>
                       )}
                     </div>
@@ -3860,6 +3836,15 @@ export default function StringingApplicationDetailClient({
               {/* 처리 이력 */}
               {isAdmin && applicationId && (
                 <div id="admin-stringing-history" className="mt-6">
+                    <div>
+                      <span className="font-medium text-foreground">최근 처리 이력:</span>{" "}
+                      {latestProcessingHistoryStatusLabel} · {latestProcessingDate}
+                      {latestProcessingHistory?.description ? (
+                        <span className="ml-2 text-muted-foreground">
+                          {latestProcessingHistory.description}
+                        </span>
+                      ) : null}
+                    </div>
                   <StringingApplicationHistory
                     applicationId={applicationId}
                     isAdmin={isAdmin}
