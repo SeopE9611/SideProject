@@ -40,7 +40,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getAdminOrderPaymentState } from "@/lib/admin/order-payment-display";
-import { inferNextActionForOperationGroup, type OpsLikeItem } from "@/lib/admin/next-action-guidance";
+import { inferNextActionForOperationItem } from "@/lib/admin/next-action-guidance";
 import { getShippingMethodBadge, getTrackingBadge } from "@/lib/badge-style";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import { swrTransientRetryConfig } from "@/lib/fetchers/swrRetryPolicy";
@@ -49,11 +49,21 @@ import {
   hasAnyRegisteredFulfillmentField,
   isVisitPickupOrder,
 } from "@/lib/order-shipping";
-import { needsOrderCancelFinalization } from "@/lib/orders/cancel-finalization";
+import { isCancelFinalizedOrderStatus, needsOrderCancelFinalization } from "@/lib/orders/cancel-finalization";
 import { paymentLifecycleLabel } from "@/lib/payments/payment-lifecycle-presentation";
 import { getPaymentDisplaySummary } from "@/lib/payments/payment-display";
 import { shortenId } from "@/lib/shorten";
-import { getCommonApplicationStatusLabel, getCommonPaymentStatusLabel } from "@/lib/status-labels/base";
+import {
+  isOrderDeliveredStatus,
+  isOrderTerminalStatus,
+  isStringingCanceledStatus,
+  isStringingCompletedStatus,
+} from "@/lib/status/flow-status";
+import {
+  getCommonApplicationStatusLabel,
+  getCommonOrderStatusLabel,
+  getCommonPaymentStatusLabel,
+} from "@/lib/status-labels/base";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import type { ApiResponse, OrderWithType } from "@/lib/types/order";
 import { cn } from "@/lib/utils";
@@ -930,15 +940,6 @@ export default function OrdersClient() {
                   : paymentLabel;
                 const normalizedPayment = displayedPayment.replace(/\s/g, "");
                 const isPaymentEquivalent = normalizedStatus === normalizedPayment;
-                const exceptionLabel = needsCancelFinalization
-                  ? "주문 취소 후처리 필요"
-                  : hasCancelRequest
-                    ? "취소 요청"
-                    : needsStringingApplication
-                      ? "교체 신청서 미접수"
-                      : trackingLabel === "미등록"
-                        ? "배송 정보 미등록"
-                        : null;
                 const paymentVariant =
                   paymentState.kind === "paid"
                     ? "success"
@@ -975,35 +976,75 @@ export default function OrdersClient() {
                     ? `/admin/orders/${linkedDocumentId}`
                     : `/admin/applications/stringing/${linkedDocumentId}`
                   : undefined;
-                const guidanceItems: OpsLikeItem[] = [{
-                  kind: isApplication ? "stringing_application" : "order",
-                  statusLabel,
-                  paymentLabel: paymentState.label,
-                  hasShippingInfo: hasAnyRegisteredFulfillmentField(order.shippingInfo),
-                  shippingMethod: order.shippingInfo?.shippingMethod,
-                  cancelStatus: order.cancelStatus,
-                  cancelRequested: hasCancelRequest,
-                  refundAccountReady: order.refundAccountReady,
-                  needsCancelFinalization,
-                }];
-                if (isLinkedProductOrder && linkedStatusLabel) {
-                  guidanceItems.push({
-                    kind: "stringing_application",
-                    statusLabel: linkedStatusLabel,
-                    cancelStatus: linkedApplication?.cancelStatus,
-                  });
-                }
+                const cancelProcessing = [order, linkedApplication].some((item) => {
+                  const status = item?.status;
+                  return status === "취소처리중" || getCommonOrderStatusLabel(status) === "취소처리중";
+                }) || [order.paymentLifecycle?.cancelRequestStatus, order.paymentLifecycle?.businessStatus]
+                  .some((status) => status === "approved_pending_finalization" ||
+                    status === "취소처리중" || getCommonOrderStatusLabel(status) === "취소처리중");
+                const urgentAction = needsCancelFinalization
+                  ? "주문 취소 후처리 필요"
+                  : cancelProcessing
+                    ? "PG 취소 진행 상태 확인"
+                    : hasCancelRequest
+                      ? "취소 요청 확인"
+                      : null;
+                const reversal = order.paymentLifecycle?.refundStatus;
+                const isTerminal = (isApplication
+                  ? isStringingCanceledStatus(statusLabel) || statusLabel === "반송완료"
+                  : isOrderTerminalStatus(order.status) || isCancelFinalizedOrderStatus(order.status)) ||
+                  order.cancelStatus === "approved" ||
+                  reversal === "canceled" || reversal === "refunded" ||
+                  (!order.paymentLifecycle && (paymentState.kind === "canceled" || paymentState.kind === "refunded"));
+                const lifecyclePaymentState = order.paymentLifecycle?.paymentState;
+                const requiresPaymentCheck = order.paymentLifecycle
+                  ? order.paymentLifecycle.needsPaymentCheck ||
+                    ["waiting", "transfer", "failed", "interrupted", "expired", "abandoned"].includes(
+                      order.paymentLifecycle.paymentState,
+                    )
+                  : paymentState.needsCheck;
 
-                const requiresPaymentCheck = order.paymentLifecycle?.needsPaymentCheck ?? paymentState.needsCheck;
-                const nextAction = needsCancelFinalization || hasCancelRequest
-                  ? exceptionLabel
-                  : requiresPaymentCheck
-                    ? paymentState.actionLabel ?? "결제 상태 확인 필요"
-                    : exceptionLabel ?? (
-                      isApplication && order.linkedOrderId
-                        ? "연결 주문에서 결제와 작업 상태 확인"
-                        : inferNextActionForOperationGroup(guidanceItems).nextAction
-                    );
+                let nextAction: string;
+                if (urgentAction) {
+                  nextAction = urgentAction;
+                } else if (requiresPaymentCheck && lifecyclePaymentState === "checking") {
+                  nextAction = "결제 승인·반영 상태 확인 필요";
+                } else if (isTerminal) {
+                  nextAction = "후속 조치 없음";
+                } else if (requiresPaymentCheck) {
+                  nextAction = lifecyclePaymentState === "transfer"
+                    ? "입금 확인 필요"
+                    : lifecyclePaymentState === "failed"
+                      ? "결제 실패 확인"
+                      : paymentState.actionLabel ?? "결제 상태 확인 필요";
+                } else if (!isApplication && isOrderDeliveredStatus(order.status)) {
+                  nextAction = "구매확정/환불 요청 여부 모니터링";
+                } else if (needsStringingApplication) {
+                  nextAction = "교체 신청서 접수 여부 확인";
+                } else if (isApplication || isLinkedProductOrder) {
+                  const applicationStatus = isApplication ? statusLabel : linkedStatusLabel;
+                  if (isStringingCompletedStatus(applicationStatus) || applicationStatus === "완료") {
+                    nextAction = "신청 상세에서 배송·반송 또는 수령 상태 확인";
+                  } else if (applicationStatus === "작업 중") {
+                    nextAction = "신청 상세에서 교체 작업 완료 여부 확인";
+                  } else {
+                    // 목록 응답의 운송장 정보로는 실제 입고나 방문 접수를 확정할 수 없다.
+                    nextAction = "신청 상세에서 입고·방문 접수 및 작업 상태 확인";
+                  }
+                } else if (trackingLabel === "미등록") {
+                  nextAction = "배송 정보 미등록";
+                } else if (paymentState.kind === "not_required") {
+                  nextAction = "배송·수령 상태 확인";
+                } else {
+                  nextAction = inferNextActionForOperationItem({
+                    kind: "order",
+                    statusLabel: order.status,
+                    statusDisplayLabel: statusLabel,
+                    paymentLabel: paymentState.label,
+                    hasShippingInfo: hasAnyRegisteredFulfillmentField(order.shippingInfo),
+                    shippingMethod: order.shippingInfo?.shippingMethod,
+                  }).nextAction;
+                }
 
                 return (
                   <AdminListRow
@@ -1094,15 +1135,10 @@ export default function OrdersClient() {
                       <p className={cn(
                         adminTypography.caption,
                         "[overflow-wrap:anywhere]",
-                        exceptionLabel === nextAction && (needsCancelFinalization || hasCancelRequest
-                          ? adminDataTable.dangerText
-                          : "font-medium text-foreground"),
+                        urgentAction ? adminDataTable.dangerText : "font-medium text-foreground",
                       )}>
                         {nextAction}
                       </p>
-                      {exceptionLabel && exceptionLabel !== nextAction && (
-                        <p className={cn(adminTypography.caption, "mt-0.5")}>{exceptionLabel}</p>
-                      )}
                     </AdminListCell>
 
                     <AdminListCell align="end">
