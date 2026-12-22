@@ -1,6 +1,6 @@
 "use client";
 
-import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
+import { PaymentLifecycleBadge, PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
 import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
 
 import { resolveOrderStringingDisplay, type OrderStringingDisplay } from "@/lib/admin/order-stringing-display";
@@ -22,7 +22,6 @@ import AdminDetailSectionNav from "@/components/admin/AdminDetailSectionNav";
 import AdminPageHeader from "@/components/admin/AdminPageHeader";
 import { PortfolioDemoDataBadge } from "@/components/admin/PortfolioDemoDataBadge";
 import AdminPageShell from "@/components/admin/AdminPageShell";
-import AdminStatusCard from "@/components/admin/AdminStatusCard";
 import { LinkedDocItem } from "@/components/admin/LinkedDocsCard";
 import LinkedFlowStageCard from "@/components/admin/LinkedFlowStageCard";
 import AsyncState from "@/components/system/AsyncState";
@@ -91,7 +90,8 @@ import {
 } from "@/lib/orders/cancel-refund-policy";
 import { getPaymentDisplaySummary } from "@/lib/payments/payment-display";
 import { getCourierDisplayName } from "@/lib/shipping/courier-map";
-import { getCommonApplicationStatusLabel } from "@/lib/status-labels/base";
+import { isOrderConfirmedStatus, isOrderDeliveredStatus } from "@/lib/status/flow-status";
+import { getCommonApplicationStatusLabel, getCommonOrderStatusLabel } from "@/lib/status-labels/base";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -103,7 +103,6 @@ import {
   LinkIcon,
   Package,
   Pencil,
-  Settings,
   ShoppingCart,
   Truck,
   User,
@@ -584,12 +583,6 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
     adminCancelHasTrackingNumber,
   );
 
-  // 상단 운영 콘솔 배지 공통 클래스
-  const summaryBadgeClass = cn(
-    badgeBase,
-    badgeSizeSm,
-    "inline-flex w-fit self-start shrink-0 whitespace-nowrap",
-  );
   const shortOrderId = orderDetail._id ? orderDetail._id.slice(-6).toUpperCase() : "-";
 
   // 대표 stage 카드/연결 가이드용 기준 신청서: 서버에서 선별한 latestActiveLinkedApplication 우선 사용
@@ -866,16 +859,18 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
     paymentInfo: orderDetail.paymentInfo,
     paymentNiceSync: orderDetail.paymentNiceSync,
   });
-  const isDoneLikeStatus = ["완료", "구매확정", "취소", "cancel", "confirmed"].some((token) =>
-    String(localStatus ?? "")
-      .toLowerCase()
-      .includes(token.toLowerCase()),
-  );
+  const showPaymentReview = needsPaymentCheck || orderDetail.paymentLifecycle?.needsPaymentCheck;
+  // Keep the common guide's wording, and route the operator to the control or information it refers to.
+  const isDispatchPreparation = orderGuide.nextAction === "배송중 처리 필요";
+  const isVisitHandoff = orderGuide.nextAction === "방문 수령 완료 처리 필요";
+  const needsOrderStatusControl = adminPaymentState.kind !== "not_required" && (isDispatchPreparation || isVisitHandoff);
   const nextActionGuide: AdminNextActionGuide = isCancelRequested
     ? {
         tone: "urgent",
         title: "취소 요청 검토 필요",
         description: "취소 요청 카드에서 승인/거절 여부를 먼저 판단하세요.",
+        actionLabel: "취소 요청 확인",
+        actionHref: cancelInfo ? "#admin-order-cancel" : "#admin-order-cancel-controls",
       }
     : needsCancelFinalization
       ? {
@@ -886,6 +881,17 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
           actionLabel: "주문 취소 후처리",
           actionHref: "#admin-order-cancel-controls",
         }
+      : localStatus === "취소처리중" ||
+          [localStatus, orderDetail.paymentLifecycle?.cancelRequestStatus]
+            .some((status) => getCommonOrderStatusLabel(status) === "취소처리중" ||
+              status === "approved_pending_finalization")
+        ? {
+            tone: "urgent",
+            title: "PG 취소 진행 상태 확인",
+            description: "결제 정보에서 PG 취소 결과를 확인하세요.",
+            actionLabel: "결제 정보 확인",
+            actionHref: "#admin-order-payment",
+          }
       : linkedStringingDisplay.kind === "canceled" || linkedStringingDisplay.kind === "error"
         ? {
             tone: linkedStringingDisplay.kind === "error" ? "warning" : "info",
@@ -894,10 +900,14 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
             actionLabel: linkedStringingDisplay.applicationId ? "연결 신청서 이력 보기" : undefined,
             actionHref: linkedStringingDisplay.applicationId ? `/admin/applications/stringing/${linkedStringingDisplay.applicationId}` : undefined,
           }
-      : needsPaymentCheck
+      : showPaymentReview
         ? {
             tone: "warning",
-            title: adminPaymentState.actionLabel ?? "결제 상태 확인 필요",
+            title: orderDetail.paymentLifecycle?.needsPaymentCheck
+              ? "결제 결과 확인 필요"
+              : adminPaymentState.actionLabel ?? "결제 상태 확인 필요",
+            actionLabel: "결제 정보 확인",
+            actionHref: "#admin-order-payment",
             description:
               adminPaymentState.kind === "bank_pending"
                 ? needsStringingApplication
@@ -909,7 +919,19 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
                     ? "결제 실패 사유와 재결제 필요 여부를 확인하세요."
                     : "결제 반영 여부를 확인한 뒤 다음 처리 단계를 진행하세요.",
           }
-        : needsStringingApplication
+        : isCanceled || isOrderConfirmedStatus(localStatus)
+          ? {
+              tone: "success",
+              title: "주문 처리 종료",
+              description: "결제 정보와 처리 이력에서 기존 기록을 확인할 수 있습니다.",
+            }
+          : isOrderDeliveredStatus(localStatus)
+            ? {
+                tone: "info",
+                title: "구매확정 및 환불 요청 확인",
+                description: "배송 또는 수령이 완료된 주문입니다.",
+              }
+            : needsStringingApplication
           ? {
               tone: "warning",
               title: "교체서비스 신청서 미접수",
@@ -921,27 +943,29 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
                 tone: "warning",
                 title: "배송 정보 등록 필요",
                 description: "결제 확인 후 운송장 또는 수령 방식을 등록하세요.",
-                actionLabel: "배송 정보 등록/수정",
-                actionHref: `/admin/orders/${orderId}/shipping-update`,
+                actionLabel: "배송 정보 확인",
+                actionHref: "#admin-order-shipping",
               }
             : linkedDocs.length > 0 || Boolean(orderDetail.stringingApplicationId)
               ? {
                   tone: "info",
                   title: "주문에 포함된 교체서비스 확인",
                   description:
-                    "결제는 주문에서 처리되었습니다. 장착 정보와 요청사항은 교체 작업 정보에서 확인하세요.",
+                    "신청 상세에서 입고·방문 접수, 작업 진행과 반송 여부를 확인하세요.",
+                  actionLabel: "교체 작업 정보 보기",
+                  actionHref: "#admin-order-linked",
                 }
-              : orderGuide.stage || isDoneLikeStatus
-                ? {
-                    tone: "success",
-                    title: "처리 이력 확인",
-                    description: "상세 처리 이력과 최근 변경 내역을 확인하세요.",
-                  }
-                : {
-                    tone: "success",
-                    title: "추가 조치 필요 없음",
-                    description: "현재 기준으로 즉시 필요한 선행 조치는 없습니다.",
-                  };
+              : {
+                  tone: "info",
+                  title: adminPaymentState.kind === "not_required"
+                    ? "배송·수령 상태 확인"
+                    : orderGuide.nextAction,
+                  description: needsOrderStatusControl
+                    ? "주문 진행 상태 영역에서 현재 상태를 확인한 뒤 직접 변경할 수 있습니다."
+                    : "배송·수령 정보에서 현재 준비 및 진행 상황을 확인하세요.",
+                  actionLabel: needsOrderStatusControl ? "주문 진행 상태 보기" : "배송·수령 정보 보기",
+                  actionHref: needsOrderStatusControl ? "#admin-order-status-controls" : "#admin-order-shipping",
+                };
   const recommendedActions = [
     { label: "결제 정보 확인", href: "#admin-order-payment", show: true },
     { label: "배송/수령 정보 확인", href: "#admin-order-shipping", show: true },
@@ -1122,6 +1146,9 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
       .catch(() => showErrorToast("문의 양식 복사에 실패했습니다."));
   };
 
+  const showPaymentSync = !readOnly && !editingPayment &&
+    String(orderDetail.paymentProvider ?? "").trim().toLowerCase() === "nicepay";
+
   const handleShippingUpdate = () => {
     if (readOnly) return;
     if (isCanceled) {
@@ -1144,51 +1171,14 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
 
   return (
     <AdminPageShell variant="wide" className="space-y-4">
-      {orderDetail.paymentLifecycle ? <PaymentLifecycleSummary view={orderDetail.paymentLifecycle} admin /> : null}
       <div>
-        <div className="mb-4 space-y-4">
-          <AdminPageHeader
-            variant="detail"
-            className="flex-wrap"
-            title={`주문 ${shortOrderId} 상세`}
-            description={
-              readOnly
-                ? "현재 주문의 결제·배송·교체서비스 연결 상태를 조회합니다."
-                : "현재 주문의 결제·배송·교체서비스 연결 상태를 관리합니다."
-            }
-            icon={Settings}
-            scope={`전체 주문 ID: ${orderDetail._id}`}
-            helperText={
-              readOnly
-                ? "Portfolio Demo에서는 주문 정보를 변경할 수 없습니다."
-                : "상태 변경 전 결제·배송 정보와 연결 작업을 함께 확인하세요."
-            }
-            actions={
-              <>
-                <PortfolioDemoDataBadge kind={orderDetail.portfolioDemoDataKind} />
-                {needsCancelFinalization ? (
-                  <Badge
-                    className={cn(
-                      summaryBadgeClass,
-                      "border-destructive/30 bg-destructive/10 text-destructive",
-                    )}
-                  >
-                    PG 결제취소 감지
-                  </Badge>
-                ) : (
-                  <Badge
-                    variant={getOrderStatusBadgeSpec(localStatus).variant}
-                    className={summaryBadgeClass}
-                  >
-                    {getOrderStatusLabelForDisplay(localStatus, orderDetail.shippingInfo)}
-                  </Badge>
-                )}
-                <Badge
-                  variant={getPaymentStatusBadgeSpec(paymentBadgeStatus).variant}
-                  className={summaryBadgeClass}
-                >
-                  {paymentStatusDisplayLabel}
-                </Badge>
+        <AdminPageHeader
+          variant="compact"
+          title={`주문 #${shortOrderId} · ${orderDetail.customer.name || "고객명 미등록"}`}
+          description={`주문일시 ${formatDateTime(orderDetail.date)} · ${isLinkedStringingOrder ? "교체서비스 포함" : "일반 주문"}`}
+          actions={
+            <>
+              <PortfolioDemoDataBadge kind={orderDetail.portfolioDemoDataKind} />
                 <Button
                   type="button"
                   variant="ghost"
@@ -1231,140 +1221,77 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                     <Pencil className="mr-1 h-4 w-4" />
                     {isEditMode ? "편집 취소" : "편집 모드"}
                   </Button>
-                  <Button
-                    type="button"
-                    onClick={handleShippingUpdate}
-                    className="w-auto whitespace-nowrap bg-primary text-primary-foreground hover:bg-primary/90"
-                  >
-                    <Truck className="mr-2 h-4 w-4" />
-                    {isVisitPickup
-                      ? isShippingManagedByApplication
-                        ? "신청서 수령 정보 확인"
-                        : hasShippingInfoRegistered
-                          ? "방문 수령 정보 수정하기"
-                          : "방문 수령 정보 등록하기"
-                      : isShippingManagedByApplication
-                        ? "고객 발송 라켓 확인"
-                        : hasShippingInfoRegistered
-                          ? "배송 정보 수정하기"
-                          : "배송 정보 등록하기"}
-                  </Button>
+
                 </>
               )}
-              </>
-            }
-          />
-
-          {readOnly && (
-            <div className="rounded-lg border border-primary/25 bg-primary/5 px-4 py-3 text-ui-body-sm text-foreground">
-              <p className="font-semibold">Portfolio Demo 조회 전용</p>
-              <p className="mt-1 text-foreground/75">
-                주문·결제·배송·취소·내부 메모 변경 기능은 숨겨져 있으며 조회 기능만 제공됩니다.
-              </p>
-            </div>
+            </>
+          }
+        />
+        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+          <p className={cn(adminTypography.caption, "[overflow-wrap:anywhere]")}>
+            전체 주문 ID {orderDetail._id}
+          </p>
+          {orderDetail.items[0] && (
+            <Link
+              href="#admin-order-items"
+              className={cn(adminTypography.bodyStrong, "min-w-0 [overflow-wrap:anywhere] underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring")}
+            >
+              {orderDetail.items[0].name}
+              {orderDetail.items.length > 1 ? ` 외 ${orderDetail.items.length - 1}종` : ""}
+            </Link>
           )}
-
-          {/* 상태 요약 카드 */}
-          <div className={adminSurface.statusGrid}>
-            <AdminStatusCard
-              density="compact"
-              title="주문 상태"
-              value={(() => {
-                if (needsCancelFinalization) {
-                  return (
-                    <div className="flex flex-col items-start gap-1">
-                      <Badge
-                        className={cn(
-                          summaryBadgeClass,
-                          "border-destructive/30 bg-destructive/10 text-destructive",
-                        )}
-                      >
-                        PG 결제취소 감지
-                      </Badge>
-                      <span className="text-ui-label text-foreground/70">
-                        주문 상태:{" "}
-                        {getOrderStatusLabelForDisplay(localStatus, orderDetail.shippingInfo)}
-                      </span>
-                    </div>
-                  );
-                }
-                const st = getOrderStatusBadgeSpec(localStatus);
-                return (
-                  <Badge variant={st.variant} className={summaryBadgeClass}>
-                    {getOrderStatusLabelForDisplay(localStatus, orderDetail.shippingInfo)}
-                  </Badge>
-                );
-              })()}
-              description={`주문일시 ${formatDateTime(orderDetail.date)}`}
-              icon={Package}
-              tone={isCancelRequested || needsCancelFinalization ? "danger" : "neutral"}
-            />
-            <AdminStatusCard
-              density="compact"
-              title="결제 상태"
-              value={(() => {
-                const pay = getPaymentStatusBadgeSpec(paymentBadgeStatus);
-                return (
-                  <Badge variant={pay.variant} className={summaryBadgeClass}>
-                    {paymentStatusDisplayLabel}
-                  </Badge>
-                );
-              })()}
-              description={`총 결제금액 ${formatCurrency(orderDetail.total)}`}
-              icon={CreditCard}
-              tone={needsPaymentCheck ? "warning" : "neutral"}
-            />
-            <AdminStatusCard
-              density="compact"
-              title="수령/배송"
-              value={
-                <Badge variant={shippingMethodBadge.variant} className={summaryBadgeClass}>
-                  {shippingMethodBadge.label}
+          <p className={adminTypography.bodyStrong}>
+            총 결제금액 <span className={adminTypography.money}>{formatCurrency(orderDetail.total)}</span>
+          </p>
+        </div>
+        {readOnly && (
+          <p className={cn(adminTypography.bodyStrong, "mb-4 rounded-lg border border-border bg-muted/25 px-4 py-2")}>
+            Portfolio Demo 조회 전용
+          </p>
+        )}
+        <dl className={cn(adminSurface.card, "mb-4 grid gap-x-6 gap-y-3 px-4 py-3 sm:grid-cols-2 xl:grid-cols-4")}>
+          <div>
+            <dt className={adminTypography.caption}>주문 진행</dt>
+            <dd className={adminTypography.bodyStrong}>
+              {getOrderStatusLabelForDisplay(localStatus, orderDetail.shippingInfo)}
+            </dd>
+          </div>
+          <div>
+            <dt className={adminTypography.caption}>결제 상태</dt>
+            <dd className="mt-0.5">
+              {orderDetail.paymentLifecycle ? (
+                <PaymentLifecycleBadge view={orderDetail.paymentLifecycle} />
+              ) : (
+                <Badge variant={getPaymentStatusBadgeSpec(paymentBadgeStatus).variant}>
+                  {paymentStatusDisplayLabel}
                 </Badge>
-              }
-              description={
-                isShippingManagedByApplication
-                  ? "고객 발송 라켓·반송 운송장은 교체 작업에서 관리"
-                  : hasShippingInfoRegistered
-                    ? "배송/수령 정보 등록됨"
-                    : "배송/수령 정보 확인 필요"
-              }
-              icon={Truck}
-              tone={needsShippingInfo ? "warning" : "neutral"}
-            />
-            {isLinkedStringingOrder ? (
-              <AdminStatusCard
-                density="compact"
-                title="연결 교체 작업"
-                value={
-                  needsStringingApplication || linkedStringingDisplay.kind === "error" ? (
-                    <Badge
-                      className={cn(
-                        summaryBadgeClass,
-                        "border-warning/30 bg-warning/10 text-warning",
-                      )}
-                    >
-                      {linkedStringingDisplay.label}
-                    </Badge>
-                  ) : (
-                    linkedStringingDisplay.label
-                  )
-                }
-                description={linkedStringingDisplay.description}
-                icon={LinkIcon}
-                tone={needsStringingApplication || linkedStringingDisplay.kind === "error" ? "warning" : linkedStringingDisplay.kind === "canceled" ? "neutral" : "primary"}
-              />
-            ) : (
-              <AdminStatusCard
-                density="compact"
-                title="연결 교체 작업"
-                value="교체 작업 없음"
-                description="일반 주문으로 처리합니다."
-                icon={LinkIcon}
-              />
+              )}
+            </dd>
+            {showPaymentReview && (
+              <dd className="mt-1">
+                <Link href="#admin-order-payment" className="text-ui-label font-medium underline underline-offset-4">
+                  결제 확인 근거 보기
+                </Link>
+              </dd>
             )}
           </div>
-        </div>
+          <div>
+            <dt className={adminTypography.caption}>수령 방식</dt>
+            <dd className={adminTypography.bodyStrong}>{shippingMethodBadge.label}</dd>
+            <dd className={adminTypography.caption}>
+              {isShippingManagedByApplication ? "신청서에서 배송·반송 정보 관리"
+                : hasShippingInfoRegistered ? "배송·수령 정보 등록됨" : "배송·수령 정보 확인 필요"}
+            </dd>
+          </div>
+          {isLinkedStringingOrder && (
+            <div>
+              <dt className={adminTypography.caption}>연결 교체서비스</dt>
+              <dd className={cn(adminTypography.bodyStrong, "[overflow-wrap:anywhere]")}>
+                {linkedStringingDisplay.label}
+              </dd>
+            </div>
+          )}
+        </dl>
 
         <AdminDetailSectionNav
           className="mb-4"
@@ -1375,10 +1302,11 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
             ...(isLinkedStringingOrder
               ? [{ href: "#admin-order-linked", label: "교체서비스" }]
               : []),
-            { href: "#admin-order-customer", label: "고객정보" },
-            { href: "#admin-order-payment", label: "결제정보" },
-            { href: "#admin-order-shipping", label: "배송정보" },
             { href: "#admin-order-items", label: "주문품목" },
+            { href: "#admin-order-customer", label: "고객정보" },
+            { href: "#admin-order-shipping", label: "배송정보" },
+            { href: "#admin-order-payment", label: "결제정보" },
+            { href: "#admin-order-cancel-controls", label: "주문 처리" },
             { href: "#admin-order-notes", label: "메모" },
             { href: "#admin-order-history", label: "이력" },
           ]}
@@ -1397,10 +1325,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                     ? "정상"
                     : "안내"
             }
-            stage={
-              orderGuide.stage ||
-              getOrderStatusLabelForDisplay(localStatus, orderDetail.shippingInfo)
-            }
+            stage={getOrderStatusLabelForDisplay(localStatus, orderDetail.shippingInfo)}
             nextActionTitle={nextActionGuide.title}
             nextActionDescription={nextActionGuide.description}
             primaryAction={
@@ -1410,7 +1335,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                 </Button>
               ) : null
             }
-            secondaryActions={recommendedActions.slice(0, 2).map((action) => (
+            secondaryActions={recommendedActions.filter((action) => action.href !== nextActionGuide.actionHref || readOnly).slice(0, 2).map((action) => (
               <Button
                 key={action.href}
                 asChild
@@ -1421,28 +1346,15 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                 <a href={action.href}>{action.label}</a>
               </Button>
             ))}
-            note="결제대기 되돌리기 같은 역방향 변경은 일반 다음 작업으로 노출하지 않습니다."
-            footer={
-              latestProcessingHistory ? (
-                <div className="grid grid-cols-2 gap-1.5 leading-relaxed">
-                  <p>
-                    <span className="font-medium text-foreground">마지막 처리:</span>{" "}
-                    {latestProcessingHistoryStatusLabel}
-                  </p>
-                  <p>
-                    <span className="font-medium text-foreground">처리 시각:</span>{" "}
-                    {latestProcessingDate}
-                  </p>
-                  {latestProcessingHistory.description ? (
-                    <p className="col-span-2">
-                      <span className="font-medium text-foreground">내용:</span>{" "}
-                      {latestProcessingHistory.description}
-                    </p>
-                  ) : null}
-                </div>
-              ) : null
-            }
           />
+          {hasNiceUnsettledAmountShortage && (
+            <p className="mb-4 rounded-md border border-warning/30 bg-warning/5 px-4 py-2 text-ui-body-sm">
+              NICE 미정산금액 부족으로 자동 카드취소가 거절되었습니다.{" "}
+              <Link href="#admin-order-payment" className="font-medium underline underline-offset-4">
+                결제 정보에서 대응 절차 확인
+              </Link>
+            </p>
+          )}
           {needsCancelFinalization && (
             <div className="mb-6 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-ui-body-sm text-destructive">
               <p className="font-semibold">PG 결제취소 감지</p>
@@ -1487,8 +1399,108 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                 </div>
               }
             />
+            {!readOnly && isCancelRequested && localStatus !== "취소" && (
+              <div className="mt-2 flex justify-end">
+                <Button asChild variant="outline" size="sm">
+                  <Link href="#admin-order-cancel-controls">취소 승인·거절 영역으로 이동</Link>
+                </Button>
+              </div>
+            )}
           </div>
         )}
+
+          {/* 주문 항목 */}
+          <Card
+            id="admin-order-items"
+            className={adminSurface.card}
+          >
+            <CardHeader className="bg-muted/20 border-b border-border/60 pb-3">
+              <CardTitle className="flex items-center">
+                <ShoppingCart className="mr-2 h-5 w-5 text-foreground" />
+                주문 항목
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-5">
+              <div className="space-y-4">
+                {orderDetail.items.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="flex flex-wrap items-start justify-between gap-3 border-b border-border py-3 last:border-b-0"
+                  >
+                    <div className="flex min-w-0 flex-1 basis-52 gap-3 [overflow-wrap:anywhere]">
+                      <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border/60 bg-background">
+                        {item.imageUrl ? (
+                          <Image
+                            src={item.imageUrl}
+                            alt={item.name}
+                            fill
+                            sizes="64px"
+                            className="object-cover"
+                          />
+                        ) : (
+                          <div
+                            className="flex h-full w-full items-center justify-center text-muted-foreground"
+                            aria-label="상품 이미지 없음"
+                          >
+                            <Package className="h-6 w-6" aria-hidden="true" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h4 className="line-clamp-2 break-keep font-semibold text-foreground">
+                          {item.name}
+                        </h4>
+                        <p className="text-ui-body-sm text-foreground/80">수량: {item.quantity}개</p>
+                        {item.selectedStringName && (
+                          <p className="text-ui-label text-foreground/70">
+                            선택 스트링: {item.selectedStringName}
+                          </p>
+                        )}
+                        {item.selectedGauge && (
+                          <p className="text-ui-label text-foreground/70">
+                            게이지(굵기): {formatGaugeLabel(item.selectedGauge)}
+                          </p>
+                        )}
+                        {(item.selectedColorLabel || item.selectedColor) && (
+                          <p className="flex items-center gap-2 text-ui-label text-foreground/70">
+                            <span>색상:</span>
+                            {item.selectedColorHex && (
+                              <span
+                                className="h-3 w-3 rounded-full border border-border"
+                                style={{
+                                  backgroundColor: item.selectedColorHex,
+                                }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>{item.selectedColorLabel || item.selectedColor}</span>
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="whitespace-nowrap font-semibold tabular-nums text-foreground">
+                        단가: {formatCurrency(item.price)}
+                      </p>
+                      {typeof item.stringPrice === "number" && item.stringPrice > 0 && (
+                        <p className="whitespace-nowrap text-ui-body-sm tabular-nums text-foreground/80">
+                          스트링 가격: {formatCurrency(item.stringPrice)}
+                        </p>
+                      )}
+                      {typeof item.mountingFee === "number" && item.mountingFee > 0 && (
+                        <p className="whitespace-nowrap text-ui-body-sm tabular-nums text-foreground/80">
+                          장착비: {formatCurrency(item.mountingFee)}
+                        </p>
+                      )}
+                      <p className="whitespace-nowrap text-ui-body-sm tabular-nums text-foreground/80">
+                        상품 소계: {formatCurrency(item.price * item.quantity)}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
 
         {/* 연결 교체 작업 통합 패널 */}
         {isLinkedStringingOrder && (
@@ -1504,17 +1516,6 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                       {linkedStringingDisplay.description}
                     </CardDescription>
                   </div>
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      "w-fit",
-                      needsStringingApplication
-                        ? "border-warning/30 text-warning"
-                        : "border-primary/30 text-primary",
-                    )}
-                  >
-                    {linkedStringingDisplay.label}
-                  </Badge>
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -1534,20 +1535,6 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                     </p>
                   </div>
                 ) : null}
-                {latestLinkedApplication?.id && latestLinkedApplication?.status && (
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 rounded-lg border border-primary/15 bg-primary/[0.03] px-3 py-2">
-                    <p className={adminTypography.bodyStrong}>
-                      연결 진행 단계:{" "}
-                      {orderGuide.stage ||
-                        getCommonApplicationStatusLabel(latestLinkedApplication.status) ||
-                        latestLinkedApplication.status}
-                    </p>
-                    <p className={cn("text-right", adminTypography.meta)}>
-                      다음 할 일:{" "}
-                      <span className="font-medium text-foreground">{orderGuide.nextAction}</span>
-                    </p>
-                  </div>
-                )}
                 {latestLinkedApplication?.id && latestLinkedApplication?.status && (
                   <details className="group rounded-lg border border-border/60 bg-background/60 p-1">
                     <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 rounded-md px-3 py-2 text-ui-body-sm font-medium text-foreground transition-colors hover:bg-muted/30 [&::-webkit-details-marker]:hidden">
@@ -1770,284 +1757,11 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
           </div>
         )}
 
-        <Card className={cn("mb-6", adminSurface.cardMuted)}>
-          <CardHeader className="pb-2">
-            <CardTitle className={adminTypography.panelTitle}>재고 운영 정보</CardTitle>
-            <CardDescription className={adminTypography.meta}>
-              차감·복구 기준만 보조 정보로 확인합니다.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className={adminSurface.fieldPanel}>
-              <div className="space-y-1.5 text-ui-label leading-relaxed text-muted-foreground">
-                <p>
-                  <span className="font-medium text-foreground">재고 차감 방식:</span>{" "}
-                  {isVariantStockMode ? "색상×게이지(굵기) 조합 재고" : "기존 재고 방식"}
-                </p>
-                <p>
-                  {isVariantStockMode
-                    ? "선택한 색상과 게이지(굵기) 조합 기준으로 재고가 차감되었습니다."
-                    : "기존 색상/게이지(굵기) 재고 기준으로 처리된 주문입니다."}
-                </p>
-                {isVariantStockMode ? (
-                  <div className="space-y-1">
-                    {variantStockDeductionItems.map((item, index) => (
-                      <p key={`${item.name}-${index}`}>
-                        {item.name}: 색상 {stringColorLabel(item.stockDeduction?.colorValue) || "-"}{" "}
-                        / 게이지(굵기) {formatGaugeLabel(item.stockDeduction?.gaugeValue) || "-"}
-                      </p>
-                    ))}
-                  </div>
-                ) : null}
-                <p>
-                  <span className="font-medium text-foreground">조합 재고 복구:</span>{" "}
-                  {orderDetail.stockRestore?.variantStockRestoredAt
-                    ? "복구 완료"
-                    : "복구 정보 없음"}
-                </p>
-                {orderDetail.stockRestore?.variantStockRestoredAt ? (
-                  <p>
-                    {formatDateTime(orderDetail.stockRestore.variantStockRestoredAt)}
-                    {orderDetail.stockRestore.variantStockRestoreReason
-                      ? ` · ${orderDetail.stockRestore.variantStockRestoreReason}`
-                      : ""}
-                  </p>
-                ) : isVariantStockMode && isCanceledState ? (
-                  <p className="text-muted-foreground/80">
-                    취소 처리 데이터에서 조합 재고 복구 시각이 확인되지 않았습니다.
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* 주문 상태 및 요약 */}
-        <Card className={cn("mb-6 overflow-hidden", adminSurface.cardMuted)}>
-          <CardHeader className="bg-muted/20 border-b border-border/60 pb-3">
-            <div className="flex items-center justify-between gap-3">
-              <CardTitle>
-                {readOnly
-                  ? isLinkedStringingOrder
-                    ? "결제·취소·환불 상태"
-                    : "주문 상태"
-                  : isLinkedStringingOrder
-                    ? "결제·취소·환불"
-                    : "주문 처리 정보"}
-              </CardTitle>
-              {(() => {
-                const st = getOrderStatusBadgeSpec(localStatus);
-                return (
-                  <Badge
-                    variant={st.variant}
-                    className={cn(badgeBase, badgeSizeSm, "w-fit self-start")}
-                  >
-                    {getOrderStatusLabelForDisplay(localStatus, orderDetail.shippingInfo)}
-                  </Badge>
-                );
-              })()}
-            </div>
-            <CardDescription>
-              {readOnly
-                ? isLinkedStringingOrder
-                  ? "결제·취소·환불 상태와 연결 진행 단계를 조회합니다."
-                  : "현재 주문 상태와 취소 관련 정보를 조회합니다."
-                : isLinkedStringingOrder
-                  ? "결제 상태를 확인하고 취소/환불을 처리합니다. 통합 진행 상태는 위 연결 진행 단계에서 변경하세요."
-                  : "현재 주문의 상태 변경과 취소 관련 운영 액션을 한곳에서 처리합니다."}
-              <br />
-              {/* 방문 수령 주문은 수령 전/후 기준으로 안내 문구 분기 */}
-              {isVisitPickup
-                ? `${formatDate(orderDetail.date)}에 접수된 주문입니다. · 주문 취소(수령 전)와 환불(수령 후)은 별도 정책으로 운영합니다.`
-                : `${formatDate(orderDetail.date)}에 접수된 주문입니다. · 주문 취소(배송 전)와 환불(배송 후)은 별도 정책으로 운영합니다.`}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="p-5">
-            <div className="grid grid-cols-[minmax(0,1fr)_300px] gap-3">
-              {/* 왼쪽: 상태 변경 영역 */}
-              <div className="rounded-xl border border-border/60 bg-background p-4">
-                <div className="space-y-3">
-                  {isLinkedStringingOrder ? (
-                    <div className="rounded-md border border-primary/20 bg-primary/5 px-3 py-3 text-ui-body-sm text-foreground/80">
-                      <p className="font-medium text-foreground">
-                        이 주문은 교체서비스 신청서와 연결되어 있습니다.
-                      </p>
-                      <p className="mt-1">
-                        주문과 신청서의 진행 상태는 상단 연결 진행 단계에서 함께 변경합니다. 이
-                        영역에서는 결제 상태를 확인하고 취소/환불을 처리하세요.
-                      </p>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="rounded-md border border-border bg-muted/20 px-3 py-2 text-ui-body-sm font-medium text-foreground">
-                        이 영역은 현재 주문의 개별 상태만 조정합니다.
-                      </div>
-                      <div>
-                        <p className="text-ui-body-sm font-semibold text-foreground">
-                          주문 진행 상태
-                        </p>
-                        <p className="mt-1 text-ui-label text-foreground/75">
-                          현재 주문의 진행 단계를 확인하고 필요한 경우 상태를 변경합니다.
-                        </p>
-                      </div>
-
-                      <div className="max-w-[280px]">
-                        <OrderStatusSelect
-                          orderId={orderId!}
-                          currentStatus={localStatus}
-                          paymentStatus={orderDetail.paymentStatus}
-                          shippingInfo={orderDetail.shippingInfo}
-                          readOnly={readOnly}
-                        />
-                      </div>
-                    </>
-                  )}
-
-                  {!isCanceled && (
-                    <p className="text-ui-label text-foreground/75">
-                      운영 기준: {cancelPolicyMessage}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* 오른쪽: 취소/승인/거절 액션 영역 */}
-              <div className="rounded-xl border border-border/60 bg-background p-4">
-                <div className="space-y-3">
-                  <div>
-                    <p className="text-ui-body-sm font-semibold text-foreground">
-                      {readOnly ? "취소/환불 정책" : "운영 액션"}
-                    </p>
-                    <p className="mt-1 text-ui-label text-foreground/75">
-                      {readOnly
-                        ? "현재 취소 요청과 환불 계좌·결제 상태를 조회합니다."
-                        : "고객 요청 기반 취소 승인/거절 또는 관리자 직접 취소를 진행합니다. 처리 전 환불 계좌·결제 상태를 먼저 확인해주세요."}
-                    </p>
-                  </div>
-
-                  <div
-                    id="admin-order-cancel-controls"
-                    className="flex min-h-[40px] flex-wrap items-center gap-2"
-                  >
-                    {readOnly ? (
-                      <div className="rounded-md border border-border bg-muted px-3 py-2 text-ui-body-sm text-foreground/80">
-                        Portfolio Demo 조회 전용 · 취소/환불 처리를 실행할 수 없습니다.
-                      </div>
-                    ) : localStatus === "취소" ? (
-                      <div className="rounded-md border border-border bg-muted px-3 py-2 text-ui-body-sm text-foreground/80">
-                        취소된 주문입니다. 추가 액션이 불가능합니다.
-                      </div>
-                    ) : isCancelRequested ? (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          onClick={() => setConfirmAction("approveCancel")}
-                          disabled={isProcessingCancelRequest || !isCancelableByPolicy}
-                        >
-                          취소 승인
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setIsRejectDialogOpen(true)}
-                          disabled={isProcessingCancelRequest}
-                        >
-                          취소 거절
-                        </Button>
-                      </>
-                    ) : (
-                      <AdminCancelOrderDialog
-                        orderId={orderId!}
-                        onCancelSuccess={handleCancelSuccess}
-                        key={"cancel-" + allHistory.length}
-                        disabled={!isCancelableByPolicy}
-                        status={localStatus}
-                        hasTrackingNumber={adminCancelHasTrackingNumber}
-                        needsCancelFinalization={needsCancelFinalization}
-                      />
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {!readOnly && <AdminConfirmDialog
-                open={confirmAction === "approveCancel"}
-                title="취소 요청을 승인할까요?"
-                description={
-                  isForceCancelRequired
-                    ? "이 주문은 일반 사용자 취소가 불가능한 상태입니다. 관리자는 운영상 강제 취소할 수 있지만, 결제취소, 포인트 회수/복구, 재고 복구, 연결된 교체서비스 취소가 함께 처리될 수 있습니다. 실제 상품 회수 여부와 CS 상황을 확인한 뒤 진행하세요."
-                    : "고객의 주문 취소 요청을 승인합니다.\n결제 수단에 따라 PG 취소 또는 환불 처리가 함께 진행될 수 있습니다.\n처리 후 주문/결제 상태가 변경되므로 환불 계좌와 결제 상태를 먼저 확인해주세요."
-                }
-                severity="danger"
-                confirmText="취소 승인"
-                onOpenChange={(open) => {
-                  if (!open) {
-                    setConfirmAction(null);
-                  }
-                }}
-                onConfirm={handleConfirmCancelRequestAction}
-                onCancel={() => setConfirmAction(null)}
-                eventKey="admin-order-cancel-approve-confirm"
-                eventMeta={{ orderId }}
-              />}
-
-              {!readOnly && <AlertDialog
-                open={isRejectDialogOpen}
-                onOpenChange={(open) => {
-                  setIsRejectDialogOpen(open);
-                  if (!open && !isProcessingCancelRequest) {
-                    setRejectMemo("");
-                  }
-                }}
-              >
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>취소 요청을 거절할까요?</AlertDialogTitle>
-                    <AlertDialogDescription className="whitespace-pre-line">
-                      고객의 주문 취소 요청을 거절합니다.
-                      {"\n"}
-                      주문은 기존 처리 흐름을 유지하며, 필요한 경우 거절 사유를 남겨 처리 이력으로
-                      관리할 수 있습니다.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <div className="space-y-2">
-                    <Label htmlFor="cancel-reject-memo">
-                      거절 사유 <span className="text-ui-label text-muted-foreground">(선택)</span>
-                    </Label>
-                    <Textarea
-                      id="cancel-reject-memo"
-                      placeholder="예) 이미 배송 준비가 완료되어 취소가 어렵습니다."
-                      value={rejectMemo}
-                      onChange={(event) => setRejectMemo(event.target.value)}
-                      disabled={isProcessingCancelRequest}
-                    />
-                  </div>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel disabled={isProcessingCancelRequest}>취소</AlertDialogCancel>
-                    <AlertDialogAction
-                      className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        if (isProcessingCancelRequest) return;
-                        void handleRejectCancelRequest();
-                      }}
-                      disabled={isProcessingCancelRequest}
-                    >
-                      취소 거절
-                    </AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>}
-            </div>
-          </CardContent>
-        </Card>
-
-        <div className="grid grid-cols-12 gap-4">
+        <div className="my-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* 고객 및 수령 정보 */}
           <Card
             id="admin-order-customer"
-            className={cn("col-span-6 overflow-hidden", adminSurface.tableCard)}
+            className={cn("min-w-0 [overflow-wrap:anywhere]", adminSurface.card)}
           >
             <CardHeader className="bg-muted/20 border-b border-border/60 pb-3">
               <CardTitle className="flex items-center justify-between">
@@ -2149,7 +1863,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
           {/* 배송 정보 */}
           <Card
             id="admin-order-shipping"
-            className="overflow-hidden border border-border/70 bg-card shadow-sm col-span-6"
+            className={cn("min-w-0 [overflow-wrap:anywhere]", adminSurface.card)}
           >
             <CardHeader className="bg-muted/20 border-b border-border/60 pb-3">
               <CardTitle className="flex items-center">
@@ -2158,6 +1872,28 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                   ? "고객 발송·반송 정보"
                   : getOrderDeliveryInfoTitle(orderDetail.shippingInfo)}
               </CardTitle>
+              {!readOnly && !isShippingManagedByApplication && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    onClick={handleShippingUpdate}
+                    className="w-auto whitespace-nowrap bg-primary text-primary-foreground hover:bg-primary/90"
+                  >
+                    <Truck className="mr-2 h-4 w-4" />
+                    {isVisitPickup
+                      ? isShippingManagedByApplication
+                        ? "신청서 수령 정보 확인"
+                        : hasShippingInfoRegistered
+                          ? "방문 수령 정보 수정하기"
+                          : "방문 수령 정보 등록하기"
+                      : isShippingManagedByApplication
+                        ? "고객 발송 라켓 확인"
+                        : hasShippingInfoRegistered
+                          ? "배송 정보 수정하기"
+                          : "배송 정보 등록하기"}
+                  </Button>
+                </div>
+              )}
               {isShippingManagedByApplication && (
                 <CardDescription>
                   고객 발송 라켓, 입고 확인, 작업 완료 후 반송 운송장을 교체 작업 기준으로
@@ -2362,7 +2098,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
           {/* 결제 정보 */}
           <Card
             id="admin-order-payment"
-            className="overflow-hidden border border-border/70 bg-card shadow-sm col-span-6"
+            className={cn("min-w-0 [overflow-wrap:anywhere]", adminSurface.card)}
           >
             <CardHeader className="bg-muted/20 border-b border-border/60 pb-3">
               <CardTitle className="flex items-center justify-between">
@@ -2372,7 +2108,33 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                 </div>
                 {isEditMode && <Edit3 className="h-4 w-4 text-muted-foreground" />}
               </CardTitle>
+              {showPaymentSync && (
+                <div className="flex justify-end">
+                  <Button variant="outline" size="sm" onClick={handleNiceSync} disabled={isSyncingNice}>
+                    {isSyncingNice ? "확인 중..." : "PG 상태 다시 확인"}
+                  </Button>
+                </div>
+              )}
             </CardHeader>
+
+            {orderDetail.paymentLifecycle && (
+              <details
+                open={showPaymentReview || undefined}
+                className="mx-5 mt-3 rounded-md border border-border"
+              >
+                <summary className="cursor-pointer rounded-md px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+                  결제 승인·업무 반영 근거
+                </summary>
+                <PaymentLifecycleSummary view={orderDetail.paymentLifecycle} admin />
+              </details>
+            )}
+            {showPaymentReview && !orderDetail.paymentLifecycle?.needsPaymentCheck && (
+              <p className={cn(adminTypography.body, "mx-5 mt-3")}>
+                <Link href="/admin/payments/reconciliation" className="font-medium underline underline-offset-4">
+                  결제 대사 열기
+                </Link>
+              </p>
+            )}
 
             {editingPayment ? (
               <CardContent className="p-5">
@@ -2391,25 +2153,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
               <>
                 <CardContent className="p-5">
                   <div className="space-y-3">
-                    <div className="grid grid-cols-3 gap-3">
-                      <AdminCompactField
-                        label="총 결제 금액"
-                        value={formatCurrency(orderDetail.total)}
-                        valueClassName="font-semibold text-primary"
-                      />
-                      <AdminCompactField
-                        label="결제 상태"
-                        value={(() => {
-                          const pay = getPaymentStatusBadgeSpec(paymentBadgeStatus);
-                          return (
-                            <Badge variant={pay.variant} className={cn(badgeBase, badgeSizeSm)}>
-                              {paymentStatusDisplayLabel}
-                            </Badge>
-                          );
-                        })()}
-                      />
-                      <AdminCompactField label="결제 방식" value={paymentMethodDisplayLabel} />
-                    </div>
+                    <AdminCompactField label="결제 방식" value={paymentMethodDisplayLabel} />
 
                     <div className="grid grid-cols-2 gap-2 rounded-lg border border-border/60 bg-muted/15 p-3 xl:grid-cols-3">
                       <AdminCompactField
@@ -2463,21 +2207,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                           paymentCardLabel={orderDetail.paymentCardLabel}
                           paymentNiceSync={orderDetail.paymentNiceSync}
                         />
-                        {!readOnly &&
-                          String(orderDetail.paymentProvider ?? "")
-                            .trim()
-                            .toLowerCase() === "nicepay" && (
-                          <div className="mt-3">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={handleNiceSync}
-                              disabled={isSyncingNice}
-                            >
-                              {isSyncingNice ? "확인 중..." : "PG 상태 다시 확인"}
-                            </Button>
-                          </div>
-                        )}
+
                       </div>
                     </details>
                   </div>
@@ -2519,7 +2249,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                           <Copy className="mr-2 h-4 w-4" />
                           NICE 문의 양식 복사
                         </Button>
-                        {!readOnly && (
+                        {!readOnly && !showPaymentSync && (
                           <Button
                             variant="outline"
                             size="sm"
@@ -2549,99 +2279,281 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
             )}
           </Card>
 
-          {/* 주문 항목 */}
-          <Card
-            id="admin-order-items"
-            className="overflow-hidden border border-border/70 bg-card shadow-sm col-span-6"
-          >
-            <CardHeader className="bg-muted/20 border-b border-border/60 pb-3">
-              <CardTitle className="flex items-center">
-                <ShoppingCart className="mr-2 h-5 w-5 text-foreground" />
-                주문 항목
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-5">
-              <div className="space-y-4">
-                {orderDetail.items.map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-start justify-between gap-3 rounded-xl bg-muted p-4 transition-colors hover:bg-muted dark:hover:bg-muted"
-                  >
-                    <div className="flex min-w-0 flex-1 gap-3">
-                      <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border/60 bg-background">
-                        {item.imageUrl ? (
-                          <Image
-                            src={item.imageUrl}
-                            alt={item.name}
-                            fill
-                            sizes="64px"
-                            className="object-cover"
-                          />
-                        ) : (
-                          <div
-                            className="flex h-full w-full items-center justify-center text-muted-foreground"
-                            aria-label="상품 이미지 없음"
-                          >
-                            <Package className="h-6 w-6" aria-hidden="true" />
-                          </div>
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <h4 className="line-clamp-2 break-keep font-semibold text-foreground">
-                          {item.name}
-                        </h4>
-                        <p className="text-ui-body-sm text-foreground/80">수량: {item.quantity}개</p>
-                        {item.selectedStringName && (
-                          <p className="text-ui-label text-foreground/70">
-                            선택 스트링: {item.selectedStringName}
-                          </p>
-                        )}
-                        {item.selectedGauge && (
-                          <p className="text-ui-label text-foreground/70">
-                            게이지(굵기): {formatGaugeLabel(item.selectedGauge)}
-                          </p>
-                        )}
-                        {(item.selectedColorLabel || item.selectedColor) && (
-                          <p className="flex items-center gap-2 text-ui-label text-foreground/70">
-                            <span>색상:</span>
-                            {item.selectedColorHex && (
-                              <span
-                                className="h-3 w-3 rounded-full border border-border"
-                                style={{
-                                  backgroundColor: item.selectedColorHex,
-                                }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>{item.selectedColorLabel || item.selectedColor}</span>
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <p className="whitespace-nowrap font-semibold tabular-nums text-foreground">
-                        단가: {formatCurrency(item.price)}
-                      </p>
-                      {typeof item.stringPrice === "number" && item.stringPrice > 0 && (
-                        <p className="whitespace-nowrap text-ui-body-sm tabular-nums text-foreground/80">
-                          스트링 가격: {formatCurrency(item.stringPrice)}
-                        </p>
-                      )}
-                      {typeof item.mountingFee === "number" && item.mountingFee > 0 && (
-                        <p className="whitespace-nowrap text-ui-body-sm tabular-nums text-foreground/80">
-                          장착비: {formatCurrency(item.mountingFee)}
-                        </p>
-                      )}
-                      <p className="whitespace-nowrap text-ui-body-sm tabular-nums text-foreground/80">
-                        상품 소계: {formatCurrency(item.price * item.quantity)}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
+
         </div>
+
+        {/* 주문 상태 및 요약 */}
+        <Card className={cn("mb-6 overflow-hidden", adminSurface.cardMuted)}>
+          <CardHeader className="bg-muted/20 border-b border-border/60 pb-3">
+            <div className="flex items-center justify-between gap-3">
+              <CardTitle>
+                {readOnly
+                  ? isLinkedStringingOrder
+                    ? "결제·취소·환불 상태"
+                    : "주문 상태"
+                  : isLinkedStringingOrder
+                    ? "결제·취소·환불"
+                    : "주문 처리 정보"}
+              </CardTitle>
+              {(() => {
+                const st = getOrderStatusBadgeSpec(localStatus);
+                return (
+                  <Badge
+                    variant={st.variant}
+                    className={cn(badgeBase, badgeSizeSm, "w-fit self-start")}
+                  >
+                    {getOrderStatusLabelForDisplay(localStatus, orderDetail.shippingInfo)}
+                  </Badge>
+                );
+              })()}
+            </div>
+            <CardDescription>
+              {readOnly
+                ? isLinkedStringingOrder
+                  ? "결제·취소·환불 상태와 연결 진행 단계를 조회합니다."
+                  : "현재 주문 상태와 취소 관련 정보를 조회합니다."
+                : isLinkedStringingOrder
+                  ? "결제 상태를 확인하고 취소/환불을 처리합니다. 통합 진행 상태는 위 연결 진행 단계에서 변경하세요."
+                  : "현재 주문의 상태 변경과 취소 관련 운영 액션을 한곳에서 처리합니다."}
+              <br />
+              {/* 방문 수령 주문은 수령 전/후 기준으로 안내 문구 분기 */}
+              {isVisitPickup
+                ? `${formatDate(orderDetail.date)}에 접수된 주문입니다. · 주문 취소(수령 전)와 환불(수령 후)은 별도 정책으로 운영합니다.`
+                : `${formatDate(orderDetail.date)}에 접수된 주문입니다. · 주문 취소(배송 전)와 환불(배송 후)은 별도 정책으로 운영합니다.`}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-5">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,300px)]">
+              {/* 왼쪽: 상태 변경 영역 */}
+              <div className="rounded-xl border border-border/60 bg-background p-4">
+                <div className="space-y-3">
+                  {isLinkedStringingOrder ? (
+                    <div className="rounded-md border border-primary/20 bg-primary/5 px-3 py-3 text-ui-body-sm text-foreground/80">
+                      <p className="font-medium text-foreground">
+                        이 주문은 교체서비스 신청서와 연결되어 있습니다.
+                      </p>
+                      <p className="mt-1">
+                        주문과 신청서의 진행 상태는 상단 연결 진행 단계에서 함께 변경합니다. 이
+                        영역에서는 결제 상태를 확인하고 취소/환불을 처리하세요.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rounded-md border border-border bg-muted/20 px-3 py-2 text-ui-body-sm font-medium text-foreground">
+                        이 영역은 현재 주문의 개별 상태만 조정합니다.
+                      </div>
+                      <div>
+                        <p className="text-ui-body-sm font-semibold text-foreground">
+                          주문 진행 상태
+                        </p>
+                        <p className="mt-1 text-ui-label text-foreground/75">
+                          현재 주문의 진행 단계를 확인하고 필요한 경우 상태를 변경합니다.
+                        </p>
+                      </div>
+
+                      <div id="admin-order-status-controls" className="max-w-[280px]">
+                        <OrderStatusSelect
+                          orderId={orderId!}
+                          currentStatus={localStatus}
+                          paymentStatus={orderDetail.paymentStatus}
+                          shippingInfo={orderDetail.shippingInfo}
+                          readOnly={readOnly}
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {!isCanceled && (
+                    <p className="text-ui-label text-foreground/75">
+                      운영 기준: {cancelPolicyMessage}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* 오른쪽: 취소/승인/거절 액션 영역 */}
+              <div className="rounded-xl border border-border/60 bg-background p-4">
+                <div className="space-y-3">
+                  <div>
+                    <p className="text-ui-body-sm font-semibold text-foreground">
+                      {readOnly ? "취소/환불 정책" : "운영 액션"}
+                    </p>
+                    <p className="mt-1 text-ui-label text-foreground/75">
+                      {readOnly
+                        ? "현재 취소 요청과 환불 계좌·결제 상태를 조회합니다."
+                        : "고객 요청 기반 취소 승인/거절 또는 관리자 직접 취소를 진행합니다. 처리 전 환불 계좌·결제 상태를 먼저 확인해주세요."}
+                    </p>
+                  </div>
+
+                  <div
+                    id="admin-order-cancel-controls"
+                    className="flex min-h-[40px] flex-wrap items-center gap-2"
+                  >
+                    {readOnly ? (
+                      <div className="rounded-md border border-border bg-muted px-3 py-2 text-ui-body-sm text-foreground/80">
+                        Portfolio Demo 조회 전용 · 취소/환불 처리를 실행할 수 없습니다.
+                      </div>
+                    ) : localStatus === "취소" ? (
+                      <div className="rounded-md border border-border bg-muted px-3 py-2 text-ui-body-sm text-foreground/80">
+                        취소된 주문입니다. 추가 액션이 불가능합니다.
+                      </div>
+                    ) : isCancelRequested ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          onClick={() => setConfirmAction("approveCancel")}
+                          disabled={isProcessingCancelRequest || !isCancelableByPolicy}
+                        >
+                          취소 승인
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setIsRejectDialogOpen(true)}
+                          disabled={isProcessingCancelRequest}
+                        >
+                          취소 거절
+                        </Button>
+                      </>
+                    ) : (
+                      <AdminCancelOrderDialog
+                        orderId={orderId!}
+                        onCancelSuccess={handleCancelSuccess}
+                        key={"cancel-" + allHistory.length}
+                        disabled={!isCancelableByPolicy}
+                        status={localStatus}
+                        hasTrackingNumber={adminCancelHasTrackingNumber}
+                        needsCancelFinalization={needsCancelFinalization}
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {!readOnly && <AdminConfirmDialog
+                open={confirmAction === "approveCancel"}
+                title="취소 요청을 승인할까요?"
+                description={
+                  isForceCancelRequired
+                    ? "이 주문은 일반 사용자 취소가 불가능한 상태입니다. 관리자는 운영상 강제 취소할 수 있지만, 결제취소, 포인트 회수/복구, 재고 복구, 연결된 교체서비스 취소가 함께 처리될 수 있습니다. 실제 상품 회수 여부와 CS 상황을 확인한 뒤 진행하세요."
+                    : "고객의 주문 취소 요청을 승인합니다.\n결제 수단에 따라 PG 취소 또는 환불 처리가 함께 진행될 수 있습니다.\n처리 후 주문/결제 상태가 변경되므로 환불 계좌와 결제 상태를 먼저 확인해주세요."
+                }
+                severity="danger"
+                confirmText="취소 승인"
+                onOpenChange={(open) => {
+                  if (!open) {
+                    setConfirmAction(null);
+                  }
+                }}
+                onConfirm={handleConfirmCancelRequestAction}
+                onCancel={() => setConfirmAction(null)}
+                eventKey="admin-order-cancel-approve-confirm"
+                eventMeta={{ orderId }}
+              />}
+
+              {!readOnly && <AlertDialog
+                open={isRejectDialogOpen}
+                onOpenChange={(open) => {
+                  setIsRejectDialogOpen(open);
+                  if (!open && !isProcessingCancelRequest) {
+                    setRejectMemo("");
+                  }
+                }}
+              >
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>취소 요청을 거절할까요?</AlertDialogTitle>
+                    <AlertDialogDescription className="whitespace-pre-line">
+                      고객의 주문 취소 요청을 거절합니다.
+                      {"\n"}
+                      주문은 기존 처리 흐름을 유지하며, 필요한 경우 거절 사유를 남겨 처리 이력으로
+                      관리할 수 있습니다.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <div className="space-y-2">
+                    <Label htmlFor="cancel-reject-memo">
+                      거절 사유 <span className="text-ui-label text-muted-foreground">(선택)</span>
+                    </Label>
+                    <Textarea
+                      id="cancel-reject-memo"
+                      placeholder="예) 이미 배송 준비가 완료되어 취소가 어렵습니다."
+                      value={rejectMemo}
+                      onChange={(event) => setRejectMemo(event.target.value)}
+                      disabled={isProcessingCancelRequest}
+                    />
+                  </div>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel disabled={isProcessingCancelRequest}>취소</AlertDialogCancel>
+                    <AlertDialogAction
+                      className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        if (isProcessingCancelRequest) return;
+                        void handleRejectCancelRequest();
+                      }}
+                      disabled={isProcessingCancelRequest}
+                    >
+                      취소 거절
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className={cn("mb-6", adminSurface.cardMuted)}>
+          <CardHeader className="pb-2">
+            <CardTitle className={adminTypography.panelTitle}>재고 운영 정보</CardTitle>
+            <CardDescription className={adminTypography.meta}>
+              차감·복구 기준만 보조 정보로 확인합니다.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className={adminSurface.fieldPanel}>
+              <div className="space-y-1.5 text-ui-label leading-relaxed text-muted-foreground">
+                <p>
+                  <span className="font-medium text-foreground">재고 차감 방식:</span>{" "}
+                  {isVariantStockMode ? "색상×게이지(굵기) 조합 재고" : "기존 재고 방식"}
+                </p>
+                <p>
+                  {isVariantStockMode
+                    ? "선택한 색상과 게이지(굵기) 조합 기준으로 재고가 차감되었습니다."
+                    : "기존 색상/게이지(굵기) 재고 기준으로 처리된 주문입니다."}
+                </p>
+                {isVariantStockMode ? (
+                  <div className="space-y-1">
+                    {variantStockDeductionItems.map((item, index) => (
+                      <p key={`${item.name}-${index}`}>
+                        {item.name}: 색상 {stringColorLabel(item.stockDeduction?.colorValue) || "-"}{" "}
+                        / 게이지(굵기) {formatGaugeLabel(item.stockDeduction?.gaugeValue) || "-"}
+                      </p>
+                    ))}
+                  </div>
+                ) : null}
+                <p>
+                  <span className="font-medium text-foreground">조합 재고 복구:</span>{" "}
+                  {orderDetail.stockRestore?.variantStockRestoredAt
+                    ? "복구 완료"
+                    : "복구 정보 없음"}
+                </p>
+                {orderDetail.stockRestore?.variantStockRestoredAt ? (
+                  <p>
+                    {formatDateTime(orderDetail.stockRestore.variantStockRestoredAt)}
+                    {orderDetail.stockRestore.variantStockRestoreReason
+                      ? ` · ${orderDetail.stockRestore.variantStockRestoreReason}`
+                      : ""}
+                  </p>
+                ) : isVariantStockMode && isCanceledState ? (
+                  <p className="text-muted-foreground/80">
+                    취소 처리 데이터에서 조합 재고 복구 시각이 확인되지 않았습니다.
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
 
         {/* 방문 수령 주문은 배송 요청사항 카드를 숨김 */}
         {showDeliveryOnlyFields && (
@@ -2671,7 +2583,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                 <CardContent className="p-5">
                   {orderDetail.shippingInfo.deliveryRequest ? (
                     <div className="bg-muted border border-border rounded-lg p-4">
-                      <p className="text-foreground whitespace-pre-line">
+                      <p className="text-foreground whitespace-pre-line [overflow-wrap:anywhere]">
                         {orderDetail.shippingInfo.deliveryRequest}
                       </p>
                     </div>
@@ -2717,6 +2629,24 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
             </CardTitle>
           </CardHeader>
           <CardContent className="p-5">
+            {latestProcessingHistory && (
+                <div className="grid grid-cols-2 gap-1.5 leading-relaxed">
+                  <p>
+                    <span className="font-medium text-foreground">마지막 처리:</span>{" "}
+                    {latestProcessingHistoryStatusLabel}
+                  </p>
+                  <p>
+                    <span className="font-medium text-foreground">처리 시각:</span>{" "}
+                    {latestProcessingDate}
+                  </p>
+                  {latestProcessingHistory.description ? (
+                    <p className="col-span-2">
+                      <span className="font-medium text-foreground">내용:</span>{" "}
+                      {latestProcessingHistory.description}
+                    </p>
+                  ) : null}
+                </div>
+            )}
             <OrderHistory orderId={orderId} shippingMethod={orderDetail.shippingInfo} embedded />
           </CardContent>
         </Card>
