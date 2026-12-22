@@ -178,7 +178,7 @@ export default function AdminDashboardClientView() {
           {[
             ["연결된 업무", quickViewHref("linkedWork")],
             ["주문 관리", "/admin/orders"],
-            ["교체서비스", "/admin/orders?preset=stringing"],
+            ["교체서비스 전체", "/admin/orders?preset=stringing"],
             ["라켓 대여", "/admin/rentals"],
             ["패키지 관리", "/admin/packages"],
           ].map(([label, href]) => (
@@ -192,13 +192,9 @@ export default function AdminDashboardClientView() {
       <section className={cn(adminSurface.card, "space-y-3 p-4")} aria-labelledby="dashboard-completed">
         <h2 id="dashboard-completed" className={adminTypography.sectionTitle}>완료 내역 조회</h2>
         <ul className="space-y-2 text-sm">
-          <li>
-            <Link href="/admin/orders" className="font-medium underline underline-offset-4">주문 결제·배송 완료</Link>
-            <span className="ml-2 text-muted-foreground">상세 필터에서 결제완료 또는 배송완료 선택</span>
-          </li>
-          <li>
-            <Link href="/admin/orders?preset=stringing" className="font-medium underline underline-offset-4">교체서비스 완료 내역</Link>
-            <span className="ml-2 text-muted-foreground">교체서비스 주문 목록에서 신청 상태 확인</span>
+          <li className="flex flex-wrap gap-x-3 gap-y-1">
+            <Link href="/admin/orders?preset=payment-completed" className="font-medium underline underline-offset-4">상품 주문 결제완료</Link>
+            <Link href="/admin/orders?preset=delivery-completed" className="font-medium underline underline-offset-4">상품 주문 배송·수령완료</Link>
           </li>
           <li>
             <Link href="/admin/rentals?status=returned" className="font-medium underline underline-offset-4">대여 반납완료</Link>
