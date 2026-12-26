@@ -6,7 +6,10 @@ import { ObjectId, type Document, type Filter } from "mongodb";
 import { z } from "zod";
 
 import { requireAdmin } from "@/lib/admin.guard";
-import type { AdminRentalListItemDto, AdminRentalsListResponseDto } from "@/types/admin/rentals";
+import { adminRentalQuickViews, type AdminRentalListItemDto, type AdminRentalsListResponseDto } from "@/types/admin/rentals";
+import { getRentalOverdueDays } from "@/app/features/rentals/utils/status";
+import { getLinkedRentalStringingStatus } from "@/lib/admin/rental-stringing-flow.server";
+import { hasRentalStringingService, isRentalStringingComplete } from "@/lib/rental-stringing-flow";
 import {
   normalizeRentalAmountBreakdown,
   normalizeRentalPaymentMeta,
@@ -124,8 +127,63 @@ function parseIntParam(v: string | null, opts: { defaultValue: number; min: numb
   return Math.min(opts.max, Math.max(opts.min, Math.trunc(base)));
 }
 
+function getRentalWork(doc: Document, now: Date, stringingStatus: string | null) {
+  const lifecycle = resolvePaymentLifecycle({ kind: "rental", record: doc }, now);
+  const state = lifecycle.paymentState;
+  const status = String(doc.status ?? "").trim().toLowerCase();
+  const canceled = ["canceled", "cancelled", "취소", "환불완료"].includes(status) ||
+    state === "canceled" || state === "refunded";
+  const cancel = ["requested", "요청"].includes(lifecycle.cancelRequestStatus ?? "");
+  const paid = state === "paid";
+  const payment = !canceled && !cancel && ["waiting", "transfer", "failed", "interrupted", "checking"].includes(state);
+  const needsStringing = hasRentalStringingService(doc) || stringingStatus !== null;
+  const stringingBlocked = needsStringing && !isRentalStringingComplete(stringingStatus);
+  const out = status === "out" || status === "대여중";
+  const returned = doc.status === "returned";
+  const overdue = getRentalOverdueDays(status, doc.dueAt, now) !== null;
+  const awaitingHandover = doc.status === "paid" && paid && !cancel && !canceled && !doc.outAt;
+  const handover = awaitingHandover && !stringingBlocked;
+  const refundState = lifecycle.rentalDepositRefundStatus;
+  const depositAmount = Math.floor(Number(doc.amount?.deposit));
+  const hasDeposit = Number.isFinite(depositAmount) && depositAmount > 0;
+  const provider = String(doc.paymentInfo?.provider ?? "").trim().toLowerCase();
+  const depositPending = paid && !doc.depositRefundedAt && !refundState;
+  const deposit = returned && !cancel && !canceled && hasDeposit && (depositPending || refundState === "checking");
+  const depositLabel = refundState === "completed" ? "환불 완료"
+    : refundState === "checking" ? "환불 처리 결과 확인"
+    : doc.depositRefundedAt ? "환불 기록 확인"
+    : canceled ? "별도 보증금 처리 대상 아님"
+    : !hasDeposit ? "보증금 없음"
+    : !paid ? "결제 확인 전"
+    : returned ? "반납 후 환불 확인" : "보관 중";
+  const depositActionLabel = refundState === "checking" ? "보증금 환불 처리 상태 보기"
+    : deposit ? provider === "nicepay" ? "보증금 부분취소 조건 확인"
+      : provider === "manual_bank_transfer" ? "수동 환불 완료 기록 확인" : "보증금 환불 근거 확인"
+    : returned && doc.depositRefundedAt && !canceled
+      ? "보증금 환불 기록 보기"
+      : null;
+
+  const attention = cancel || payment || (!canceled && (stringingBlocked || overdue || deposit || refundState === "checking"));
+  const nextAction = cancel ? "취소 요청 확인"
+    : refundState === "checking" ? "보증금 환불 처리 결과 확인"
+    : payment ? state === "checking" ? "결제·PG 처리 결과 확인" : "결제 확인 필요"
+    : canceled ? "후속 조치 없음"
+    : stringingBlocked ? !stringingStatus ? "연결 신청서 확인 필요"
+      : out || returned ? "교체 작업 상태 확인 필요" : "교체 작업 완료 필요"
+    : overdue ? "연체 · 반납 확인 필요"
+    : deposit ? "보증금 환불 확인 필요"
+    : out ? doc.shipping?.return?.trackingNumber ? "반납 배송 확인" : doc.dueAt ? "대여 진행 중 · 반납 예정" : "대여 진행 중"
+    : handover ? normalizeServicePickupMethod(doc.servicePickupMethod) === "SHOP_VISIT" ? "방문 수령 처리 필요"
+      : normalizeShippingSide(doc.shipping?.outbound)?.trackingNumber ? "고객 수령 확인 필요" : "인도 운송장 등록 필요"
+    : status === "paid" && !paid ? "결제 근거 확인 필요"
+    : "후속 조치 없음";
+
+  return { lifecycle, awaitingHandover, matches: { payment, handover, out, overdue, deposit, cancel }, work: { nextAction, attention, depositLabel, depositActionLabel } };
+}
+
 const querySchema = z.object({
   q: z.string().default(""),
+  view: z.enum(adminRentalQuickViews).catch("all"),
   pay: z.enum(["all", "paid", "unpaid"]).default("all"),
   ship: z.enum(["all", "outbound-set", "return-set", "both-set", "none"]).default("all"),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
@@ -146,6 +204,7 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const parsed = querySchema.parse({
     q: sp.get("q") ?? "",
+    view: sp.get("view") ?? "all",
     pay: sp.get("pay") ?? "all",
     ship: sp.get("ship") ?? "all",
     page: parseIntParam(sp.get("page"), {
@@ -246,16 +305,44 @@ export async function GET(req: Request) {
     total: { "amount.total": 1 },
     "-total": { "amount.total": -1 },
   };
-  const sort = sortAllowlist[parsed.sort] ?? sortAllowlist["-createdAt"];
+  const sort = { ...(sortAllowlist[parsed.sort] ?? sortAllowlist["-createdAt"]), _id: 1 as const };
 
-  const docs = await db
-    .collection("rental_orders")
-    .find(q)
-    .sort(sort)
-    .skip((parsed.page - 1) * parsed.pageSize)
-    .limit(parsed.pageSize)
-    .toArray();
-  const total = await db.collection("rental_orders").countDocuments(q);
+  const now = new Date();
+  const collection = db.collection("rental_orders");
+  const offset = (parsed.page - 1) * parsed.pageSize;
+  const linkedStatuses = new Map<string, string | null>();
+  const docs: Document[] = [];
+  let total = 0;
+
+  if (parsed.view === "all") {
+    docs.push(...await collection.find(q).sort(sort).skip(offset).limit(parsed.pageSize).toArray());
+    total = await collection.countDocuments(q);
+  } else {
+    const view = parsed.view;
+    const statusFilter = view === "handover" ? "paid" : view === "deposit" ? "returned" : null;
+    if (statusFilter) q.$and = [...(q.$and ?? []), { status: statusFilter }];
+    for await (const doc of collection.find(q).sort(sort)) {
+      const candidate = getRentalWork(doc, now, null);
+      let stringingStatus: string | null = null;
+      if (view === "handover") {
+        if (!candidate.awaitingHandover) continue;
+        stringingStatus = await getLinkedRentalStringingStatus(db, doc, String(doc._id));
+        if (!getRentalWork(doc, now, stringingStatus).matches.handover) continue;
+      } else if (!candidate.matches[view]) continue;
+      if (total >= offset && docs.length < parsed.pageSize) {
+        docs.push(doc);
+        if (view === "handover") linkedStatuses.set(String(doc._id), stringingStatus);
+      }
+      total += 1;
+    }
+  }
+
+  await Promise.all(docs.map(async (doc) => {
+    const id = String(doc._id);
+    if (!linkedStatuses.has(id)) {
+      linkedStatuses.set(id, await getLinkedRentalStringingStatus(db, doc, id));
+    }
+  }));
 
   const userIds = Array.from(new Set(docs.map((d) => d.userId).filter(Boolean)));
   const userMap = new Map<string, { name?: string; email?: string }>();
@@ -360,8 +447,11 @@ export async function GET(req: Request) {
       (rentalDoc as any)?.servicePickupMethod,
     );
 
+    const linkedStatus = linkedStatuses.get(String(rentalDoc._id)) ?? null;
+    const { lifecycle, work } = getRentalWork(rentalDoc, now, linkedStatus);
     return {
-      paymentLifecycle: resolvePaymentLifecycle({ kind: "rental", record: rentalDoc }, new Date()),
+      paymentLifecycle: lifecycle,
+      work,
       portfolioDemoDataKind: classifyPortfolioDemoData({ marker: rentalDoc, tourContext, ownerId: rentalDoc.userId }),
       id: rentalDoc._id?.toString(),
       racketId: rentalDoc.racketId?.toString(),
@@ -376,8 +466,8 @@ export async function GET(req: Request) {
       returnedAt: rentalDoc.returnedAt ?? null,
       depositRefundedAt: rentalDoc.depositRefundedAt ?? null,
       stringingApplicationId,
-      withStringService,
-      stringingApplicationStatus: appSummary?.status ?? null,
+      withStringService: withStringService || linkedStatus !== null,
+      stringingApplicationStatus: linkedStatus,
       stringingReceptionLabel: appSummary?.receptionLabel ?? null,
       stringingRacketCount: appSummary?.racketCount ?? null,
       stringingTensionSummary: appSummary?.tensionSummary ?? null,

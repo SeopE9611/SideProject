@@ -1,6 +1,9 @@
 import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
 export type AdminRentalServicePickupMethod = "SELF_SEND" | "COURIER_VISIT" | "SHOP_VISIT" | null;
 
+export const adminRentalQuickViews = ["all", "payment", "handover", "out", "overdue", "deposit", "cancel"] as const;
+export type AdminRentalQuickView = (typeof adminRentalQuickViews)[number];
+
 export type AdminRentalPaymentFilter = "all" | "unpaid" | "paid";
 export type AdminRentalShippingFilter = "all" | "none" | "outbound-set" | "return-set" | "both-set";
 
@@ -20,6 +23,12 @@ export interface AdminRentalsListRequestDto {
 
 export interface AdminRentalListItemDto {
   paymentLifecycle?: PaymentLifecycleView;
+  work: {
+    nextAction: string;
+    attention: boolean;
+    depositLabel: string;
+    depositActionLabel: string | null;
+  };
   portfolioDemoDataKind?: import("@/types/portfolio-demo").PortfolioDemoDataKind | null;
   servicePickupMethod?: AdminRentalServicePickupMethod;
   pickupMethodLabel?: string;
