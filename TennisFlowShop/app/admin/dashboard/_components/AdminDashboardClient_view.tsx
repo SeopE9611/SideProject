@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import Link from "next/link";
 import useSWR from "swr";
 
@@ -8,12 +9,16 @@ import AdminPageShell from "@/components/admin/AdminPageShell";
 import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
 import AsyncState from "@/components/system/AsyncState";
 import { Button } from "@/components/ui/button";
-import { isOperationWorkStage, OPERATION_WORK_STAGE_LABELS } from "@/lib/admin/operations-group-classification";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatAdminKRW, formatAdminNumber } from "@/lib/admin/formatters";
+import { isOperationWorkStage, OPERATION_WORK_STAGE_LABELS } from "@/lib/admin/operations-group-classification";
+import { addKstDaysYmd, parseKstYmdBoundary } from "@/lib/date/kst";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import { cn } from "@/lib/utils";
 import type { DashboardMetrics } from "@/types/admin/dashboard";
 import type {
+  AdminOperationKind,
+  AdminOperationsGroup,
   AdminOperationsListResponseDto,
   AdminOperationsQuickView,
 } from "@/types/admin/operations";
@@ -26,234 +31,425 @@ const DASHBOARD_SWR_OPTIONS = {
   shouldRetryOnError: false,
 };
 
+const KIND_LABELS = {
+  order: "주문",
+  stringing_application: "스트링 교체",
+  rental: "대여",
+  package_purchase: "패키지",
+} satisfies Record<AdminOperationKind, string>;
+
+const PRIORITY_LABELS = {
+  urgent: "데이터 오류",
+  caution: "우선 확인",
+  pending: "미처리",
+  clean: "일반",
+} satisfies Record<NonNullable<AdminOperationsGroup["groupQueueBucket"]>, string>;
+
+const LINK_STYLE = "rounded-sm underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const SUMMARY_STYLE = "cursor-pointer rounded-sm text-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
 function quickViewHref(view: Exclude<AdminOperationsQuickView, "all">) {
   return `${OPERATIONS_HREF}?view=${view}`;
 }
 
-type TaskItem = { label: string; href: string; count?: number; attention?: boolean };
+type WorkLink = { label: string; href: string; count?: number };
 
-function TaskList({
+function countLabel(count: number | undefined, unavailable?: string) {
+  return unavailable ?? (count === undefined ? "미조회" : `${formatAdminNumber(count)}건`);
+}
+
+function DashboardSection({ title, id, children }: { title: string; id: string; children: ReactNode }) {
+  return (
+    <section className={cn(adminSurface.card, "min-w-0")} aria-labelledby={id}>
+      <h2 id={id} className={cn(adminSurface.detailHeader, adminTypography.sectionTitle)}>{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function WorkLinks({
   items,
-  loading,
-  failed,
+  unavailable,
+  showBars = false,
 }: {
-  items: TaskItem[];
-  loading: boolean;
-  failed: boolean;
+  items: WorkLink[];
+  unavailable?: string;
+  showBars?: boolean;
 }) {
+  const maxCount = Math.max(1, ...items.map(({ count }) => count ?? 0));
   return (
     <ul className="divide-y divide-border">
-      {items.map(({ label, href, count, attention }) => {
-        const hasWork = !failed && !loading && count !== undefined && count > 0;
-        const needsAttention = hasWork && attention;
-
-        return (
-          <li key={label}>
-            <Link
-              href={href}
-              className={cn(
-                "flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-sm px-4 py-2 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                needsAttention && "bg-warning/5",
-              )}
-            >
-              <span className={cn(
-                "min-w-0 break-keep [overflow-wrap:anywhere]",
-                hasWork ? adminTypography.bodyStrong : "text-sm text-muted-foreground",
-              )}>
-                {label}
-                {needsAttention && (
-                  <span className="ml-2 whitespace-nowrap text-xs font-medium text-foreground/80">
-                    우선 확인
-                  </span>
-                )}
-              </span>
-              <span className="ml-auto flex flex-wrap items-center gap-x-3">
-                <span className={cn(hasWork ? adminTypography.numeric : adminTypography.caption, needsAttention && "font-bold")}>
-                  {failed ? "조회 실패" : loading ? "조회 중" : count === undefined ? "미조회" : `${formatAdminNumber(count)}건`}
+      {items.map(({ label, href, count }) => (
+        <li key={href}>
+          <Link href={href} className={cn(LINK_STYLE, "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-2 text-sm")}>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+            <span className="flex items-center gap-2 font-semibold tabular-nums">
+              {showBars && !unavailable && count !== undefined && (
+                <span aria-hidden="true" className="hidden h-1.5 w-10 overflow-hidden rounded-full bg-muted sm:block">
+                  <span className="block h-full rounded-full bg-primary/60" style={{ width: `${count / maxCount * 100}%` }} />
                 </span>
-                <span aria-hidden="true" className="text-xs text-muted-foreground">목록 보기</span>
-              </span>
-            </Link>
-          </li>
-        );
-      })}
+              )}
+              {countLabel(count, unavailable)}
+            </span>
+          </Link>
+        </li>
+      ))}
     </ul>
   );
 }
 
-export default function AdminDashboardClientView() {
+function PriorityTable({ groups }: { groups: AdminOperationsGroup[] }) {
+  return (
+    <Table aria-label="우선 처리 업무" className="table-fixed bg-card">
+      <TableHeader>
+        <TableRow>
+          <TableHead className="w-[36%] px-3">거래</TableHead>
+          <TableHead className="w-[42%] px-3">상태 · 다음 작업</TableHead>
+          <TableHead className="px-3">우선순위</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {groups.map((group) => {
+          const anchor = group.items.find((item) => item.id === group.anchorId && item.kind === group.anchorKind) ?? group.items[0];
+          if (!anchor) return null;
+          const priority = group.groupQueueBucket ?? "clean";
+          return (
+            <TableRow key={group.groupKey}>
+              <TableCell className="px-3 align-top [overflow-wrap:anywhere]">
+                <Link href={anchor.href} className={cn(LINK_STYLE, adminTypography.tablePrimary, "block underline")}>
+                  {anchor.customer.name || "고객 정보 없음"}
+                  <span className={cn(adminTypography.tableSecondary, "block")}>
+                    {KIND_LABELS[anchor.kind]} · #{anchor.id.slice(-8)}
+                  </span>
+                </Link>
+              </TableCell>
+              <TableCell className="px-3 align-top [overflow-wrap:anywhere]">
+                <span className={adminTypography.tablePrimary}>{anchor.statusDisplayLabel || anchor.statusLabel}</span>
+                <span className={cn(adminTypography.tableSecondary, "block")}>
+                  {group.nextAction || anchor.nextAction || "다음 작업 정보 없음"}
+                </span>
+              </TableCell>
+              <TableCell className={cn("px-3 align-top text-xs font-semibold [overflow-wrap:anywhere]",
+                priority === "urgent" && "text-destructive",
+                priority === "caution" && "text-warning",
+              )}>
+                {PRIORITY_LABELS[priority]}
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
+}
+
+function RevenueSummary({ data }: { data: DashboardMetrics }) {
+  const end = parseKstYmdBoundary(data.series.toYmd, "from");
+  const values = new Map(data.series.dailyRevenue?.map(({ date, value }) => [date, value]));
+  const days = end ? Array.from({ length: 7 }, (_, index) => {
+    const date = addKstDaysYmd(index - 6, end);
+    const value = values.get(date);
+    return { date, value: typeof value === "number" && Number.isFinite(value) ? value : undefined };
+  }) : [];
+  const hasAllDays = days.length === 7 && days.every(({ value }) => value !== undefined);
+  const total = days.reduce((sum, { value }) => sum + (value ?? 0), 0);
+  const scale = Math.max(1, ...days.map(({ value }) => Math.abs(value ?? 0)));
+  const sourceRows = new Map(data.series.dailyRevenueBySource?.map((row) => [row.date, row]));
+  const sources = [
+    { key: "orders", label: "상품 주문" },
+    { key: "applications", label: "교체서비스" },
+    { key: "packages", label: "온라인 패키지" },
+  ] as const;
+  const revenueItems = [
+    { label: "상품 주문", ...data.kpi.orders },
+    { label: "교체서비스", ...data.kpi.applications },
+    { label: "대여", ...data.kpi.rentals },
+    { label: "패키지", ...data.kpi.packages },
+  ];
+  const weekRevenue = revenueItems.reduce((sum, { revenue7d }) => sum + revenue7d, 0);
+
+  return (
+    <div className={adminSurface.detailContent}>
+      <div>
+        <p className={adminTypography.kpiValue}>{hasAllDays ? formatAdminKRW(total) : "일별 매출 미집계"}</p>
+        <p className={adminTypography.caption}>
+          주문·교체서비스·온라인 패키지 합계 · 대여 제외
+        </p>
+        {days.length > 0 && (
+          <>
+            <p className={adminTypography.caption}>{days[0].date} ~ {data.series.toYmd} (한국 시간)</p>
+            <div aria-hidden="true" className="mt-4 grid grid-cols-7 gap-1.5 border-b border-border pb-1">
+              {days.map(({ date, value }, index) => (
+                <div key={date} className="min-w-0 text-center">
+                  <div className="flex h-24 items-end justify-center">
+                    {value !== undefined && (
+                      <span
+                        className={cn("w-full max-w-10 rounded-t",
+                          value < 0 ? "bg-destructive/70" : index === days.length - 1 ? "bg-primary" : "bg-primary/35",
+                        )}
+                        style={{ height: `${Math.abs(value) / scale * 100}%` }}
+                      />
+                    )}
+                  </div>
+                  <span className={adminTypography.caption}>{date.slice(-2)}일</span>
+                </div>
+              ))}
+            </div>
+            <details className="mt-2">
+              <summary className={SUMMARY_STYLE}>날짜별 매출 보기</summary>
+              <dl className="mt-2 space-y-1 text-sm">
+                {days.map(({ date, value }) => (
+                  <div key={date} className="flex flex-wrap justify-between gap-2">
+                    <dt>{date}</dt>
+                    <dd className={adminTypography.money}>{value === undefined ? "미조회" : formatAdminKRW(value)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          </>
+        )}
+      </div>
+      {hasAllDays && (
+        <dl className="divide-y divide-border border-t border-border text-sm">
+          {sources.map(({ key, label }) => {
+            const amounts = days.map(({ date }) => sourceRows.get(date)?.[key]);
+            const amount = amounts.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+            return (
+              <div key={key} className="flex flex-wrap justify-between gap-2 py-2">
+                <dt>{label}</dt>
+                <dd className={adminTypography.money}>{amounts.every(Number.isFinite) ? formatAdminKRW(amount) : "미조회"}</dd>
+              </div>
+            );
+          })}
+        </dl>
+      )}
+      <details className="border-t border-border pt-3">
+        <summary className={SUMMARY_STYLE}>최근 168시간 유형별 매출 · {formatAdminKRW(weekRevenue)}</summary>
+        <dl className="mt-2 space-y-1 text-sm">
+          {revenueItems.map(({ label, revenue7d, delta7d }) => (
+            <div key={label} className="flex flex-wrap justify-between gap-2">
+              <dt>{label}</dt>
+              <dd className={adminTypography.money}>{formatAdminKRW(revenue7d)} · {formatAdminNumber(delta7d)}건</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    </div>
+  );
+}
+
+export default function AdminDashboardClientView({ today }: { today: string }) {
   const metrics = useSWR<DashboardMetrics>(
     "/api/admin/dashboard/metrics?days=30",
     authenticatedSWRFetcher,
     DASHBOARD_SWR_OPTIONS,
   );
-  // 빠른 보기와 같은 대표 그룹 및 신호를 사용하고 응답의 목록은 한 행으로 제한한다.
   const operations = useSWR<AdminOperationsListResponseDto>(
-    "/api/admin/operations?pageSize=1",
+    "/api/admin/operations?pageSize=5&view=today&warnSort=warn_first",
     authenticatedSWRFetcher,
     DASHBOARD_SWR_OPTIONS,
   );
   const signals = operations.data?.operationSignalCounts;
   const groups = operations.data?.operationGroupCounts;
-  const countsState = { loading: operations.isLoading, failed: Boolean(operations.error) };
   const stageCounts = operations.data?.operationWorkStageCounts;
-  const tasks: TaskItem[] = [
-    { label: "취소 요청·PG 취소 확인", count: signals?.cancelRequests, href: quickViewHref("cancelRequests"), attention: true },
-    { label: "결제·입금 확인", count: signals?.paymentCheck, href: quickViewHref("paymentCheck"), attention: true },
-    { label: "연결 문서 오류 확인", count: signals?.linkedReview, href: quickViewHref("linkedIssues"), attention: true },
-    { label: "패키지 결제·활성화 확인", count: groups?.packageRepresentativeRows, href: `${OPERATIONS_HREF}?kind=package_purchase` },
-    ...Object.entries(OPERATION_WORK_STAGE_LABELS).flatMap(([key, label]) =>
-      isOperationWorkStage(key) ? [{
-        label,
-        href: quickViewHref(key),
-        count: stageCounts?.[key],
-        attention: key === "cancelFollowup" || key === "rentalReturnDue",
-      }] : [],
-    ),
-    { label: "배송·반송 정보 확인", count: signals?.shippingMissing, href: quickViewHref("shippingMissing") },
-    { label: "반납·보증금 관련 업무 전체", count: signals?.rentalDue, href: quickViewHref("rentalDue") },
+  const priorityGroups = operations.data?.groups;
+  const countsUnavailable = operations.error ? "조회 실패" : operations.isLoading ? "조회 중" : undefined;
+  const stageLinks = Object.entries(OPERATION_WORK_STAGE_LABELS).flatMap(([key, label]) =>
+    isOperationWorkStage(key) ? [{ key, label, count: stageCounts?.[key], href: quickViewHref(key) }] : [],
+  );
+  const coreStages = ["intakeReview", "inboundCheck", "stringingWaiting", "stringingWorking", "dispatchPreparing", "rentalHandoff"];
+  const quickLinks = stageLinks.filter(({ key }) => key === "intakeReview" || key === "dispatchPreparing");
+  const payment: WorkLink = { label: "결제 확인", count: signals?.paymentCheck, href: quickViewHref("paymentCheck") };
+  const rental: WorkLink = { label: "반납·보증금", count: signals?.rentalDue, href: quickViewHref("rentalDue") };
+  const kpis: Array<Omit<WorkLink, "href"> & { href?: string; note?: string }> = [
+    { label: "오늘 할 일", count: groups?.totalRepresentativeTasks, href: OPERATIONS_HREF, note: "이전 미처리 업무 포함" },
+    { ...payment, note: "입금·결제 상태 확인" },
+    { label: "교체 작업", count: signals?.stringingWork },
+    { ...rental, note: "반납 일정 및 보증금 확인" },
   ];
-  const showCounts = !countsState.failed && !countsState.loading;
-  const activeTasks = showCounts
-    ? tasks.filter((task) => (task.count ?? 0) > 0)
-      .sort((a, b) => Number(Boolean(b.attention)) - Number(Boolean(a.attention)))
-    : [];
-  const emptyTasks = showCounts ? tasks.filter((task) => task.count === 0) : [];
-  const unresolvedTasks = showCounts ? tasks.filter((task) => task.count === undefined) : tasks;
-  const data = metrics.data;
-  const revenueItems = data ? [
-    { label: "상품 주문", ...data.kpi.orders },
-    { label: "교체서비스", ...data.kpi.applications },
-    { label: "대여", ...data.kpi.rentals },
-    { label: "패키지", ...data.kpi.packages },
-  ] : [];
-  const weekRevenue = revenueItems.reduce((total, row) => total + row.revenue7d, 0);
+  const data = metrics.error ? undefined : metrics.data;
+  const metricsPending = metrics.isLoading ? "지표 조회 중" : "지표 미조회";
 
   return (
-    <AdminPageShell variant="wide" className="space-y-5 pb-8">
+    <AdminPageShell variant="wide" className="space-y-5 pb-2">
       <AdminPageHeader
-        title="관리자 대시보드"
-        description=""
+        title="대시보드"
+        description="오늘 처리할 업무와 매장 현황을 확인하세요."
+        className="items-end"
         actions={
-          <Button
-            variant="outline"
-            disabled={operations.isValidating || metrics.isValidating}
-            onClick={() => {
-              void operations.mutate();
-              void metrics.mutate();
-            }}
-          >
-            새로고침
-          </Button>
+          <>
+            <time dateTime={today} className={cn(adminTypography.caption, "mr-1")}>{today.replaceAll("-", ". ")}</time>
+            <Button
+              variant="outline"
+              disabled={operations.isValidating || metrics.isValidating}
+              onClick={() => {
+                void operations.mutate();
+                void metrics.mutate();
+              }}
+            >
+              새로고침
+            </Button>
+            <Button asChild><Link href={OPERATIONS_HREF}>운영 업무 열기</Link></Button>
+          </>
         }
       />
 
-      <section className={adminSurface.card} aria-labelledby="dashboard-tasks">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <div>
-            <h2 id="dashboard-tasks" className={adminTypography.sectionTitle}>오늘 할 일</h2>
-            <p className={adminTypography.caption}>이전 미처리 업무를 포함하며, 한 업무가 여러 항목에 표시될 수 있습니다.</p>
-          </div>
-          <Button asChild size="sm">
-            <Link href={OPERATIONS_HREF}>
-              전체 운영 업무{!countsState.failed && groups ? ` ${formatAdminNumber(groups.totalRepresentativeTasks)}건` : ""}
-            </Link>
-          </Button>
-        </div>
-        <TaskList {...countsState} items={activeTasks} />
-        <TaskList {...countsState} items={unresolvedTasks} />
-        {emptyTasks.length > 0 && (
-          <details className="border-t border-border">
-            <summary className="cursor-pointer rounded-sm px-4 py-2 text-sm text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-              0건 업무 보기
-            </summary>
-            <TaskList {...countsState} items={emptyTasks} />
-          </details>
-        )}
-      </section>
-
-      <section className={cn(adminSurface.card, "space-y-3 p-4")} aria-labelledby="dashboard-ongoing">
-        <h2 id="dashboard-ongoing" className={adminTypography.sectionTitle}>진행 중인 운영 업무</h2>
-        <div className="flex flex-wrap gap-2">
-          {[
-            ["연결된 업무", quickViewHref("linkedWork")],
-            ["주문 관리", "/admin/orders"],
-            ["교체서비스 전체", "/admin/orders?preset=stringing"],
-            ["라켓 대여", "/admin/rentals"],
-            ["패키지 관리", "/admin/packages"],
-          ].map(([label, href]) => (
-            <Button key={href} asChild size="sm" variant="outline">
-              <Link href={href}>{label}</Link>
-            </Button>
-          ))}
-        </div>
-      </section>
-
-      <section className={cn(adminSurface.card, "space-y-3 p-4")} aria-labelledby="dashboard-completed">
-        <h2 id="dashboard-completed" className={adminTypography.sectionTitle}>완료 내역 조회</h2>
-        <ul className="space-y-2 text-sm">
-          <li className="flex flex-wrap gap-x-3 gap-y-1">
-            <Link href="/admin/orders?preset=payment-completed" className="font-medium underline underline-offset-4">상품 주문 결제완료</Link>
-            <Link href="/admin/orders?preset=delivery-completed" className="font-medium underline underline-offset-4">상품 주문 배송·수령완료</Link>
-          </li>
-          <li>
-            <Link href="/admin/rentals?status=returned" className="font-medium underline underline-offset-4">대여 반납완료</Link>
-            <Link href="/admin/rentals?pay=paid" className="ml-3 font-medium underline underline-offset-4">대여 결제완료</Link>
-          </li>
-        </ul>
-      </section>
-
-      <section className="space-y-3" aria-labelledby="dashboard-metrics">
-        <h2 id="dashboard-metrics" className={adminTypography.sectionTitle}>매출 및 운영 지표</h2>
-        {metrics.error ? (
-          <AsyncState tone="admin" variant="card" kind="error" resourceName="매출 및 운영 지표" onAction={() => void metrics.mutate()} />
-        ) : !data ? (
-          <p role="status" className={adminTypography.caption}>{metrics.isLoading ? "지표 조회 중" : "지표 미조회"}</p>
-        ) : (
-          <>
-            <div className={cn(adminSurface.card, "p-4")}>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className={adminTypography.panelTitle}>최근 7일 매출</h3>
-                <p className={adminTypography.kpiValue}>{formatAdminKRW(weekRevenue)}</p>
+      <ul className="grid grid-cols-2 gap-3 admin-md:grid-cols-4" aria-label="핵심 운영 지표">
+        {kpis.map(({ label, count, href, note }, index) => (
+          <li key={label} className={cn(adminSurface.card, "min-w-0",
+            index === 0 && "border-t-[3px] border-t-primary",
+          )}>
+            {href ? (
+              <Link href={href} className="block h-full rounded-xl p-3.5 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring admin-lg:p-[18px]">
+                <span className={adminTypography.tablePrimary}>{label}</span>
+                <span className={cn("mt-1 block", countsUnavailable || count === undefined ? adminTypography.caption : adminTypography.kpiValue)}>
+                  {countLabel(count, countsUnavailable)}
+                </span>
+                <span className={adminTypography.caption}>{note}</span>
+              </Link>
+            ) : (
+              <div className="p-3.5 admin-lg:p-[18px]">
+                <p className={adminTypography.tablePrimary}>{label}</p>
+                <p className={cn("mt-1", countsUnavailable || count === undefined ? adminTypography.caption : adminTypography.kpiValue)}>
+                  {countLabel(count, countsUnavailable)}
+                </p>
+                <div className={cn(adminTypography.caption, "mt-1 flex flex-wrap gap-x-3 gap-y-1")}>
+                  <Link className={cn(LINK_STYLE, "underline")} href={quickViewHref("stringingWaiting")}>
+                    대기 {countLabel(stageCounts?.stringingWaiting, countsUnavailable)}
+                  </Link>
+                  <Link className={cn(LINK_STYLE, "underline")} href={quickViewHref("stringingWorking")}>
+                    진행 {countLabel(stageCounts?.stringingWorking, countsUnavailable)}
+                  </Link>
+                </div>
               </div>
-              <dl className="mt-3 grid gap-3 border-t border-border pt-3 sm:grid-cols-2 lg:grid-cols-4">
-                {revenueItems.map(({ label, revenue7d, delta7d }) => (
-                  <div key={label}>
-                    <dt className={adminTypography.caption}>{label}</dt>
-                    <dd className={adminTypography.money}>
-                      {formatAdminKRW(revenue7d)} · {formatAdminNumber(delta7d)}건
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
+            )}
+          </li>
+        ))}
+      </ul>
 
-            <details className={cn(adminSurface.card, "p-4")}>
-              <summary className="cursor-pointer font-semibold">보조 지표 보기</summary>
-              <dl className="mt-3 divide-y divide-border text-sm">
-                {[
-                  ["전체 회원", `${formatAdminNumber(data.kpi.users.total)}명`, "/admin/users"],
-                  ["최근 7일 리뷰", `${formatAdminNumber(data.kpi.reviews.delta7d)}건`, "/admin/reviews"],
-                  ["리뷰 평균", `${(Math.round((data.kpi.reviews.avg || 0) * 10) / 10).toFixed(1)}점`, "/admin/reviews"],
-                  ["재고 부족", formatAdminNumber(data.kpi.inventory.lowStockProducts), "/admin/products"],
-                  ["품절 상품", formatAdminNumber(data.kpi.inventory.outOfStockProducts), "/admin/products"],
-                  ["미처리 신고", formatAdminNumber(data.kpi.community.pendingReports), "/admin/community/reports"],
-                  ["오프라인 정산 확인", formatAdminNumber(data.kpi.queue.offlineReconciliationOpen), "/admin/offline"],
-                  ["오프라인 미정산", formatAdminKRW(data.kpi.offline.pendingOfflineAmount), "/admin/offline"],
-                ].map(([label, value, href]) => (
-                  <div key={label} className="flex flex-wrap justify-between gap-2 py-2">
-                    <dt><Link href={href} className="underline-offset-4 hover:underline">{label}</Link></dt>
-                    <dd className={adminTypography.numeric}>{value}</dd>
-                  </div>
-                ))}
-              </dl>
-              <p className={cn(adminTypography.caption, "mt-3")}>
-                집계 기간: {data.series.fromYmd} ~ {data.series.toYmd}
+      <div className="grid items-start gap-4 admin-md:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 gap-4">
+          <DashboardSection id="dashboard-priority" title="우선 처리 업무">
+            <ul className="grid grid-cols-2 gap-2 p-4 admin-lg:grid-cols-3">
+              {[payment, ...quickLinks].map(({ label, href, count }) => (
+                <li key={href} className="min-w-0">
+                  <Button asChild variant="outline" wrap="normal" className="h-full w-full justify-between px-2.5">
+                    <Link href={href}>
+                      <span className="text-left text-xs">{label}</span>
+                      <span className="shrink-0 text-xs font-semibold tabular-nums">{countLabel(count, countsUnavailable)}</span>
+                    </Link>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            {operations.error ? (
+              <div className="px-4 pb-4">
+                <AsyncState tone="admin" variant="inline" kind="error" resourceName="우선 처리 업무" onAction={() => void operations.mutate()} />
+              </div>
+            ) : priorityGroups?.length ? (
+              <PriorityTable groups={priorityGroups} />
+            ) : (
+              <p role="status" className={cn(adminTypography.caption, "px-4 pb-4")}>
+                {countsUnavailable ?? (priorityGroups ? "우선 처리할 업무가 없습니다." : "업무 미조회")}
               </p>
-            </details>
-          </>
-        )}
-      </section>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3">
+              <p className={adminTypography.caption}>데이터 오류 우선 · 최대 5건</p>
+              <Link href={OPERATIONS_HREF} className={cn(LINK_STYLE, "text-sm font-semibold text-primary")}>전체 운영 업무 보기</Link>
+            </div>
+          </DashboardSection>
+
+          <DashboardSection id="dashboard-completed" title="완료 내역 조회">
+            <div className={cn(adminSurface.detailContent, "text-sm")}>
+              <div className="flex flex-wrap gap-3">
+                <Link href="/admin/orders?preset=delivery-completed" className={cn(LINK_STYLE, "underline")}>상품 주문 배송·수령완료</Link>
+                <Link href="/admin/rentals?status=returned" className={cn(LINK_STYLE, "underline")}>대여 반납완료</Link>
+              </div>
+              <details>
+                <summary className={SUMMARY_STYLE}>결제완료 내역</summary>
+                <div className="mt-2 flex flex-wrap gap-3">
+                  <Link href="/admin/orders?preset=payment-completed" className={cn(LINK_STYLE, "underline")}>상품 주문 결제완료</Link>
+                  <Link href="/admin/rentals?pay=paid" className={cn(LINK_STYLE, "underline")}>대여 결제완료</Link>
+                </div>
+              </details>
+            </div>
+          </DashboardSection>
+        </div>
+
+        <div className="grid min-w-0 gap-4">
+          <DashboardSection id="dashboard-revenue" title="최근 7일 매출">
+            {metrics.error ? (
+              <div className="p-4">
+                <AsyncState tone="admin" variant="inline" kind="error" resourceName="매출 및 매장 지표" onAction={() => void metrics.mutate()} />
+              </div>
+            ) : data ? <RevenueSummary data={data} /> : <p role="status" className={cn(adminTypography.caption, "p-4")}>{metricsPending}</p>}
+          </DashboardSection>
+
+          <DashboardSection id="dashboard-stages" title="업무 현황">
+            <div className="px-4 pb-4 pt-2">
+              <WorkLinks showBars unavailable={countsUnavailable} items={[...stageLinks.filter(({ key }) => coreStages.includes(key)), payment, rental]} />
+              <p className={cn(adminTypography.caption, "mt-2")}>한 업무가 여러 항목에 표시될 수 있습니다.</p>
+              <details className="mt-3 border-t border-border pt-3">
+                <summary className={SUMMARY_STYLE}>기타 확인 업무</summary>
+                <WorkLinks unavailable={countsUnavailable} items={[
+                  ...stageLinks.filter(({ key }) => !coreStages.includes(key)),
+                  { label: "취소 요청·PG 취소 확인", count: signals?.cancelRequests, href: quickViewHref("cancelRequests") },
+                  { label: "연결 문서 오류 확인", count: signals?.linkedReview, href: quickViewHref("linkedIssues") },
+                  { label: "패키지 처리 대상", count: groups?.packageRepresentativeRows, href: `${OPERATIONS_HREF}?kind=package_purchase` },
+                  { label: "배송·반송 정보 확인", count: signals?.shippingMissing, href: quickViewHref("shippingMissing") },
+                ]} />
+                <div className="mt-2 flex flex-wrap gap-3 text-sm">
+                  {[
+                    ["연결된 업무", quickViewHref("linkedWork")],
+                    ["주문 관리", "/admin/orders"],
+                    ["교체서비스 전체", "/admin/orders?preset=stringing"],
+                    ["라켓 대여", "/admin/rentals"],
+                    ["패키지 관리", "/admin/packages"],
+                  ].map(([label, href]) => <Link key={href} href={href} className={cn(LINK_STYLE, "underline")}>{label}</Link>)}
+                </div>
+              </details>
+            </div>
+          </DashboardSection>
+
+          <DashboardSection id="dashboard-store" title="매장 지표">
+            {data ? (
+              <div className={adminSurface.detailContent}>
+                <dl className="space-y-2 text-sm">
+                  {[
+                    ["전체 회원", `${formatAdminNumber(data.kpi.users.total)}명`, "/admin/users"],
+                    ["재고 부족", `${formatAdminNumber(data.kpi.inventory.lowStockProducts)}종`, "/admin/products"],
+                  ].map(([label, value, href]) => (
+                    <div key={label} className="flex flex-wrap justify-between gap-2">
+                      <dt><Link href={href} className={LINK_STYLE}>{label}</Link></dt>
+                      <dd className={adminTypography.numeric}>{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <details className="border-t border-border pt-3">
+                  <summary className={SUMMARY_STYLE}>보조 지표 보기</summary>
+                  <dl className="mt-2 divide-y divide-border text-sm">
+                    {[
+                      ["최근 7일 리뷰", `${formatAdminNumber(data.kpi.reviews.delta7d)}건`, "/admin/reviews"],
+                      ["리뷰 평균", `${data.kpi.reviews.avg.toFixed(1)}점`, "/admin/reviews"],
+                      ["품절 상품", formatAdminNumber(data.kpi.inventory.outOfStockProducts), "/admin/products"],
+                      ["미처리 신고", formatAdminNumber(data.kpi.community.pendingReports), "/admin/community/reports"],
+                      ["오프라인 정산 확인", formatAdminNumber(data.kpi.queue.offlineReconciliationOpen), "/admin/offline"],
+                      ["오프라인 미정산", formatAdminKRW(data.kpi.offline.pendingOfflineAmount), "/admin/offline"],
+                    ].map(([label, value, href]) => (
+                      <div key={label} className="flex flex-wrap justify-between gap-2 py-2">
+                        <dt><Link href={href} className={LINK_STYLE}>{label}</Link></dt>
+                        <dd className={adminTypography.numeric}>{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </details>
+              </div>
+            ) : (
+              <p role="status" className={cn(adminTypography.caption, "p-4")}>{metrics.error ? "지표 조회 실패" : metricsPending}</p>
+            )}
+          </DashboardSection>
+        </div>
+      </div>
     </AdminPageShell>
   );
 }

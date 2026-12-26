@@ -1,3 +1,4 @@
+import { toKstYmd } from "@/lib/date/kst";
 import type { Metadata } from "next";
 
 import AdminDashboardClient from "./_components/AdminDashboardClient";
@@ -7,5 +8,5 @@ export const metadata: Metadata = {
 };
 
 export default function AdminDashboardPage() {
-  return <AdminDashboardClient />;
+  return <AdminDashboardClient today={toKstYmd()} />;
 }
