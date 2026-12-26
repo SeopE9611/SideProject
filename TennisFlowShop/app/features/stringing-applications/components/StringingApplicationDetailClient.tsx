@@ -86,7 +86,7 @@ import { bankLabelMap, stringColorLabel } from "@/lib/constants";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import { AdminFetchError, adminMutator } from "@/lib/admin/adminFetcher";
 import { formatGaugeLabel } from "@/lib/formatGaugeLabel";
-import { normalizeOrderShippingMethod } from "@/lib/order-shipping";
+import { hasAnyRegisteredFulfillmentField, normalizeOrderShippingMethod } from "@/lib/order-shipping";
 import { getStringingPaymentMethodDisplayLabel } from "@/lib/payments/stringing-payment-method-display";
 import { getCourierDisplayName } from "@/lib/shipping/courier-map";
 import { inferNextActionForOperationItem } from "@/lib/admin/next-action-guidance";
@@ -409,6 +409,7 @@ interface ApplicationDetail {
     bank?: string;
     deliveryRequest?: string;
     shippingMethod?: string;
+    deliveryMethod?: string;
     collectionMethod?: string;
     estimatedDate?: string;
     invoice?: {
@@ -1483,6 +1484,24 @@ export default function StringingApplicationDetailClient({
       status === "approved_pending_finalization",
   );
   const needsAdminCancelReview = isCancelRequested || isAdminCancelProcessing;
+  const adminPaymentStatusLabel = packageApplied && (!data.paymentLifecycle || data.paymentLifecycle.paymentState === "package_applied")
+    ? isAdminCancelProcessing
+      ? "취소 처리 중"
+      : adminPaymentReview
+        ? "결제 결과 확인 필요"
+        : "패키지 이용"
+    : paymentStatusLabel;
+  const adminShippingMethod = shippingMethod ?? data.shippingInfo?.deliveryMethod;
+  const adminFulfillmentMethod = normalizeOrderShippingMethod(adminShippingMethod);
+  const hasRegisteredAdminShipping = hasAnyRegisteredFulfillmentField({
+    ...data.shippingInfo,
+    shippingMethod: adminShippingMethod,
+  });
+  const adminShippingActionLabel = adminFulfillmentMethod === "visit"
+    ? hasRegisteredAdminShipping ? "방문 수령 정보 수정" : "방문 수령 정보 등록"
+    : adminFulfillmentMethod === "courier" && !invoice?.trackingNumber?.trim()
+      ? "운송장 등록"
+      : hasRegisteredAdminShipping ? "배송 정보 수정" : "배송 정보 등록";
   const canShowAdminShippingAction = !readOnly && !isLinkedApplication && !isAdminApplicationClosed;
   const nextActionGuide: AdminNextActionGuide = (() => {
     if (isAdminCancelProcessing) {
@@ -1898,7 +1917,7 @@ export default function StringingApplicationDetailClient({
                   </div>
                   <div>
                     <dt className={adminTypography.caption}>결제 상태</dt>
-                    <dd><Badge tone={paymentStatusBadgeSpec.tone} wrap="normal">{packageApplied ? "패키지 이용" : paymentStatusLabel}</Badge></dd>
+                    <dd><Badge tone={getPaymentStatusBadgeSpec(adminPaymentStatusLabel).tone} wrap="normal">{adminPaymentStatusLabel}</Badge></dd>
                     <dd className={adminTypography.caption}>{linkedPaymentContextLabel}</dd>
                     {adminPaymentReview && (
                       <dd><Link href="#admin-stringing-payment" className="text-sm underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring">결제 근거 보기</Link></dd>
@@ -3704,9 +3723,7 @@ export default function StringingApplicationDetailClient({
                         >
                           <Link href={`/admin/applications/stringing/${data.id}/shipping-update`}>
                             <Truck className="mr-1 h-4 w-4" />
-                            {invoice?.trackingNumber
-                              ? "완성 라켓 배송 정보 수정"
-                              : isCourierShipping ? "완성 라켓 운송장 등록" : "완성 라켓 수령 정보 등록"}
+                            {adminShippingActionLabel}
                           </Link>
                         </Button>
                       </div>
@@ -3760,11 +3777,11 @@ export default function StringingApplicationDetailClient({
                     {/* 매장 발송(매장 → 사용자) */}
                     <div className={cn("border-l-2 border-border bg-background/60 px-3 py-3 bp-sm:px-4", isAdmin && "!px-4")}>
                       <p className="text-ui-body-sm font-semibold text-foreground">
-                        작업 완료 후 완성 라켓 운송장
+                        완성 라켓 배송·수령 정보
                       </p>
-                      {hasStoreShippingInfo ? (
+                      {hasRegisteredAdminShipping || invoice?.shippedAt ? (
                         <div className="mt-2 space-y-1 text-ui-body-sm text-foreground">
-                          {isCourierShipping && invoice?.trackingNumber ? (
+                          {adminFulfillmentMethod === "courier" && invoice?.trackingNumber ? (
                             <>
                               <p>택배사: {getCourierLabel(invoice.courier)}</p>
                               <p>
@@ -3792,8 +3809,8 @@ export default function StringingApplicationDetailClient({
                             <>
                               <p>
                                 배송 방식:{" "}
-                                {shippingMethod
-                                  ? orderShippingMethodLabel(shippingMethod)
+                                {adminShippingMethod
+                                  ? orderShippingMethodLabel(adminShippingMethod)
                                   : "미입력"}
                               </p>
                               <p>
@@ -3805,18 +3822,22 @@ export default function StringingApplicationDetailClient({
                                   : "-"}
                               </p>
                               <p className="text-ui-label text-foreground/75">
-                                {isCourierShipping
-                                  ? "완성 라켓 운송장 미등록"
-                                  : normalizeOrderShippingMethod(shippingMethod)
-                                    ? "운송장 번호는 발급되지 않는 배송 방식입니다."
-                                    : "완성 라켓 배송 방식 확인이 필요합니다."}
+                                {isAdminApplicationClosed
+                                  ? null
+                                  : adminFulfillmentMethod === "visit"
+                                    ? data.shippingInfo?.estimatedDate ? null : "방문 수령 예정일 미등록"
+                                    : adminFulfillmentMethod === "courier"
+                                      ? "완성 라켓 운송장 미등록"
+                                      : adminFulfillmentMethod === "quick"
+                                        ? null
+                                        : "완성 라켓 배송 방식 확인이 필요합니다."}
                               </p>
                             </>
                           )}
                         </div>
                       ) : (
                         <AdminInlineEmpty className="mt-2">
-                          {isVisit && !isCourierShipping ? "방문 수령 정보 확인" : isAdminApplicationClosed ? "등록된 배송 기록 없음" : "완성 라켓 배송 정보 미등록"}
+                          {isAdminApplicationClosed ? "등록된 배송·수령 기록 없음" : "완성 라켓 배송·수령 정보 미등록"}
                         </AdminInlineEmpty>
                       )}
                     </div>
