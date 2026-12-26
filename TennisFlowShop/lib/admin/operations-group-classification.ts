@@ -110,14 +110,14 @@ export function hasRentalDue(group: OperationGroupLike) {
 
   return group.items.some((item) => {
     if (item.kind !== "rental") return false;
+    if (item.workStageFacts?.depositRefundPending) return true;
 
     const combined = `${item.statusDisplayLabel ?? ""} ${item.statusLabel ?? ""} ${item.nextAction ?? ""}`;
     const isReturned = combined.toLowerCase().includes("returned") || combined.includes("반납완료");
     const hasDepositRefundSignal =
       item.signals?.some((signal) => signal.code === "RENTAL_DEPOSIT_REFUND_REQUIRED") === true;
-    const needsDepositRefund =
-      !item.depositRefundedAt &&
-      (hasDepositRefundSignal || (isReturned && combined.includes("보증금")));
+    const needsDepositRefund = item.workStageFacts?.depositRefundPending === undefined &&
+      (hasDepositRefundSignal || (!item.depositRefundedAt && isReturned && combined.includes("보증금")));
     if (needsDepositRefund) return true;
     if (excludeKeywords.some((word) => combined.includes(word))) return false;
 
@@ -175,6 +175,7 @@ function classifyOperationWorkStages(group: OperationGroupLike): Set<OperationWo
   const stages = new Set<OperationWorkStage>();
   const { items } = group;
   if (items.some((item) => item.workStageFacts?.cancelFollowup)) stages.add("cancelFollowup");
+  if (items.some((item) => item.workStageFacts?.depositRefundPending)) stages.add("depositRefund");
 
   const hasBlockingIssue =
     isCancelRequestedGroup(group) ||
@@ -185,7 +186,6 @@ function classifyOperationWorkStages(group: OperationGroupLike): Set<OperationWo
       const facts = item.workStageFacts;
       if (!facts || facts.blocked) continue;
 
-      if (facts.depositRefundPending) stages.add("depositRefund");
       if (facts.rentalReturnDue) stages.add("rentalReturnDue");
       if (facts.rentalHandoffPending) stages.add("rentalHandoff");
       if (facts.dispatchPreparing) stages.add("dispatchPreparing");

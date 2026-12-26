@@ -14,7 +14,7 @@ import { requireAdmin } from "@/lib/admin.guard";
 import { ADMIN_EXPENSIVE_ENDPOINT_POLICIES } from "@/lib/admin/adminEndpointCostPolicy";
 import { enforceAdminRateLimit } from "@/lib/admin/adminRateLimit";
 import { isApplicationEligibleForLinkedStage } from "@/lib/admin/linked-flow-stage";
-import { inferNextActionForOperationGroup, inferNextActionForOperationItem, isRentalDueSoon } from "@/lib/admin/next-action-guidance";
+import { inferNextActionForOperationGroup, inferNextActionForOperationItem, isRentalDueSoon, isRentalWorkTerminal } from "@/lib/admin/next-action-guidance";
 import { getNiceStringingPaymentLabel, isStandaloneNiceStringing, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
 import { getAdminOrderPaymentState } from "@/lib/admin/order-payment-display";
 import {
@@ -24,7 +24,7 @@ import {
   matchesOperationsQuickView,
 } from "@/lib/admin/operations-group-classification";
 import { compareOperationPriority, resolveOperationPriority } from "@/lib/admin/operations-sla";
-import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
+import { resolveAdminRentalWork } from "@/lib/admin/rental-work";
 import { getRefundBankLabel } from "@/lib/cancel-request/refund-account";
 import { getOrderStatusLabelForDisplay, isVisitPickupOrder } from "@/lib/order-shipping";
 import { labelOrderStatus, labelStringingStatus } from "@/lib/admin/status-labels";
@@ -35,7 +35,6 @@ import { getVerifiedPortfolioDemoTourContext } from "@/lib/portfolio-demo/tour.s
 import { isLikelyEmailQuery, normalizeEmailForSearch } from "@/lib/search-email";
 import {
   isOrderDeliveredStatus,
-  isRentalReturnedStatus,
   isOrderTerminalStatus as isSharedOrderTerminalStatus,
   isStringingCanceledStatus,
   isStringingCompletedStatus,
@@ -611,13 +610,6 @@ function isApplicationTerminalStatus(status?: string | null) {
   return isStringingCanceledStatus(status) || isStringingCompletedStatus(status);
 }
 
-function isRentalTerminalStatus(item: OpItem) {
-  const s = normalizeStatusText(item.statusLabel);
-  if (s.includes("취소") || s === "canceled" || s === "cancelled") return true;
-  if (!isRentalReturnedStatus(item.statusLabel)) return false;
-  return Boolean(item.depositRefundedAt);
-}
-
 function isPackageTerminalStatus(item: OpItem) {
   const status = normalizeStatusText(item.statusLabel);
   const payment = normalizeStatusText(item.paymentLabel);
@@ -632,13 +624,14 @@ function isPackageTerminalStatus(item: OpItem) {
 function isTerminalOperationItem(item: OpItem) {
   if (isCancelProcessingItem(item)) return false;
   if (item.needsCancelFinalization) return false;
+  if (item.kind === "rental" && item.workStageFacts?.depositRefundPending) return false;
   if (isCancelApproved(item)) return true;
   if (item.kind === "order") return isOrderTerminalStatus(item.statusLabel);
   if (item.kind === "stringing_application") {
     if (item.shippingFollowupRequired || item.paymentNeedsCheck) return false;
     return isApplicationTerminalStatus(item.statusLabel);
   }
-  if (item.kind === "rental") return isRentalTerminalStatus(item);
+  if (item.kind === "rental") return isRentalWorkTerminal(item);
   if (item.kind === "package_purchase") return isPackageTerminalStatus(item);
   return false;
 }
@@ -648,7 +641,9 @@ function isTerminalOperationGroup(group: AdminOperationsGroup) {
 }
 
 function isOperationallyTerminalGroup(group: AdminOperationsGroup) {
-  if (group.items.length === 0) return false;
+  if (group.items.length === 0 || group.items.some((item) =>
+    item.kind === "rental" && item.workStageFacts?.depositRefundPending,
+  )) return false;
 
   const anchor =
     group.items.find((item) => item.id === group.anchorId && item.kind === group.anchorKind) ??
@@ -688,27 +683,30 @@ function buildItemSignals(item: OpItem): OperationSignal[] {
     }
   }
   for (const reason of item.pendingReasons ?? []) {
-    const isRentalDepositRefundRequired =
-      item.kind === "rental" &&
-      reason === "대여가 반납완료 상태지만 보증금 환불 완료 기록이 없습니다.";
     const isStringingShippingFollowupRequired =
       item.kind === "stringing_application" &&
       item.shippingFollowupRequired &&
       reason === "교체완료 상태지만 배송/반송 운송장 정보가 없습니다.";
     out.push({
-      code: isRentalDepositRefundRequired ? "RENTAL_DEPOSIT_REFUND_REQUIRED" : "PENDING_TASK",
+      code: "PENDING_TASK",
       level: "pending",
       sourceKind: item.kind,
       sourceId: item.id,
-      title: isRentalDepositRefundRequired
-        ? "보증금 환불 확인 필요"
-        : isStringingShippingFollowupRequired
-          ? "교체서비스 운송장 확인 필요"
-          : "미처리 업무",
+      title: isStringingShippingFollowupRequired ? "교체서비스 운송장 확인 필요" : "미처리 업무",
       description: reason,
-      nextAction: isRentalDepositRefundRequired
-        ? "환불 계좌/결제 수단과 실제 환불 여부를 확인한 뒤 보증금 환불 처리하세요."
-        : (item.nextAction ?? "상세 문서로 이동해 미처리 상태를 해소하세요."),
+      nextAction: item.nextAction ?? "상세 문서로 이동해 미처리 상태를 해소하세요.",
+    });
+  }
+  if (item.kind === "rental" && item.workStageFacts?.depositRefundPending) {
+    const review = item.workStageFacts.depositRefundReview;
+    out.push({
+      code: "RENTAL_DEPOSIT_REFUND_REQUIRED",
+      level: review ? "review" : "pending",
+      sourceKind: item.kind,
+      sourceId: item.id,
+      title: "보증금 환불 확인 필요",
+      description: review ? "기존 기록과 별개로 보증금 환불 처리 결과를 확인해야 합니다." : "반납된 대여의 보증금 환불이 남아 있습니다.",
+      nextAction: review ? "보증금 환불 처리 결과 확인" : "보증금 환불 확인 필요",
     });
   }
   if ((item.cancel?.status ?? "none") === "approved_pending_pg_cancel") {
@@ -1357,6 +1355,7 @@ export async function handleAdminOperationsGet(
     paidAt: 1,
     servicePickupMethod: 1,
     paymentInfo: 1,
+    paymentNiceSync: 1,
     userId: 1,
     guest: 1,
     brand: 1,
@@ -1372,6 +1371,7 @@ export async function handleAdminOperationsGet(
     cancelRequest: 1,
     "shipping.outbound": 1,
     outboundTrackingNo: 1,
+    outAt: 1,
     returnDueAt: 1,
     endDate: 1,
     dueAt: 1,
@@ -2257,14 +2257,6 @@ export async function handleAdminOperationsGet(
     const days = Number(r?.days ?? r?.period ?? 0);
     const amount = normalizeRentalAmountTotal(r);
     const rentalPaymentMeta = normalizeRentalPaymentMeta(r);
-    const rentalPayment = resolvePaymentLifecycle({ kind: "rental", record: r }, operationsNow);
-    const paymentNeedsCheck =
-      rentalPayment.rentalDepositRefundStatus !== "checking" &&
-      ((rentalPayment.needsPaymentCheck && rentalPayment.reason !== "insufficient_evidence") ||
-        rentalPayment.paymentState === "partial_cancel");
-    const rentalPaymentPending =
-      paymentNeedsCheck || ["waiting", "transfer", "failed", "interrupted"].includes(rentalPayment.paymentState) ||
-      ["결제대기", "입금대기", "확인필요"].includes(rentalPaymentMeta.label);
     const visitHandoff = ["SHOP_VISIT", "PICKUP"].includes(String(r.servicePickupMethod ?? "").trim().toUpperCase());
     const hasOutboundTracking = Boolean(
       r?.shipping?.outbound?.trackingNumber ?? r?.outboundTrackingNo,
@@ -2286,7 +2278,22 @@ export async function handleAdminOperationsGet(
     const cancel = normalizeCancelRequest(r);
     const depositRefundedAt = toISO(r?.depositRefundedAt);
     const rentalStatusLabel = normalizeRentalStatus(r?.status);
-    const needsDepositRefund = rentalStatusLabel === "반납완료" && !depositRefundedAt;
+    const linkedApplicationStatus = getString(linkedApplication?.status);
+    const rentalWork = resolveAdminRentalWork(r, operationsNow, linkedApplicationStatus, {
+      linkedApplication: Boolean(appId),
+    });
+    const paymentStateKind = rentalWork.paymentReview ? "pg_pending" : rentalWork.paid ? "paid"
+      : rentalWork.payment ? "pending" : undefined;
+    const workStageFacts = {
+      paymentConfirmed: rentalWork.paid,
+      rentalAwaitingHandoff: rentalWork.awaitingHandover,
+      rentalHandoffPending: rentalWork.handover,
+      rentalReturnDue: rentalStatusLabel === "대여중" && isRentalDueSoon(rentalDueAt) === true,
+      depositRefundPending: rentalWork.deposit,
+      depositRefundReview: rentalWork.depositReview,
+      blocked: rentalWork.canceled || rentalWork.lifecycle.paymentState === "failed" ||
+        rentalWork.lifecycle.paymentState === "partial_cancel",
+    };
 
     return {
       id,
@@ -2302,9 +2309,10 @@ export async function handleAdminOperationsGet(
         `${String(r?.brand ?? "")} ${String(r?.model ?? "")}`.trim() + (days ? ` (${days}일)` : ""),
       statusLabel: rentalStatusLabel,
       paymentLabel: rentalPaymentMeta.label,
-      paymentDisplayLabel: paymentNeedsCheck ? "결제 근거 확인 필요" : rentalPaymentMeta.label,
-      paymentStateKind: paymentNeedsCheck ? "pg_pending" : rentalPaymentMeta.label === "결제완료" ? "paid" : undefined,
-      paymentNeedsCheck: rentalPaymentPending,
+      paymentDisplayLabel: rentalWork.paymentReview ? "결제 근거 확인 필요"
+        : rentalWork.paid ? "결제완료" : rentalPaymentMeta.label,
+      paymentStateKind,
+      paymentNeedsCheck: rentalWork.payment,
       amount,
       flow: rentalFlowByWithService(withStringService),
       flowLabel: flowLabelOf(rentalFlowByWithService(withStringService)),
@@ -2322,9 +2330,6 @@ export async function handleAdminOperationsGet(
       warnReasons: warnByKey.get(`rental:${id}`) ?? [],
       pendingReasons: [
         ...(pendingByKey.get(`rental:${id}`) ?? []),
-        ...(needsDepositRefund
-          ? ["대여가 반납완료 상태지만 보증금 환불 완료 기록이 없습니다."]
-          : []),
         ...(cancel.status === "requested" ? ["취소 요청 처리 필요"] : []),
       ],
       warn: (warnByKey.get(`rental:${id}`)?.length ?? 0) > 0,
@@ -2348,29 +2353,21 @@ export async function handleAdminOperationsGet(
       hasOutboundTracking,
       rentalDueAt,
       depositRefundedAt,
-      workStageFacts: {
-        paymentConfirmed: rentalPaymentMeta.label === "결제완료" && !paymentNeedsCheck,
-        rentalHandoffPending:
-          rentalStatusLabel === "인도 대기" &&
-          rentalPaymentMeta.label === "결제완료" && !paymentNeedsCheck &&
-          (!(hasRentalStringingService(r) || appId) ||
-            isStringingCompletedStatus(linkedApplication?.status)),
-        rentalReturnDue: rentalStatusLabel === "대여중" && isRentalDueSoon(rentalDueAt) === true,
-        depositRefundPending: needsDepositRefund,
-        blocked: ["취소", "환불", "결제취소", "환불완료", "결제실패", "부분취소"].includes(rentalPaymentMeta.label),
-      },
+      workStageFacts,
       cancel,
       ...inferNextActionForOperationItem({
         kind: "rental",
         statusLabel: rentalStatusLabel,
         paymentLabel: rentalPaymentMeta.label,
-        paymentNeedsCheck,
-        rentalStringingRequired: hasRentalStringingService(r) || Boolean(appId),
+        paymentNeedsCheck: rentalWork.payment,
+        paymentStateKind,
+        rentalStringingRequired: rentalWork.stringingRequired,
+        workStageFacts,
         shippingMethod: visitHandoff ? "visit" : null,
         hasOutboundTracking,
         rentalDueAt,
         depositRefundedAt,
-        linkedApplicationStatus: getString(linkedApplication?.status),
+        linkedApplicationStatus,
         cancelStatus: cancel.status,
         refundAccountReady: cancel.refundAccountReady,
       }),
@@ -2585,6 +2582,7 @@ export async function handleAdminOperationsGet(
     } else if (!isTerminalGroup) {
       const cancelSignal = group.signals.find(({ code }) => code === "PG_CANCEL_FINALIZATION_REQUIRED" || code === "PG_CANCEL_BLOCKED_UNSETTLED" || code.startsWith("CANCEL_"));
       if (cancelSignal) nextAction = cancelSignal.nextAction ?? nextAction;
+      else if (anchor?.workStageFacts?.depositRefundPending) nextAction = anchor.nextAction ?? nextAction;
       else if (group.linkedFlowStatusIssue) nextAction = group.linkedFlowStatusIssue.actionLabel;
       else if (anchor?.paymentNeedsCheck && isOrderDeliveredStatus(anchor.statusLabel)) {
         nextAction = anchor.paymentActionLabel ?? "결제 근거 확인 필요";

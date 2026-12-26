@@ -176,8 +176,8 @@ test("반납완료 대여는 보증금 환불 완료 여부에 따라 대표 업
 
   assert.match(counts, /const rentalDepositRefundRequiredFilter/);
   assert.match(counts, /depositRefundedAt: \{ \$exists: false \}/);
-  assert.match(handler, /if \(!isRentalReturnedStatus\(item\.statusLabel\)\) return false/);
-  assert.match(handler, /return Boolean\(item\.depositRefundedAt\)/);
+  assert.match(handler, /if \(item.kind === "rental"\) return isRentalWorkTerminal\(item\)/);
+  assert.match(handler, /group.items.some\(\(item\) =>\s*item.kind === "rental" && item.workStageFacts\?\.depositRefundPending/);
 });
 
 test("업무 단계 필터는 대표 그룹을 중복 합산하지 않고 미분류 집합을 조회한다", async () => {
@@ -258,7 +258,7 @@ test("신규 업무 단계는 저장 근거를 사용하고 같은 집합에서 
   assert.match(handler, /selfShip\)\?\.trackingNo/);
   assert.match(handler, /!workPaymentCheckRequired\s*&&/);
   assert.match(handler, /a\.packageApplied === true \|\| paymentDerived\.paymentLabel === "결제완료"/);
-  assert.match(handler, /isStringingCompletedStatus\(linkedApplication\?\.status\)/);
+  assert.match(handler, /rentalHandoffPending: rentalWork.handover/);
   assert.match(handler, /isRentalDueSoon\(rentalDueAt\) === true/);
   assert.match(handler, /countOperationWorkStages\(allGroups\)[\s\S]*groups\.filter\(\(group\) => matchesOperationsQuickView\(group, view\)\)[\s\S]*groups\.slice\(start, start \+ pageSize\)/);
 });
@@ -327,4 +327,94 @@ test("우선순위 정렬을 서버 페이지 경계 전에 적용하고 기존 
   assert.match(dashboard, /pageSize=5&view=today&warnSort=priority_first/);
   assert.match(dashboard, /OPERATION_PRIORITY_META\[priority\]/);
   assert.match(filters, /"default", "warn_first", "safe_first", "priority_first"/);
+});
+
+
+test("대여 조회는 검증된 결제와 교체 완료 근거로 인도를 판정한다", () => {
+  const { resolveAdminRentalWork } = loadOperationModule("lib/admin/rental-work");
+  const { inferNextActionForOperationItem } = loadOperationModule("lib/admin/next-action-guidance");
+  const now = new Date("2026-12-13T03:00:00Z");
+  const bank = { status: "paid", paymentStatus: "paid", paymentMethod: "bank_transfer", amount: { total: 15000, deposit: 5000 } };
+
+  for (const visit of [false, true]) {
+    const work = resolveAdminRentalWork({ ...bank, servicePickupMethod: visit ? "SHOP_VISIT" : "DELIVERY" }, now, null);
+    assert.deepEqual([work.paid, work.payment, work.handover], [true, false, true]);
+    const guide = inferNextActionForOperationItem({ kind: "rental", statusLabel: "인도 대기",
+      shippingMethod: visit ? "visit" : null, workStageFacts: { paymentConfirmed: work.paid, rentalAwaitingHandoff: work.awaitingHandover } });
+    assert.match(guide.nextAction, visit ? /방문 수령/ : /인도 운송장/);
+  }
+
+  const missing = resolveAdminRentalWork({ status: "paid", paidAt: now }, now, null);
+  assert.equal(missing.lifecycle.reason, "insufficient_evidence");
+  assert.deepEqual([missing.payment, missing.paid, missing.handover], [true, false, false]);
+
+  const card = { ...bank, paymentMethod: "card", paymentInfo: {
+    provider: "nicepay", tid: "fixture-tid", approvedAt: now,
+    rawSummary: { orderId: "fixture-order", totalAmount: 15000, resultCode: "0000" },
+  } };
+  assert.equal(resolveAdminRentalWork(card, now, null).handover, true);
+  for (const rawPatch of [{ totalAmount: 14000 }, { resultCode: "9999" }]) {
+    const work = resolveAdminRentalWork({ ...card, paymentInfo: { ...card.paymentInfo,
+      rawSummary: { ...card.paymentInfo.rawSummary, ...rawPatch } } }, now, null);
+    assert.deepEqual([work.paymentReview, work.paid, work.handover], [true, false, false]);
+  }
+  const partial = resolveAdminRentalWork({ ...card, paymentStatus: "부분취소" }, now, null);
+  assert.deepEqual([partial.lifecycle.paymentState, partial.paymentReview, partial.handover], ["partial_cancel", true, false]);
+  const linked = resolveAdminRentalWork(bank, now, "작업 중", { linkedApplication: true });
+  assert.deepEqual([linked.paid, linked.stringingBlocked, linked.handover], [true, true, false]);
+  assert.equal(resolveAdminRentalWork({ ...bank, outAt: now }, now, null).handover, false);
+  assert.equal(resolveAdminRentalWork(bank, now, "completed", { linkedApplication: true }).handover, true);
+});
+
+test("보증금 환불 판정을 종료·집계·안내·우선순위에 반영한다", () => {
+  const { resolveAdminRentalWork } = loadOperationModule("lib/admin/rental-work");
+  const { inferNextActionForOperationItem, isRentalWorkTerminal } = loadOperationModule("lib/admin/next-action-guidance");
+  const { countOperationSignalGroups, countOperationWorkStages, matchesOperationsQuickView } =
+    loadOperationModule("lib/admin/operations-group-classification");
+  const { resolveOperationPriority } = loadOperationModule("lib/admin/operations-sla");
+  const now = new Date("2026-12-13T03:00:00Z");
+  const date = "2026-12-13T02:30:00Z";
+  const bank = { status: "returned", paymentStatus: "paid", paymentMethod: "bank_transfer", amount: { total: 15000, deposit: 5000 } };
+  const refund = { provider: "nicepay", status: "completed", amount: 5000, tid: "fixture-tid", pgStatus: "partialcanceled" };
+  const card = { ...bank, paymentMethod: "card", depositRefundedAt: date, paymentInfo: {
+    provider: "nicepay", tid: refund.tid, approvedAt: now,
+    rawSummary: { orderId: "fixture-order", totalAmount: 15000, resultCode: "0000" },
+  } };
+
+  function outcomes(doc, cancel) {
+    const work = resolveAdminRentalWork(doc, now, null);
+    const item = { id: "rental", kind: "rental", statusLabel: "반납완료", depositRefundedAt: doc.depositRefundedAt,
+      paymentNeedsCheck: work.payment, cancel,
+      workStageFacts: { paymentConfirmed: work.paid, depositRefundPending: work.deposit, depositRefundReview: work.depositReview } };
+    const group = { anchorId: item.id, anchorKind: item.kind, signals: [], items: [item] };
+    assert.equal(countOperationSignalGroups([group]).rentalDue, Number(work.deposit));
+    assert.equal(countOperationWorkStages([group]).depositRefund, Number(work.deposit));
+    assert.equal(matchesOperationsQuickView(group, "depositRefund"), work.deposit);
+    assert.equal(matchesOperationsQuickView(group, "rentalDue"), work.deposit);
+    return { work, terminal: isRentalWorkTerminal(item),
+      next: inferNextActionForOperationItem(item).nextAction, priority: resolveOperationPriority(group, now.getTime()) };
+  }
+
+  const pending = outcomes(bank);
+  assert.equal(pending.terminal, false);
+  assert.match(pending.next, /보증금 환불 확인/);
+  for (const status of ["processing", "failed", "needs_reconciliation"]) {
+    const doc = { ...card, paymentInfo: { ...card.paymentInfo, depositRefund: { ...refund, status } } };
+    const result = outcomes(doc);
+    assert.deepEqual([result.work.depositReview, result.work.payment, result.terminal, result.priority], [true, false, false, "review"]);
+    assert.match(result.next, /환불 처리 결과 확인/);
+    const pgCancel = outcomes({ ...doc, cancelRequest: { status: "approved_pending_pg_cancel" } }, { status: "approved_pending_pg_cancel" });
+    assert.equal(pgCancel.priority, "immediate");
+    assert.equal(pgCancel.terminal, false);
+    assert.match(pgCancel.next, /취소 완료 여부/);
+  }
+  const done = outcomes({ ...card, paymentStatus: "부분취소",
+    paymentInfo: { ...card.paymentInfo, status: "partialCanceled", depositRefund: refund } });
+  assert.deepEqual([done.work.lifecycle.paymentState, done.work.deposit, done.terminal], ["paid", false, true]);
+  const noDeposit = outcomes({ ...bank, amount: { total: 10000, deposit: 0 } });
+  assert.deepEqual([noDeposit.work.deposit, noDeposit.terminal], [false, true]);
+  const cancel = outcomes({ ...bank, cancelRequest: { status: "requested" } }, { status: "requested" });
+  assert.equal(cancel.priority, "immediate");
+  assert.equal(cancel.terminal, false);
+  assert.match(cancel.next, /환불 계좌 확인/);
 });

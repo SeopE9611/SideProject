@@ -195,7 +195,8 @@ export function resolveOperationPriority(group: AdminOperationsGroup, now: numbe
   const hasTimedWork = hasPayment || hasShipping;
   const threshold = ADMIN_OPERATION_SLA_HOURS.paymentShippingRental;
   if (hasTimedWork && hours !== null && hours >= threshold.urgentHours) return "immediate";
-  if (hasRental || group.groupNeedsReview || group.linkedFlowStatusIssue || group.groupQueueBucket === "caution" ||
+  if (hasRental || group.items.some((item) => item.workStageFacts?.depositRefundReview) ||
+    group.groupNeedsReview || group.linkedFlowStatusIssue || group.groupQueueBucket === "caution" ||
     group.items.some((item) => item.paymentNeedsCheck && item.paymentStateKind === "pg_pending") ||
     group.signals.some(({ level }) => level === "warn" || level === "review") ||
     (hasTimedWork && hours !== null && hours >= threshold.watchHours)

@@ -100,9 +100,11 @@ export type AdminOperationItem = {
     stringingState?: "review" | "waiting" | "working" | "completed";
     inbound?: "provided" | "visit" | "selfShipTracked" | "unverified";
     dispatchPreparing?: boolean;
+    rentalAwaitingHandoff?: boolean;
     rentalHandoffPending?: boolean;
     rentalReturnDue?: boolean;
     depositRefundPending?: boolean;
+    depositRefundReview?: boolean;
     blocked?: boolean;
     cancelFollowup?: boolean;
   };
