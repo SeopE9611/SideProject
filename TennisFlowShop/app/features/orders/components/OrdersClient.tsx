@@ -9,9 +9,8 @@ import { PaymentStatusFilter } from "@/app/features/orders/components/order-filt
 import { ShippingStatusFilter } from "@/app/features/orders/components/order-filters/ShippingStatusFilter";
 import { useOrderStore } from "@/app/store/orderStore";
 import { useStringingStore } from "@/app/store/stringingStore";
-import { adminTypography } from "@/components/admin/admin-typography";
+import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
 import { adminDataTable } from "@/components/admin/AdminDataTable";
-import AdminFilterBar from "@/components/admin/AdminFilterBar";
 import {
   AdminListBody,
   AdminListCell,
@@ -50,7 +49,6 @@ import {
   isVisitPickupOrder,
 } from "@/lib/order-shipping";
 import { isCancelFinalizedOrderStatus, needsOrderCancelFinalization } from "@/lib/orders/cancel-finalization";
-import { paymentLifecycleLabel } from "@/lib/payments/payment-lifecycle-presentation";
 import { getPaymentDisplaySummary } from "@/lib/payments/payment-display";
 import { shortenId } from "@/lib/shorten";
 import {
@@ -77,17 +75,28 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 
 const ORDER_LIST_COLUMNS =
-  "grid-cols-[minmax(168px,1fr)_minmax(176px,1.15fr)_minmax(138px,0.75fr)_minmax(206px,1.25fr)_116px_52px]";
+  "grid-cols-[minmax(158px,1fr)_minmax(152px,1.1fr)_minmax(120px,0.7fr)_minmax(184px,1.3fr)_minmax(112px,0.6fr)_56px]";
 
-export default function OrdersClient() {
+type OrdersPreset = "stringing" | "payment-completed" | "delivery-completed" | "cancelRequests" | null;
+type CancelFilter = "all" | "requested" | "approved" | "rejected";
+
+const ORDERS_HREF = "/admin/orders";
+const QUICK_VIEW_STYLE = "border-primary/25 bg-primary/10 text-primary hover:bg-primary/15";
+
+export default function OrdersClient({ preset, readOnly }: { preset: OrdersPreset; readOnly: boolean }) {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const preset = searchParams.get("preset");
+  const isStringing = preset === "stringing";
+  const initialType = isStringing ? "서비스"
+    : preset === "payment-completed" || preset === "delivery-completed" ? "상품" : "all";
+  const initialStatus = preset === "delivery-completed" ? "배송완료" : "all";
+  const initialPayment = preset === "payment-completed" ? "결제완료" : "all";
+  const initialCancel = preset === "cancelRequests" ? "requested" : "all";
+  const scopeTitle = isStringing ? "스트링 교체" : "주문 관리";
   const { mutate: mutateGlobal } = useSWRConfig();
 
   // 현재 페이지 번호 상태
@@ -97,17 +106,12 @@ export default function OrdersClient() {
   const [searchTerm, setSearchTerm] = useState("");
 
   // 필터 상태들
-  const [statusFilter, setStatusFilter] = useState(preset === "delivery-completed" ? "배송완료" : "all");
-  const [typeFilter, setTypeFilter] = useState(
-    preset === "stringing" ? "서비스"
-      : preset === "payment-completed" || preset === "delivery-completed" ? "상품" : "all",
-  );
-  const [paymentFilter, setPaymentFilter] = useState(preset === "payment-completed" ? "결제완료" : "all");
+  const [statusFilter, setStatusFilter] = useState(initialStatus);
+  const [typeFilter, setTypeFilter] = useState(initialType);
+  const [paymentFilter, setPaymentFilter] = useState(initialPayment);
   const [shippingFilter, setShippingFilter] = useState("all");
   const [customerTypeFilter, setCustomerTypeFilter] = useState("all");
-  const [cancelFilter, setCancelFilter] = useState<"all" | "requested" | "approved" | "rejected">(
-    preset === "cancelRequests" ? "requested" : "all",
-  );
+  const [cancelFilter, setCancelFilter] = useState<CancelFilter>(initialCancel);
 
   // 고급 검색 토글 상태
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -194,30 +198,8 @@ export default function OrdersClient() {
     sortDirection,
   ]);
 
-  useEffect(() => {
-    if (preset === "payment-completed" || preset === "delivery-completed") {
-      setPage(1);
-      setSearchTerm("");
-      setTypeFilter("상품");
-      setStatusFilter(preset === "delivery-completed" ? "배송완료" : "all");
-      setPaymentFilter(preset === "payment-completed" ? "결제완료" : "all");
-      setShippingFilter("all");
-      setCustomerTypeFilter("all");
-      setCancelFilter("all");
-      setSelectedDate(undefined);
-      return;
-    }
-    if (preset === "stringing") {
-      setTypeFilter("서비스");
-      return;
-    }
-    if (preset === "cancelRequests") {
-      setCancelFilter("requested");
-    }
-  }, [preset]);
-
   // SWR 훅: page/limit + 검색/필터/날짜까지 쿼리로 포함
-  const { data, error, mutate } = useSWR<ApiResponse>(
+  const { data, error, isLoading, mutate } = useSWR<ApiResponse>(
     `/api/orders?${qs}`,
     authenticatedSWRFetcher,
     {
@@ -253,11 +235,16 @@ export default function OrdersClient() {
           .map((item: any) => String(item?.name ?? item?.productName ?? item?.title ?? "").trim())
           .filter(Boolean)
       : [];
+    const firstItem = order.items?.[0];
+    const isProductOrder = order.__type === "order" && Boolean(firstItem?.name);
     const primary =
       order.__type === "stringing_application"
         ? order.stringSummary || "교체서비스 신청"
         : itemNames[0] || order.type || "주문 상품";
     const details = [
+      isProductOrder && firstItem && firstItem.quantity > 0 ? `${firstItem.quantity}개` : null,
+      isProductOrder && firstItem?.selectedGauge ? `게이지 ${firstItem.selectedGauge}` : null,
+      isProductOrder ? firstItem?.selectedColorLabel ?? firstItem?.selectedColor : null,
       linkedApplication?.stringSummary && linkedApplication.stringSummary !== primary
         ? `장착 스트링: ${linkedApplication.stringSummary}`
         : null,
@@ -304,111 +291,59 @@ export default function OrdersClient() {
       currency: "KRW",
     }).format(amount);
 
-  // 필터 리셋
-  const resetFilters = () => {
+  function resetFilters(view: "preset" | "payment" | "shipping" | "product" = "preset") {
     setPage(1);
     setSearchTerm("");
-    setStatusFilter("all");
-    setTypeFilter("all");
-    setPaymentFilter("all");
-    setShippingFilter("all");
+    setStatusFilter(view === "preset" ? initialStatus : "all");
+    setTypeFilter(view === "preset" ? initialType : view === "product" ? "상품" : isStringing ? "서비스" : "all");
+    setPaymentFilter(view === "preset" ? initialPayment : view === "payment" ? "결제대기" : "all");
+    setShippingFilter(view === "shipping" ? "미등록" : "all");
     setCustomerTypeFilter("all");
-    setCancelFilter("all");
+    setCancelFilter(view === "preset" ? initialCancel : "all");
     setSelectedDate(undefined);
     setSortBy("date");
     setSortDirection("desc");
-  };
+  }
 
-  const applyQuickFilter = (
-    target: "all" | "payment" | "cancel" | "shipping" | "service" | "product",
-  ) => {
-    resetFilters();
-    if (target === "payment") setPaymentFilter("결제대기");
-    if (target === "cancel") setCancelFilter("requested");
-    if (target === "shipping") setShippingFilter("미등록");
-    if (target === "service") setTypeFilter("서비스");
-    if (target === "product") setTypeFilter("상품");
-  };
-
-  const hasQuickViewModifiers = Boolean(
-    searchTerm.trim() || selectedDate || sortBy !== "date" || sortDirection !== "desc",
-  );
-
-  const activeQuickView = hasQuickViewModifiers
-    ? null
-    : paymentFilter === "결제대기" &&
-        statusFilter === "all" &&
-        typeFilter === "all" &&
-        shippingFilter === "all" &&
-        customerTypeFilter === "all" &&
-        cancelFilter === "all"
-      ? "payment"
-      : cancelFilter === "requested" &&
-          statusFilter === "all" &&
-          typeFilter === "all" &&
-          paymentFilter === "all" &&
-          shippingFilter === "all" &&
-          customerTypeFilter === "all"
-        ? "cancel"
-        : shippingFilter === "미등록" &&
-            statusFilter === "all" &&
-            typeFilter === "all" &&
-            paymentFilter === "all" &&
-            customerTypeFilter === "all" &&
-            cancelFilter === "all"
-          ? "shipping"
-          : typeFilter === "서비스" &&
-              statusFilter === "all" &&
-              paymentFilter === "all" &&
-              shippingFilter === "all" &&
-              customerTypeFilter === "all" &&
-              cancelFilter === "all"
-            ? "service"
-            : typeFilter === "상품" &&
-                statusFilter === "all" &&
-                paymentFilter === "all" &&
-                shippingFilter === "all" &&
-                customerTypeFilter === "all" &&
-                cancelFilter === "all"
-              ? "product"
-              : statusFilter === "all" &&
-                  typeFilter === "all" &&
-                  paymentFilter === "all" &&
-                  shippingFilter === "all" &&
-                  customerTypeFilter === "all" &&
-                  cancelFilter === "all"
-                ? "all"
-                : null;
-
-  const quickViewLabel =
-    activeQuickView === "payment"
-      ? "결제 확인"
-      : activeQuickView === "cancel"
-        ? "취소 요청"
-        : activeQuickView === "shipping"
-          ? "배송 누락"
-          : activeQuickView === "service"
-            ? "교체서비스"
-            : activeQuickView === "product"
-              ? "일반 주문"
-              : activeQuickView === "all"
-                ? "전체"
-                : "맞춤 필터";
+  const hasQuickViewModifiers = Boolean(searchTerm.trim() || selectedDate || customerTypeFilter !== "all");
+  const quickViews = [
+    { key: "all", label: "전체", href: isStringing ? null : ORDERS_HREF, selected: typeFilter === (isStringing ? "서비스" : "all") &&
+      statusFilter === "all" && paymentFilter === "all" && shippingFilter === "all" && cancelFilter === "all" },
+    { key: "payment", label: "결제 확인 · 대기", selected: typeFilter === "all" &&
+      statusFilter === "all" && paymentFilter === "결제대기" && shippingFilter === "all" && cancelFilter === "all" },
+    { key: "cancel", label: "취소 요청", href: `${ORDERS_HREF}?preset=cancelRequests`, selected: typeFilter === "all" &&
+      statusFilter === "all" && paymentFilter === "all" && shippingFilter === "all" && cancelFilter === "requested" },
+    { key: "shipping", label: isStringing ? "택배 운송장 미등록" : "배송 확인 · 택배 미등록", selected: typeFilter === (isStringing ? "서비스" : "all") &&
+      statusFilter === "all" && paymentFilter === "all" && shippingFilter === "미등록" && cancelFilter === "all" },
+    { key: "payment-completed", label: "상품 결제완료", href: `${ORDERS_HREF}?preset=payment-completed`, selected: typeFilter === "상품" &&
+      statusFilter === "all" && paymentFilter === "결제완료" && shippingFilter === "all" && cancelFilter === "all" },
+    { key: "delivery-completed", label: "상품 배송·수령완료", href: `${ORDERS_HREF}?preset=delivery-completed`, selected: typeFilter === "상품" &&
+      statusFilter === "배송완료" && paymentFilter === "all" && shippingFilter === "all" && cancelFilter === "all" },
+    { key: "product", label: "상품 주문", selected: typeFilter === "상품" &&
+      statusFilter === "all" && paymentFilter === "all" && shippingFilter === "all" && cancelFilter === "all" },
+    { key: "service", label: "스트링 교체", href: `${ORDERS_HREF}?preset=stringing`, selected: typeFilter === "서비스" &&
+      statusFilter === "all" && paymentFilter === "all" && shippingFilter === "all" && cancelFilter === "all" },
+  ] as const;
+  const visibleQuickViews = isStringing ? quickViews.filter(({ key }) => key === "all" || key === "shipping") : quickViews;
+  const activeQuickView = hasQuickViewModifiers ? undefined : visibleQuickViews.find(({ selected }) => selected);
+  const presetLabel = preset === "payment-completed" ? "상품 결제완료"
+    : preset === "delivery-completed" ? "상품 배송·수령완료"
+    : preset === "cancelRequests" ? "취소 요청" : isStringing ? "스트링 교체" : null;
 
   const appliedFilterLabels = [
-    statusFilter !== "all" ? statusFilter : null,
-    typeFilter !== "all" ? typeFilter : null,
-    paymentFilter !== "all" ? paymentFilter : null,
-    shippingFilter !== "all" ? `배송 ${shippingFilter}` : null,
+    searchTerm.trim() ? `검색어 “${searchTerm.trim()}”` : null,
+    statusFilter !== "all" ? `상태 ${statusFilter}` : null,
+    typeFilter === "상품" ? "상품 주문 · 교체 연계 주문 포함"
+      : typeFilter === "서비스" ? "교체서비스 · 연결 주문 포함"
+      : typeFilter !== "all" ? typeFilter : null,
+    paymentFilter !== "all" ? `결제 ${paymentFilter}` : null,
+    shippingFilter !== "all" ? `운송장 ${shippingFilter}` : null,
     customerTypeFilter === "member" ? "회원" : customerTypeFilter === "guest" ? "비회원" : null,
-    cancelFilter === "requested"
-      ? "취소 요청"
-      : cancelFilter === "approved"
-        ? "취소 승인"
-        : cancelFilter === "rejected"
-          ? "취소 거절"
-          : null,
-  ].filter(Boolean) as string[];
+    cancelFilter === "requested" ? "취소 요청"
+      : cancelFilter === "approved" ? "취소 승인"
+      : cancelFilter === "rejected" ? "취소 거절" : null,
+    selectedDate ? `접수일 ${selectedDate.toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul" })}` : null,
+  ].filter(Boolean);
 
   // 정렬 헤더 클릭 핸들러
   const handleSort = (key: "date" | "total") => {
@@ -484,7 +419,7 @@ export default function OrdersClient() {
   }
 
   async function handleNicePaymentSync(orderId: string) {
-    if (syncingNiceOrderId) return;
+    if (readOnly || syncingNiceOrderId) return;
     setSyncingNiceOrderId(orderId);
     try {
       const res = await fetch(`/api/payments/nice/sync/${orderId}`, { method: "POST" });
@@ -549,205 +484,144 @@ export default function OrdersClient() {
   }
 
   return (
-    <AdminPageShell variant="wide" className="py-4">
+    <AdminPageShell variant="wide">
       <AdminPageHeader
-        variant="compact"
-        title="주문 관리"
-        description="상품 주문과 교체서비스 신청을 조회합니다."
-        actions={
-          <Button asChild variant="outline" size="sm">
-            <Link href="/admin/operations">운영 업무 보기</Link>
-          </Button>
-        }
+        title={scopeTitle}
+        description={isStringing ? "단독 교체 신청과 교체서비스가 연결된 주문을 확인합니다." : "상품 주문과 교체서비스 신청을 확인합니다."}
+        actions={<Button asChild variant="outline"><Link href="/admin/operations">운영 업무 보기</Link></Button>}
       />
 
-      <AdminFilterBar
-        className="mb-3"
-        quickFilters={
-          <>
-            <span className="mr-1 text-ui-label font-semibold text-muted-foreground">
-              빠른 보기
-            </span>
-            {[
-              ["all", "전체"],
-              ["payment", "결제 확인"],
-              ["cancel", "취소 요청"],
-              ["shipping", "배송 누락"],
-              ["service", "교체서비스"],
-              ["product", "일반 주문"],
-            ].map(([value, label]) => (
-              <Button
-                key={value}
-                type="button"
-                size="sm"
-                variant={activeQuickView === value ? "default" : "outline"}
-                aria-pressed={activeQuickView === value}
-                onClick={() =>
-                  applyQuickFilter(
-                    value as "all" | "payment" | "cancel" | "shipping" | "service" | "product",
-                  )
-                }
-                className="h-8"
-              >
-                {label}
-              </Button>
-            ))}
-          </>
-        }
-        actions={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-9 bg-transparent"
-              aria-expanded={showAdvanced}
-              onClick={() => setShowAdvanced((current) => !current)}
-            >
+      <nav aria-label={`${scopeTitle} 빠른 보기`} className="my-4 flex flex-wrap items-center gap-2">
+        {visibleQuickViews.map((view) => {
+          const active = activeQuickView?.key === view.key;
+          const href = "href" in view ? view.href : undefined;
+          return href ? (
+            <Button key={view.key} asChild size="sm" variant="outline" className={active ? QUICK_VIEW_STYLE : undefined}>
+              <Link href={href} aria-current={active ? "true" : undefined}
+                onNavigate={() => {
+                  if (href === (preset ? `${ORDERS_HREF}?preset=${preset}` : ORDERS_HREF)) resetFilters();
+                }}>
+                {view.label}
+              </Link>
+            </Button>
+          ) : (
+            <Button key={view.key} type="button" size="sm" variant="outline"
+              className={active ? QUICK_VIEW_STYLE : undefined} aria-pressed={active}
+              onClick={() => resetFilters(view.key === "payment" || view.key === "shipping" || view.key === "product" ? view.key : "preset")}>
+              {view.label}
+            </Button>
+          );
+        })}
+      </nav>
+
+      <section className={cn(adminSurface.card, "min-w-0")} aria-label={`${scopeTitle} 검색과 결과`}>
+        <div className="space-y-3 border-b border-border p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-0 grow basis-64">
+              <Search className="absolute left-3 top-3 size-4 text-muted-foreground" aria-hidden="true" />
+              <Input type="search" aria-label="주문·교체 신청 통합 검색"
+                placeholder="문서 ID, 고객명, 이메일 검색" className="w-full pl-9 pr-10"
+                value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} />
+              {searchTerm && (
+                <Button type="button" variant="ghost" size="icon" className="absolute right-0 top-0"
+                  onClick={() => setSearchTerm("")} aria-label="검색어 지우기">
+                  <X className="size-4" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+            <div className="w-full sm:w-40">
+              <PaymentStatusFilter value={paymentFilter} onChange={setPaymentFilter} />
+            </div>
+            <Button type="button" variant="outline" aria-expanded={showAdvanced} aria-controls="orders-advanced-filters"
+              onClick={() => setShowAdvanced((current) => !current)}>
               {showAdvanced ? "상세 필터 닫기" : "상세 필터"}
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-9 bg-transparent"
-              onClick={resetFilters}
-            >
-              필터 초기화
-            </Button>
-          </>
-        }
-        activeFilters={searchTerm.trim() || selectedDate || (activeQuickView === null && appliedFilterLabels.length > 0) ? (
-          <>
-            {searchTerm.trim() ? (
-              <span className="rounded-full border border-border/70 bg-muted/40 px-2.5 py-1">
-                검색어: {searchTerm.trim()}
-              </span>
-            ) : null}
-            {activeQuickView === null && appliedFilterLabels.map((label) => (
-              <span
-                key={label}
-                className="rounded-full border border-border/70 bg-muted/40 px-2.5 py-1"
+            <Button type="button" variant="ghost" onClick={() => resetFilters()}>초기화</Button>
+          </div>
+          <p className={cn(adminTypography.caption, "[overflow-wrap:anywhere]")} aria-live="polite">
+            {presetLabel ? `시작 보기 ${presetLabel} · ` : ""}
+            {appliedFilterLabels.length ? appliedFilterLabels.join(" · ") : "전체 거래"}
+          </p>
+          <div id="orders-advanced-filters" hidden={!showAdvanced}>
+            <div className="grid w-full grid-cols-1 gap-2 border-t border-border pt-3 md:grid-cols-2 xl:grid-cols-4">
+              <CustomerTypeFilter value={customerTypeFilter} onChange={setCustomerTypeFilter} />
+              <OrderStatusFilter value={statusFilter} onChange={setStatusFilter} />
+              <ShippingStatusFilter value={shippingFilter} onChange={setShippingFilter} />
+              {!isStringing && <OrderTypeFilter value={typeFilter} onChange={setTypeFilter} />}
+              <Select
+                value={cancelFilter}
+                onValueChange={(value: CancelFilter) => setCancelFilter(value)}
               >
-                {label}
-              </span>
-            ))}
-            {selectedDate ? (
-              <span className="rounded-full border border-border/70 bg-muted/40 px-2.5 py-1">
-                선택 날짜: {selectedDate.toLocaleDateString("ko-KR")}
-              </span>
-            ) : null}
-          </>
-        ) : undefined}
-      >
-        <div>
-          <div className="relative min-w-0">
-            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-            <Input
-              type="search"
-              aria-label="주문 통합 검색"
-              placeholder="주문/신청 ID, 고객명, 이메일 검색..."
-              className="h-9 w-full pl-8 pr-9 text-ui-label"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-            {searchTerm ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="absolute right-0 top-0 h-9 w-9 rounded-l-none px-3"
-                onClick={() => setSearchTerm("")}
-                aria-label="검색어 지우기"
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            ) : null}
+                <SelectTrigger className="h-9" aria-label="취소 상태 필터">
+                  <SelectValue placeholder="취소 상태" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">취소 상태 전체</SelectItem>
+                  <SelectItem value="requested">취소 요청</SelectItem>
+                  <SelectItem value="approved">취소 승인</SelectItem>
+                  <SelectItem value="rejected">취소 거절</SelectItem>
+                </SelectContent>
+              </Select>
+              <Input
+                type="date"
+                aria-label="주문 날짜 필터"
+                className="h-9"
+                value={
+                  selectedDate
+                    ? new Intl.DateTimeFormat("en-CA", {
+                        timeZone: "Asia/Seoul",
+                        year: "numeric",
+                        month: "2-digit",
+                        day: "2-digit",
+                      }).format(selectedDate)
+                    : ""
+                }
+                onChange={(event) =>
+                  setSelectedDate(
+                    event.target.value
+                      ? new Date(`${event.target.value}T00:00:00+09:00`)
+                      : undefined,
+                  )
+                }
+              />
+              <div className="flex min-w-0 gap-2">
+                <Select
+                  value={sortBy}
+                  onValueChange={(value) => setSortBy(value as "date" | "total")}
+                >
+                  <SelectTrigger className="h-9 min-w-0 flex-1" aria-label="주문 정렬 기준">
+                    <SelectValue placeholder="정렬 기준" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="date">주문일</SelectItem>
+                    <SelectItem value="total">거래 금액</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select
+                  value={sortDirection}
+                  onValueChange={(value) => setSortDirection(value as "asc" | "desc")}
+                >
+                  <SelectTrigger className="h-9 min-w-0 flex-1" aria-label="주문 정렬 방향">
+                    <SelectValue placeholder="정렬 방향" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="desc">내림차순</SelectItem>
+                    <SelectItem value="asc">오름차순</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
           </div>
         </div>
-      </AdminFilterBar>
-
-      {showAdvanced ? (
-        <div className="mb-3 grid w-full grid-cols-1 gap-2 rounded-lg border border-border bg-card p-3 md:grid-cols-2 xl:grid-cols-4">
-          <CustomerTypeFilter value={customerTypeFilter} onChange={setCustomerTypeFilter} />
-          <OrderStatusFilter value={statusFilter} onChange={setStatusFilter} />
-          <PaymentStatusFilter value={paymentFilter} onChange={setPaymentFilter} />
-          <ShippingStatusFilter value={shippingFilter} onChange={setShippingFilter} />
-          <OrderTypeFilter value={typeFilter} onChange={setTypeFilter} />
-          <Select
-            value={cancelFilter}
-            onValueChange={(value) =>
-              setCancelFilter(value as "all" | "requested" | "approved" | "rejected")
-            }
-          >
-            <SelectTrigger className="h-9" aria-label="취소 상태 필터">
-              <SelectValue placeholder="취소 상태" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">취소 상태 전체</SelectItem>
-              <SelectItem value="requested">취소 요청</SelectItem>
-              <SelectItem value="approved">취소 승인</SelectItem>
-              <SelectItem value="rejected">취소 거절</SelectItem>
-            </SelectContent>
-          </Select>
-          <Input
-            type="date"
-            aria-label="주문 날짜 필터"
-            className="h-9"
-            value={
-              selectedDate
-                ? new Intl.DateTimeFormat("en-CA", {
-                    timeZone: "Asia/Seoul",
-                    year: "numeric",
-                    month: "2-digit",
-                    day: "2-digit",
-                  }).format(selectedDate)
-                : ""
-            }
-            onChange={(event) =>
-              setSelectedDate(
-                event.target.value
-                  ? new Date(`${event.target.value}T00:00:00+09:00`)
-                  : undefined,
-              )
-            }
-          />
-          <div className="flex min-w-0 gap-2">
-            <Select
-              value={sortBy}
-              onValueChange={(value) => setSortBy(value as "date" | "total")}
-            >
-              <SelectTrigger className="h-9 min-w-0 flex-1" aria-label="주문 정렬 기준">
-                <SelectValue placeholder="정렬 기준" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="date">주문일</SelectItem>
-                <SelectItem value="total">결제 금액</SelectItem>
-              </SelectContent>
-            </Select>
-            <Select
-              value={sortDirection}
-              onValueChange={(value) => setSortDirection(value as "asc" | "desc")}
-            >
-              <SelectTrigger className="h-9 min-w-0 flex-1" aria-label="주문 정렬 방향">
-                <SelectValue placeholder="정렬 방향" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="desc">내림차순</SelectItem>
-                <SelectItem value="asc">오름차순</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-      ) : null}
 
       {/* 주문 목록 */}
       <AdminListTable
-        title="주문 목록"
-        viewLabel={quickViewLabel}
-        resultLabel={error ? "조회 실패" : data ? `총 ${data.total.toLocaleString("ko-KR")}건` : "불러오는 중…"}
+        className="rounded-t-none border-0"
+        title={isStringing ? "교체서비스 목록" : "주문 목록"}
+        viewLabel={activeQuickView?.label ?? "맞춤 필터"}
+        resultLabel={error ? "조회 실패" : data ? `총 ${data.total.toLocaleString("ko-KR")}건` : isLoading ? "조회 중" : "미조회"}
         columnsClassName={ORDER_LIST_COLUMNS}
-        ariaLabel="주문 관리 목록"
+        ariaLabel={`${scopeTitle} 목록`}
       >
         <AdminListColumnHeader columnsClassName={ORDER_LIST_COLUMNS}>
           <div
@@ -766,7 +640,7 @@ export default function OrdersClient() {
                 sortBy === "date" && "text-primary",
               )}
             >
-              주문 / 고객
+              거래 · 고객
               {sortBy === "date" ? (
                 sortDirection === "asc" ? (
                   <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -782,13 +656,13 @@ export default function OrdersClient() {
             </button>
           </div>
           <div role="columnheader" className="min-w-0 px-3 py-2.5">
-            상품 / 서비스
+            상품 · 라켓
           </div>
           <div role="columnheader" className="min-w-0 px-3 py-2.5">
-            결제 상태
+            결제
           </div>
           <div role="columnheader" className="min-w-0 px-3 py-2.5">
-            업무 상태 / 다음 작업
+            상태 · 다음 작업
           </div>
           <div
             role="columnheader"
@@ -799,14 +673,14 @@ export default function OrdersClient() {
           >
             <button
               type="button"
-              aria-label="결제 금액 정렬"
+              aria-label="거래 금액 정렬"
               onClick={() => handleSort("total")}
               className={cn(
                 "ml-auto inline-flex min-h-8 items-center justify-end gap-1 rounded-sm text-right transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
                 sortBy === "total" && "text-primary",
               )}
             >
-              결제 금액
+              거래 금액
               {sortBy === "total" ? (
                 sortDirection === "asc" ? (
                   <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -841,7 +715,7 @@ export default function OrdersClient() {
                 />
               </AdminListCell>
             </AdminListRow>
-          ) : !data ? (
+          ) : isLoading ? (
             Array.from({ length: 4 }).map((_, rowIndex) => (
               <AdminListRow
                 key={`orders-list-skeleton-${rowIndex}`}
@@ -855,6 +729,10 @@ export default function OrdersClient() {
                 ))}
               </AdminListRow>
             ))
+          ) : !data ? (
+            <AdminListRow columnsClassName={ORDER_LIST_COLUMNS}>
+              <AdminListCell className="col-span-6 py-6 text-center">목록 미조회</AdminListCell>
+            </AdminListRow>
           ) : data.items.length === 0 ? (
             <AdminListRow columnsClassName={ORDER_LIST_COLUMNS} ariaLabel="주문 목록 비어 있음">
               <AdminListCell className="col-span-6 py-6">
@@ -933,13 +811,7 @@ export default function OrdersClient() {
                 const statusLabel = isApplication
                   ? getCommonApplicationStatusLabel(order.status) ?? order.status
                   : getOrderStatusLabelForDisplay(order.status, order.shippingInfo);
-                const normalizedStatus = statusLabel.replace(/\s/g, "");
                 const paymentLabel = order.niceStringingPaymentLabel ?? paymentState.label;
-                const displayedPayment = order.paymentLifecycle && !isIntegratedApp
-                  ? paymentLifecycleLabel(order.paymentLifecycle)
-                  : paymentLabel;
-                const normalizedPayment = displayedPayment.replace(/\s/g, "");
-                const isPaymentEquivalent = normalizedStatus === normalizedPayment;
                 const paymentVariant =
                   paymentState.kind === "paid"
                     ? "success"
@@ -1046,6 +918,10 @@ export default function OrdersClient() {
                   }).nextAction;
                 }
 
+                const canUpdateShipping = !readOnly && !isTerminal && !cancelProcessing && !needsCancelFinalization;
+                const showPaymentSync = !readOnly && !isTerminal && canSyncNicePayment(order);
+                const showRowActions = canUpdateShipping || showPaymentSync || Boolean(linkedDocumentHref);
+
                 return (
                   <AdminListRow
                     key={order.id}
@@ -1064,12 +940,13 @@ export default function OrdersClient() {
                         }}
                         className={cn(
                           adminTypography.tablePrimary,
-                          "rounded-sm font-semibold underline decoration-border underline-offset-4 [overflow-wrap:anywhere] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          "block rounded-sm font-semibold underline decoration-border underline-offset-4 [overflow-wrap:anywhere] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         )}
                       >
                         {customerName || "고객명 미등록"}
                       </Link>
                       <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-1 text-ui-label text-muted-foreground">
+                        <span>{rowFlowLabel}</span>
                         <span className="font-mono">#{shortenId(order.id)}</span>
                         <span className="tabular-nums">{formatDate(order.date)}</span>
                         <PortfolioDemoDataBadge kind={order.portfolioDemoDataKind} />
@@ -1098,9 +975,11 @@ export default function OrdersClient() {
                       <p className={cn(adminTypography.tablePrimary, "break-keep [overflow-wrap:anywhere]")}>
                         {productSummary.primary}
                       </p>
-                      <p className={cn(adminTypography.caption, "mt-0.5 [overflow-wrap:anywhere]")}>
-                        {[rowFlowLabel, ...productSummary.details].join(" · ")}
-                      </p>
+                      {productSummary.details.length > 0 && (
+                        <p className={cn(adminTypography.tableSecondary, "mt-0.5 [overflow-wrap:anywhere]")}>
+                          {productSummary.details.join(" · ")}
+                        </p>
+                      )}
                     </AdminListCell>
 
                     <AdminListCell className="[overflow-wrap:anywhere] [&>span]:whitespace-normal">
@@ -1120,31 +999,31 @@ export default function OrdersClient() {
                     </AdminListCell>
 
                     <AdminListCell>
-                      {(isApplication || !isPaymentEquivalent || linkedStatusLabel) && (
-                        <p className={cn(adminTypography.bodyStrong, "[overflow-wrap:anywhere]")}>
-                          {isApplication ? statusLabel : (
-                            <>
-                              {!isPaymentEquivalent && statusLabel}
-                              {isLinkedProductOrder && linkedStatusLabel && (
-                                <>{!isPaymentEquivalent && " · "}교체 {linkedStatusLabel}</>
-                              )}
-                            </>
-                          )}
+                      <p className={cn(adminTypography.tablePrimary, "[overflow-wrap:anywhere]")}>
+                        {statusLabel}
+                      </p>
+                      {!isApplication && isLinkedProductOrder && linkedStatusLabel && (
+                        <p className={adminTypography.tableSecondary}>교체 상태 · {linkedStatusLabel}</p>
+                      )}
+                      {nextAction !== "후속 조치 없음" && nextAction !== statusLabel && (
+                        <p className={cn(
+                          adminTypography.tableSecondary,
+                          "[overflow-wrap:anywhere]",
+                          urgentAction && adminDataTable.dangerText,
+                        )}>
+                          {nextAction}
                         </p>
                       )}
-                      <p className={cn(
-                        adminTypography.caption,
-                        "[overflow-wrap:anywhere]",
-                        urgentAction ? adminDataTable.dangerText : "font-medium text-foreground",
-                      )}>
-                        {nextAction}
-                      </p>
+                      {!isTerminal && !urgentAction && trackingLabel === "미등록" && nextAction !== "배송 정보 미등록" && (
+                        <p className={adminDataTable.attentionText}>운송장 미등록</p>
+                      )}
                     </AdminListCell>
 
                     <AdminListCell align="end">
                       <AdminMoneyBlock
+                        className="[overflow-wrap:anywhere]"
                         amount={
-                          order.totalPriceSnapshotStatus === "needs_review"
+                          order.totalPriceSnapshotStatus === "needs_review" || !Number.isFinite(order.total)
                             ? "금액 스냅샷 확인 필요"
                             : formatCurrency(order.total)
                         }
@@ -1152,37 +1031,46 @@ export default function OrdersClient() {
                     </AdminListCell>
 
                     <AdminListCell align="end" className="px-2">
-                      <AdminRowActions>
-                        <AdminRowActionMenu ariaLabel={`${customerName} 주문 부가 작업 메뉴 열기`}>
-                          {canSyncNicePayment(order) ? (
-                            <DropdownMenuItem
-                              className="whitespace-nowrap"
-                              title="NICEPAY의 현재 결제 상태를 다시 조회합니다."
-                              disabled={syncingNiceOrderId === order.id}
-                              onClick={() => {
-                                void handleNicePaymentSync(order.id);
-                              }}
-                            >
-                              <CreditCard className="mr-2 h-4 w-4" />
-                              {syncingNiceOrderId === order.id ? "확인 중..." : "PG 상태 확인"}
-                            </DropdownMenuItem>
-                          ) : null}
-                          <DropdownMenuItem
-                            className="whitespace-nowrap"
-                            onClick={() => {
-                              if (order.__type === "stringing_application") {
-                                router.push(
-                                  `/admin/applications/stringing/${order.id}/shipping-update`,
-                                );
-                                return;
-                              }
-                              handleShippingUpdate(order.id);
-                            }}
-                          >
-                            <Truck className="mr-2 h-4 w-4" /> {shippingActionLabel}
-                          </DropdownMenuItem>
-                        </AdminRowActionMenu>
-                      </AdminRowActions>
+                      {showRowActions && (
+                        <AdminRowActions>
+                          <AdminRowActionMenu ariaLabel={`${customerName || shortenId(order.id)} 거래 작업 메뉴 열기`}>
+                            {linkedDocumentHref && (
+                              <DropdownMenuItem asChild>
+                                <Link href={linkedDocumentHref}>{isApplication ? "연결 주문 보기" : "연결 교체 신청 보기"}</Link>
+                              </DropdownMenuItem>
+                            )}
+                            {showPaymentSync ? (
+                              <DropdownMenuItem
+                                className="whitespace-nowrap"
+                                title="NICEPAY의 현재 결제 상태를 다시 조회합니다."
+                                disabled={syncingNiceOrderId === order.id}
+                                onClick={() => {
+                                  void handleNicePaymentSync(order.id);
+                                }}
+                              >
+                                <CreditCard className="mr-2 h-4 w-4" />
+                                {syncingNiceOrderId === order.id ? "확인 중..." : "PG 상태 확인"}
+                              </DropdownMenuItem>
+                            ) : null}
+                            {canUpdateShipping && (
+                              <DropdownMenuItem
+                                className="whitespace-nowrap"
+                                onClick={() => {
+                                  if (order.__type === "stringing_application") {
+                                    router.push(
+                                      `/admin/applications/stringing/${order.id}/shipping-update`,
+                                    );
+                                    return;
+                                  }
+                                  handleShippingUpdate(order.id);
+                                }}
+                              >
+                                <Truck className="mr-2 h-4 w-4" /> {shippingActionLabel}
+                              </DropdownMenuItem>
+                            )}
+                          </AdminRowActionMenu>
+                        </AdminRowActions>
+                      )}
                     </AdminListCell>
                   </AdminListRow>
                 );
@@ -1196,7 +1084,7 @@ export default function OrdersClient() {
             <div role="row">
               <div
                 role="cell"
-                aria-colspan={5}
+                aria-colspan={6}
                 className="flex flex-wrap items-center justify-center gap-1 px-4 py-3"
               >
                 <Button
@@ -1214,6 +1102,7 @@ export default function OrdersClient() {
                       key={`page-${it}`}
                       size="sm"
                       variant={it === page ? "default" : "outline"}
+                      aria-current={it === page ? "page" : undefined}
                       onClick={() => setPage(it)}
                     >
                       {it}
@@ -1238,6 +1127,7 @@ export default function OrdersClient() {
           </div>
         ) : null}
       </AdminListTable>
+      </section>
     </AdminPageShell>
   );
 }
