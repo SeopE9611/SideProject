@@ -370,6 +370,7 @@ test("운영 카운트 계약: 배송완료 주문은 terminal 제외가 아니�
   const flowStatus = read("lib/status/flow-status.ts");
   const operationCounts = read("app/api/admin/_lib/adminOperationCounts.ts");
   const operationsGetHandler = read("app/api/admin/operations/lib/operationsGetHandler.ts");
+  const nextActionGuidance = read("lib/admin/next-action-guidance.ts");
   const stringingConfirm = read("app/api/applications/stringing/[id]/confirm/route.ts");
   const orderConfirm = read("app/api/orders/[id]/confirm/route.ts");
   const orderRoute = read("app/api/orders/[id]/route.ts");
@@ -437,7 +438,12 @@ test("운영 카운트 계약: 배송완료 주문은 terminal 제외가 아니�
   assert.ok(!orderTerminalMatch[0].includes("배송완료"));
   assert.ok(operationsGetHandler.includes("isStringingCompletedStatus"));
   assert.ok(operationsGetHandler.includes("isStringingCanceledStatus"));
-  assert.ok(operationsGetHandler.includes("isRentalReturnedStatus"));
+  assert.match(operationsGetHandler, /if \(item\.kind === "rental"\) return isRentalWorkTerminal\(item\);/);
+  const rentalTerminalMatch = nextActionGuidance.match(
+    /export function isRentalWorkTerminal\([^)]*\)\s*\{([^}]+)\}/,
+  );
+  assert.ok(rentalTerminalMatch, "공통 대여 종료 판정 함수를 찾아야 합니다.");
+  assert.match(rentalTerminalMatch[1], /isRentalReturnedStatus\(item\.statusLabel\)/);
 
   for (const [label, src] of [
     ["mypage OrderList", orderList],
