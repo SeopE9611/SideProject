@@ -3,16 +3,13 @@ import AdminListPageSkeleton from "@/components/admin/AdminListPageSkeleton";
 export default function Loading() {
   return (
     <AdminListPageSkeleton
-      columnsClassName="grid-cols-[130px_minmax(220px,1.15fr)_minmax(210px,1fr)_minmax(180px,0.85fr)_52px]"
-      columnCount={5}
+      columnsClassName="grid-cols-[minmax(160px,1fr)_minmax(144px,1fr)_108px_minmax(180px,1.3fr)_108px_52px]"
+      columnCount={6}
       rows={6}
-      summaryCount={3}
-      summaryVariant="cards"
       filterColumnsClassName="grid-cols-[minmax(360px,1fr)]"
       filterFieldCount={1}
-      quickFilterCount={7}
+      quickFilterCount={6}
       headerActionCount={2}
-      showGuide
     />
   );
 }

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatAdminKRW, formatAdminNumber } from "@/lib/admin/formatters";
 import { isOperationWorkStage, OPERATION_WORK_STAGE_LABELS } from "@/lib/admin/operations-group-classification";
+import { OPERATION_PRIORITY_META } from "@/lib/admin/operations-sla";
 import { addKstDaysYmd, parseKstYmdBoundary } from "@/lib/date/kst";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import { cn } from "@/lib/utils";
@@ -37,13 +38,6 @@ const KIND_LABELS = {
   rental: "대여",
   package_purchase: "패키지",
 } satisfies Record<AdminOperationKind, string>;
-
-const PRIORITY_LABELS = {
-  urgent: "데이터 오류",
-  caution: "우선 확인",
-  pending: "미처리",
-  clean: "일반",
-} satisfies Record<NonNullable<AdminOperationsGroup["groupQueueBucket"]>, string>;
 
 const LINK_STYLE = "rounded-sm underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const SUMMARY_STYLE = "cursor-pointer rounded-sm text-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -112,7 +106,7 @@ function PriorityTable({ groups }: { groups: AdminOperationsGroup[] }) {
         {groups.map((group) => {
           const anchor = group.items.find((item) => item.id === group.anchorId && item.kind === group.anchorKind) ?? group.items[0];
           if (!anchor) return null;
-          const priority = group.groupQueueBucket ?? "clean";
+          const priority = group.operationPriority ?? "routine";
           return (
             <TableRow key={group.groupKey}>
               <TableCell className="px-3 align-top [overflow-wrap:anywhere]">
@@ -130,10 +124,10 @@ function PriorityTable({ groups }: { groups: AdminOperationsGroup[] }) {
                 </span>
               </TableCell>
               <TableCell className={cn("px-3 align-top text-xs font-semibold [overflow-wrap:anywhere]",
-                priority === "urgent" && "text-destructive",
-                priority === "caution" && "text-warning",
+                priority === "immediate" && "text-destructive",
+                priority === "review" && "text-warning",
               )}>
-                {PRIORITY_LABELS[priority]}
+                {OPERATION_PRIORITY_META[priority].label}
               </TableCell>
             </TableRow>
           );
@@ -245,7 +239,7 @@ export default function AdminDashboardClientView({ today }: { today: string }) {
     DASHBOARD_SWR_OPTIONS,
   );
   const operations = useSWR<AdminOperationsListResponseDto>(
-    "/api/admin/operations?pageSize=5&view=today&warnSort=warn_first",
+    "/api/admin/operations?pageSize=5&view=today&warnSort=priority_first",
     authenticatedSWRFetcher,
     DASHBOARD_SWR_OPTIONS,
   );
@@ -313,6 +307,7 @@ export default function AdminDashboardClientView({ today }: { today: string }) {
                 <p className={cn("mt-1", countsUnavailable || count === undefined ? adminTypography.caption : adminTypography.kpiValue)}>
                   {countLabel(count, countsUnavailable)}
                 </p>
+                <p className={adminTypography.caption}>종료 전 교체 신청 포함 · 단계별 집계는 별도</p>
                 <div className={cn(adminTypography.caption, "mt-1 flex flex-wrap gap-x-3 gap-y-1")}>
                   <Link className={cn(LINK_STYLE, "underline")} href={quickViewHref("stringingWaiting")}>
                     대기 {countLabel(stageCounts?.stringingWaiting, countsUnavailable)}
@@ -354,8 +349,8 @@ export default function AdminDashboardClientView({ today }: { today: string }) {
               </p>
             )}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3">
-              <p className={adminTypography.caption}>데이터 오류 우선 · 최대 5건</p>
-              <Link href={OPERATIONS_HREF} className={cn(LINK_STYLE, "text-sm font-semibold text-primary")}>전체 운영 업무 보기</Link>
+              <p className={adminTypography.caption}>처리 우선순위 순 · 최대 5건</p>
+              <Link href={`${OPERATIONS_HREF}?warnSort=priority_first`} className={cn(LINK_STYLE, "text-sm font-semibold text-primary")}>전체 운영 업무 보기</Link>
             </div>
           </DashboardSection>
 

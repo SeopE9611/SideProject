@@ -19,7 +19,7 @@ async function importOperationsClassification() {
 test("Dashboard 문서 신호 합계는 대표 업무 수와 구분한다", () => {
   const dashboard = read("app/admin/dashboard/_components/AdminDashboardClient_view.tsx");
 
-  assert.match(dashboard, /groups\.totalRepresentativeTasks/);
+  assert.match(dashboard, /count: groups\?\.totalRepresentativeTasks, href: OPERATIONS_HREF/);
   assert.match(dashboard, /한 업무가 여러 항목에 표시될 수 있습니다/);
   assert.match(dashboard, /operations\.data\?\.operationWorkStageCounts/);
   assert.doesNotMatch(dashboard, /data\.kpi\.queue\.cancelRequests\s*\+/);
@@ -116,7 +116,8 @@ test("Operations 문제 유형 문구는 서로 다른 집계 축을 구분한�
   assert.match(client, /<SelectItem value="warn">데이터 오류만<\/SelectItem>/);
   assert.match(client, /<SelectItem value="caution" disabled=\{onlyWarn\}>\s*우선 확인만/);
   assert.match(client, /<SelectItem value="review" disabled=\{onlyWarn\}>\s*검수 신호만/);
-  assert.match(client, /label: "긴급",\s*description: "SLA 긴급 기준 초과",\s*tone: "danger"/);
+  assert.match(client, /OPERATION_PRIORITY_META\[g\.operationPriority/);
+  assert.doesNotMatch(client, /resolveOperationsSlaLevel\(/);
 });
 
 test("대표 업무 경량 집계는 비종결 상태와 완료 후 배송 후속조치를 포함한다", () => {
@@ -260,4 +261,70 @@ test("신규 업무 단계는 저장 근거를 사용하고 같은 집합에서 
   assert.match(handler, /isStringingCompletedStatus\(linkedApplication\?\.status\)/);
   assert.match(handler, /isRentalDueSoon\(rentalDueAt\) === true/);
   assert.match(handler, /countOperationWorkStages\(allGroups\)[\s\S]*groups\.filter\(\(group\) => matchesOperationsQuickView\(group, view\)\)[\s\S]*groups\.slice\(start, start \+ pageSize\)/);
+});
+
+
+// 실제 순수 판정 모듈을 프로젝트 별칭으로 연결한다. API와 DB는 호출하지 않는다.
+function loadOperationModule(file) {
+  const compiled = ts.transpileModule(read(`${file}.ts`), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  Function("exports", "require", compiled)(exports, (specifier) => {
+    assert.match(specifier, /^@\/lib\//);
+    return loadOperationModule(specifier.slice(2));
+  });
+  return exports;
+}
+
+test("대여 결제 근거는 인도 대기, 업무 예외, 반납·보증금과 독립적으로 안내한다", () => {
+  const { inferNextActionForOperationItem: itemGuide, inferNextActionForOperationGroup: groupGuide } =
+    loadOperationModule("lib/admin/next-action-guidance");
+  const rental = { kind: "rental", statusLabel: "인도 대기", paymentLabel: "결제완료" };
+  assert.match(itemGuide(rental).nextAction, /인도 운송장 등록/);
+  assert.match(itemGuide({ ...rental, hasOutboundTracking: true }).nextAction, /대여 시작/);
+  assert.match(itemGuide({ ...rental, shippingMethod: "visit" }).nextAction, /방문 수령/);
+  assert.match(itemGuide({ ...rental, paymentLabel: "결제대기" }).nextAction, /대여 결제 확인/);
+  assert.match(itemGuide({ ...rental, paymentNeedsCheck: true }).nextAction, /승인 또는 업무 반영/);
+  assert.match(groupGuide([rental, { kind: "stringing_application", statusLabel: "작업 중" }]).nextAction, /교체 작업 단계/);
+  assert.match(groupGuide([{ ...rental, shippingMethod: "visit" }, { kind: "stringing_application", statusLabel: "completed" }]).nextAction, /방문 수령/);
+  assert.match(itemGuide({ ...rental, statusLabel: "대여중", rentalDueAt: "2020-01-01" }).nextAction, /반납 확인/);
+  assert.match(itemGuide({ ...rental, statusLabel: "반납완료" }).nextAction, /보증금 환불 확인/);
+  assert.match(itemGuide({ ...rental, cancelStatus: "approved_pending_pg_cancel" }).nextAction, /취소 완료 여부/);
+});
+
+test("배송·교체 완료의 경과 시간은 모니터링을 긴급으로 바꾸지 않고 예외는 우선한다", () => {
+  const { resolveOperationPriority, compareOperationPriority } = loadOperationModule("lib/admin/operations-sla");
+  const now = Date.parse("2026-01-10T12:00:00Z");
+  const order = { id: "order", kind: "order", statusLabel: "배송완료", workStageFacts: { paymentConfirmed: true } };
+  const child = { id: "app", kind: "stringing_application", statusLabel: "교체완료" };
+  const base = { anchorId: order.id, anchorKind: order.kind, createdAt: "2026-01-01T00:00:00Z", signals: [], items: [order, child] };
+  const cases = [
+    ["monitoring", base],
+    ["immediate", { ...base, items: [{ ...order, cancel: { status: "requested" } }, child] }],
+    ["immediate", { ...base, items: [{ ...order, needsCancelFinalization: true }, child] }],
+    ["immediate", { ...base, items: [{ ...order, paymentNeedsCheck: true }, child] }],
+    ["review", { ...base, linkedFlowStatusIssue: { severity: "warning" } }],
+    ["routine", { ...base, items: [order, { ...child, statusLabel: "작업 중" }] }],
+    ["immediate", { ...base, items: [{ kind: "rental", rentalDueAt: "2026-01-09", workStageFacts: { rentalReturnDue: true } }] }],
+    ["routine", { ...base, items: [{ kind: "rental", statusLabel: "반납완료", workStageFacts: { depositRefundPending: true } }] }],
+  ];
+  const classified = cases.map(([expected, group], index) => {
+    const priority = resolveOperationPriority(group, now);
+    assert.equal(priority, expected);
+    return { ...group, groupKey: String(index), operationPriority: priority };
+  });
+  assert.deepEqual(classified.sort(compareOperationPriority).slice(0, 5).map(({ groupKey }) => groupKey), ["1", "2", "3", "6", "4"]);
+  assert.ok(compareOperationPriority({ ...base, createdAt: "2026-01-09" }, base) < 0);
+});
+
+test("우선순위 정렬을 서버 페이지 경계 전에 적용하고 기존 보기 및 정렬은 유지한다", () => {
+  const handler = read("app/api/admin/operations/lib/operationsGetHandler.ts");
+  const dashboard = read("app/admin/dashboard/_components/AdminDashboardClient_view.tsx");
+  const filters = read("app/admin/operations/_components/hooks/useOperationsQueryState.ts");
+  assert.match(handler, /warnSort === "priority_first"[\s\S]*sort\(compareOperationPriority\)[\s\S]*warnSort === "warn_first"[\s\S]*groups\.slice\(start, start \+ pageSize\)/);
+  assert.match(handler, /countOperationSignalGroups\(allGroups\)/);
+  assert.match(dashboard, /pageSize=5&view=today&warnSort=priority_first/);
+  assert.match(dashboard, /OPERATION_PRIORITY_META\[priority\]/);
+  assert.match(filters, /"default", "warn_first", "safe_first", "priority_first"/);
 });

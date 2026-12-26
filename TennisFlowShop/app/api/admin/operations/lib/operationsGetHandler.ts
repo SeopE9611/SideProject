@@ -14,7 +14,7 @@ import { requireAdmin } from "@/lib/admin.guard";
 import { ADMIN_EXPENSIVE_ENDPOINT_POLICIES } from "@/lib/admin/adminEndpointCostPolicy";
 import { enforceAdminRateLimit } from "@/lib/admin/adminRateLimit";
 import { isApplicationEligibleForLinkedStage } from "@/lib/admin/linked-flow-stage";
-import { inferNextActionForOperationItem, isRentalDueSoon } from "@/lib/admin/next-action-guidance";
+import { inferNextActionForOperationGroup, inferNextActionForOperationItem, isRentalDueSoon } from "@/lib/admin/next-action-guidance";
 import { getNiceStringingPaymentLabel, isStandaloneNiceStringing, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
 import { getAdminOrderPaymentState } from "@/lib/admin/order-payment-display";
 import {
@@ -23,6 +23,8 @@ import {
   isOperationWorkStage,
   matchesOperationsQuickView,
 } from "@/lib/admin/operations-group-classification";
+import { compareOperationPriority, resolveOperationPriority } from "@/lib/admin/operations-sla";
+import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { getRefundBankLabel } from "@/lib/cancel-request/refund-account";
 import { getOrderStatusLabelForDisplay, isVisitPickupOrder } from "@/lib/order-shipping";
 import { labelOrderStatus, labelStringingStatus } from "@/lib/admin/status-labels";
@@ -32,6 +34,7 @@ import { classifyPortfolioDemoData } from "@/lib/portfolio-demo/data-kind.server
 import { getVerifiedPortfolioDemoTourContext } from "@/lib/portfolio-demo/tour.server";
 import { isLikelyEmailQuery, normalizeEmailForSearch } from "@/lib/search-email";
 import {
+  isOrderDeliveredStatus,
   isRentalReturnedStatus,
   isOrderTerminalStatus as isSharedOrderTerminalStatus,
   isStringingCanceledStatus,
@@ -898,7 +901,7 @@ function parseWarnFilter(v: string | null): AdminOperationsWarnFilter {
 }
 
 function parseWarnSort(v: string | null): AdminOperationsWarnSort {
-  if (v === "warn_first" || v === "safe_first") return v;
+  if (v === "warn_first" || v === "safe_first" || v === "priority_first") return v;
   return "default";
 }
 
@@ -1349,6 +1352,10 @@ export async function handleAdminOperationsGet(
     createdAt: 1,
     status: 1,
     paymentStatus: 1,
+    paymentMethod: 1,
+    payment: 1,
+    paidAt: 1,
+    servicePickupMethod: 1,
     paymentInfo: 1,
     userId: 1,
     guest: 1,
@@ -2233,6 +2240,7 @@ export async function handleAdminOperationsGet(
     };
   });
 
+  const operationsNow = new Date();
   const rentalItems: OpItem[] = rawRentals.map((r) => {
     const id = String(r._id);
     const u = r?.userId ? userMap.get(String(r.userId)) : null;
@@ -2249,6 +2257,15 @@ export async function handleAdminOperationsGet(
     const days = Number(r?.days ?? r?.period ?? 0);
     const amount = normalizeRentalAmountTotal(r);
     const rentalPaymentMeta = normalizeRentalPaymentMeta(r);
+    const rentalPayment = resolvePaymentLifecycle({ kind: "rental", record: r }, operationsNow);
+    const paymentNeedsCheck =
+      rentalPayment.rentalDepositRefundStatus !== "checking" &&
+      ((rentalPayment.needsPaymentCheck && rentalPayment.reason !== "insufficient_evidence") ||
+        rentalPayment.paymentState === "partial_cancel");
+    const rentalPaymentPending =
+      paymentNeedsCheck || ["waiting", "transfer", "failed", "interrupted"].includes(rentalPayment.paymentState) ||
+      ["결제대기", "입금대기", "확인필요"].includes(rentalPaymentMeta.label);
+    const visitHandoff = ["SHOP_VISIT", "PICKUP"].includes(String(r.servicePickupMethod ?? "").trim().toUpperCase());
     const hasOutboundTracking = Boolean(
       r?.shipping?.outbound?.trackingNumber ?? r?.outboundTrackingNo,
     );
@@ -2285,6 +2302,9 @@ export async function handleAdminOperationsGet(
         `${String(r?.brand ?? "")} ${String(r?.model ?? "")}`.trim() + (days ? ` (${days}일)` : ""),
       statusLabel: rentalStatusLabel,
       paymentLabel: rentalPaymentMeta.label,
+      paymentDisplayLabel: paymentNeedsCheck ? "결제 근거 확인 필요" : rentalPaymentMeta.label,
+      paymentStateKind: paymentNeedsCheck ? "pg_pending" : rentalPaymentMeta.label === "결제완료" ? "paid" : undefined,
+      paymentNeedsCheck: rentalPaymentPending,
       amount,
       flow: rentalFlowByWithService(withStringService),
       flowLabel: flowLabelOf(rentalFlowByWithService(withStringService)),
@@ -2324,14 +2344,15 @@ export async function handleAdminOperationsGet(
             applicationStatus: getString(linkedApplication?.status) ?? undefined,
           }
         : undefined,
+      shippingMethod: visitHandoff ? "visit" : null,
       hasOutboundTracking,
       rentalDueAt,
       depositRefundedAt,
       workStageFacts: {
-        paymentConfirmed: rentalPaymentMeta.label === "결제완료",
+        paymentConfirmed: rentalPaymentMeta.label === "결제완료" && !paymentNeedsCheck,
         rentalHandoffPending:
           rentalStatusLabel === "인도 대기" &&
-          rentalPaymentMeta.label === "결제완료" &&
+          rentalPaymentMeta.label === "결제완료" && !paymentNeedsCheck &&
           (!(hasRentalStringingService(r) || appId) ||
             isStringingCompletedStatus(linkedApplication?.status)),
         rentalReturnDue: rentalStatusLabel === "대여중" && isRentalDueSoon(rentalDueAt) === true,
@@ -2343,6 +2364,9 @@ export async function handleAdminOperationsGet(
         kind: "rental",
         statusLabel: rentalStatusLabel,
         paymentLabel: rentalPaymentMeta.label,
+        paymentNeedsCheck,
+        rentalStringingRequired: hasRentalStringingService(r) || Boolean(appId),
+        shippingMethod: visitHandoff ? "visit" : null,
         hasOutboundTracking,
         rentalDueAt,
         depositRefundedAt,
@@ -2552,12 +2576,27 @@ export async function handleAdminOperationsGet(
           : isGroupPending(group) || hasPaymentPending(group) || hasRoutineNextAction(group)
             ? "pending"
             : "clean";
-    return {
-      ...group,
-      groupReviewLevel,
-      groupNeedsReview,
-      groupQueueBucket: queueBucket,
-    };
+    const classified = { ...group, groupReviewLevel, groupNeedsReview, groupQueueBucket: queueBucket };
+    const operationPriority = isTerminalGroup ? "routine" : resolveOperationPriority(classified, operationsNow.getTime());
+    const anchor = group.items.find(({ id, kind }) => id === group.anchorId && kind === group.anchorKind);
+    let nextAction = group.nextAction;
+    if (operationPriority === "monitoring") {
+      nextAction = "구매확정/환불 요청 여부 모니터링";
+    } else if (!isTerminalGroup) {
+      const cancelSignal = group.signals.find(({ code }) => code === "PG_CANCEL_FINALIZATION_REQUIRED" || code === "PG_CANCEL_BLOCKED_UNSETTLED" || code.startsWith("CANCEL_"));
+      if (cancelSignal) nextAction = cancelSignal.nextAction ?? nextAction;
+      else if (group.linkedFlowStatusIssue) nextAction = group.linkedFlowStatusIssue.actionLabel;
+      else if (anchor?.paymentNeedsCheck && isOrderDeliveredStatus(anchor.statusLabel)) {
+        nextAction = anchor.paymentActionLabel ?? "결제 근거 확인 필요";
+      } else if (anchor?.kind === "order" && isOrderDeliveredStatus(anchor.statusLabel)) {
+        const linkedWork = group.items.find((item) => item !== anchor && !isTerminalOperationItem(item));
+        nextAction = group.primarySignal?.nextAction ?? linkedWork?.nextAction ?? nextAction;
+      } else if (anchor?.kind === "rental" && !anchor.paymentNeedsCheck &&
+        group.items.some(({ kind }) => kind === "stringing_application")) {
+        nextAction = inferNextActionForOperationGroup(group.items).nextAction;
+      }
+    }
+    return { ...classified, operationPriority, nextAction };
   });
   const allGroups = q
     ? groupsWithQueue
@@ -2608,7 +2647,9 @@ export async function handleAdminOperationsGet(
     groups = groups.filter((group) => matchesOperationsQuickView(group, view));
   }
 
-  if (warnSort !== "default") {
+  if (warnSort === "priority_first") {
+    groups = await measure("operations.sortGroups", () => [...groups].sort(compareOperationPriority));
+  } else if (warnSort !== "default") {
     groups = await measure("operations.sortGroups", () =>
       [...groups].sort((a, b) => {
         const aWarn = isGroupWarn(a);

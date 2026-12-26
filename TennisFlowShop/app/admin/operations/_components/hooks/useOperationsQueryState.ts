@@ -1,6 +1,7 @@
 import { buildQueryString, replaceQueryUrl } from "@/lib/admin/urlQuerySync";
 import type { ReadonlyURLSearchParams } from "next/navigation";
 import { useEffect } from "react";
+import type { AdminOperationsWarnSort } from "@/types/admin/operations";
 import type { Kind } from "../filters/operationsFilters";
 
 export type FlowValue = "all" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8";
@@ -13,7 +14,7 @@ type Params = {
   integrated: IntegratedValue;
   onlyWarn: boolean;
   warnFilter: "all" | "warn" | "caution" | "review" | "pending" | "clean";
-  warnSort: "default" | "warn_first" | "safe_first";
+  warnSort: AdminOperationsWarnSort;
   page: number;
 };
 
@@ -34,7 +35,7 @@ const VALID_WARN_FILTERS: Params["warnFilter"][] = [
   "pending",
   "clean",
 ];
-const VALID_WARN_SORTS: Params["warnSort"][] = ["default", "warn_first", "safe_first"];
+const VALID_WARN_SORTS: Params["warnSort"][] = ["default", "warn_first", "safe_first", "priority_first"];
 
 function parsePage(value: string | null) {
   if (!value) return 1;
@@ -49,7 +50,7 @@ export function buildOperationsViewQueryString(params: Params) {
     flow: params.flow,
     integrated: params.integrated,
     warnFilter: params.warnFilter,
-    warnSort: params.warnSort,
+    warnSort: params.warnSort === "priority_first" ? undefined : params.warnSort,
     page: params.page === 1 ? undefined : params.page,
     warn: params.onlyWarn ? "1" : undefined,
   });
@@ -62,7 +63,7 @@ export function readOperationsStateFromQuery(sp: ReadonlyURLSearchParams): Param
   const query = sp.get("q") ?? "";
   const warn = sp.get("warn");
   const warnFilter = (sp.get("warnFilter") as Params["warnFilter"]) ?? "all";
-  const warnSort = (sp.get("warnSort") as Params["warnSort"]) ?? "default";
+  const warnSort = (sp.get("warnSort") as Params["warnSort"]) ?? "priority_first";
   const p = parsePage(sp.get("page"));
 
   const nextKind: "all" | Kind = VALID_KINDS.includes(k) ? k : "all";
