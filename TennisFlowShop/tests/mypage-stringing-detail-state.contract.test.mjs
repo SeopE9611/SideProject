@@ -26,38 +26,55 @@ test("마이페이지 교체서비스 상세는 연결 거래 상태와 결제 �
   assert.match(handlers, /totalPrice:\s*toNullableFiniteNumber\(app\.totalPrice\)/);
   assert.doesNotMatch(handlers, /app\.totalPrice \?\? 0/);
 
-  for (const helper of [
-    "getCustomerApplicationStatusLabel",
-    "getCustomerOrderStatusLabel",
-    "getCustomerRentalStatusLabel",
-    "getCustomerTransactionPaymentStatusLabel",
-    "getApplicationStatusBadgeSpec",
-    "getOrderStatusBadgeSpec",
-    "getRentalStatusBadgeSpec",
-    "getPaymentStatusBadgeSpec",
-  ]) {
-    assert.match(client, new RegExp(helper));
-  }
-
-  assert.doesNotMatch(client, /getPaymentStatusBadgeSpec\(linkedPaymentContextLabel\)/);
-  assert.doesNotMatch(client, /getPaymentStatusBadgeSpec\(paymentHeaderBadgeLabel\)/);
-  assert.match(client, /const paymentStatusLabel/);
-  assert.match(client, /const paymentContextLabel/);
-  assert.match(client, /교체서비스 진행 상태:/);
+  assert.match(client, /const applicationStatusLabel = getCustomerApplicationStatusLabel\(data\.status\)/);
   assert.match(
     client,
-    /\/\* 결제 정보 \*\/[\s\S]*?<CardHeader[\s\S]*?aria-label=\{`결제 상태: \$\{paymentStatusLabel\}`\}[\s\S]*?<\/CardHeader>/,
+    /const linkedOrderStatusLabel = linkedOrderSummary\s*\? getCustomerOrderStatusLabel\(linkedOrderSummary\.status\)\s*:\s*null/,
   );
-  const paymentStatusAriaLabels =
-    client.match(/aria-label=\{`결제 상태: \$\{paymentStatusLabel\}`\}/g) ?? [];
+  assert.match(
+    client,
+    /const linkedRentalStatusLabel = linkedRentalSummary\s*\? getCustomerRentalStatusLabel\(linkedRentalSummary\.status\)\s*:\s*null/,
+  );
 
-  assert.equal(paymentStatusAriaLabels.length, 2);
+  const customerHero = client.match(/\{!isAdmin && \(\s*<MypageDetailHero\b[\s\S]*?statusTitle=\{([\s\S]*?)\}\s*identifier=/)?.[1] ?? "";
+  assert.match(
+    customerHero,
+    /<Badge\s+variant=\{applicationStatusBadgeSpec\.variant\}\s+aria-label=\{`교체서비스 진행 상태: \$\{applicationStatusLabel\}`\}\s*>\s*\{applicationStatusLabel\}\s*<\/Badge>/,
+  );
+  assert.match(client, /const needsCustomerCardPaymentCheck = !isAdmin && data\.workPaymentCheckRequired === true/);
+  assert.match(
+    customerHero,
+    /\{needsCustomerCardPaymentCheck && \(\s*<Badge variant=\{paymentStatusBadgeSpec\.variant\}>\{paymentStatusLabel\}<\/Badge>\s*\)\}/,
+  );
+
+  const paymentCardHeader = client.match(/\/\* 결제 정보 \*\/[\s\S]*?<CardHeader\b([\s\S]*?)<\/CardHeader>/)?.[1] ?? "";
+  assert.match(
+    paymentCardHeader,
+    /\{!isAdmin && \(\(\) => \{\s*const pay = getPaymentStatusBadgeSpec\(paymentStatusLabel\);\s*return \(\s*<Badge\b[^>]*aria-label=\{`결제 상태: \$\{paymentStatusLabel\}`\}[^>]*>\s*\{paymentStatusLabel\}\s*<\/Badge>/,
+  );
+
+  assert.match(client, /const adminWorkStatus = getCommonApplicationStatusLabel\(data\.status\) \?\? data\.status/);
+  const adminSummary = client.match(/<dl\b[^>]*>\s*<div>\s*<dt[^>]*>교체 작업 상태<\/dt>([\s\S]*?)<\/dl>/)?.[1] ?? "";
+  assert.match(
+    adminSummary,
+    /^\s*<dd[^>]*>\{adminWorkStatus\}<\/dd>\s*\{linkedOrderStatusLabel && <dd[^>]*>주문 · \{linkedOrderStatusLabel\}<\/dd>\}\s*\{linkedRentalStatusLabel && <dd[^>]*>대여 · \{linkedRentalStatusLabel\}<\/dd>\}\s*<\/div>/,
+  );
+  assert.match(
+    adminSummary,
+    /<dt[^>]*>결제 상태<\/dt>\s*<dd><Badge\b[^>]*tone=\{getPaymentStatusBadgeSpec\(adminPaymentStatusLabel\)\.tone\}[^>]*>\{adminPaymentStatusLabel\}<\/Badge><\/dd>\s*<dd[^>]*>\{linkedPaymentContextLabel\}<\/dd>\s*\{adminPaymentReview && \(\s*<dd><Link href="#admin-stringing-payment"/,
+  );
+  assert.match(client, /const adminPaymentReview = Boolean\(data\.workPaymentCheckRequired \|\| data\.paymentLifecycle\?\.needsPaymentCheck\)/);
+  assert.match(
+    client,
+    /const adminPaymentStatusLabel = packageApplied && \(!data\.paymentLifecycle \|\| data\.paymentLifecycle\.paymentState === "package_applied"\)\s*\? isAdminCancelProcessing\s*\? "취소 처리 중"\s*:\s*adminPaymentReview\s*\? "결제 결과 확인 필요"\s*:\s*"패키지 이용"\s*:\s*paymentStatusLabel;/,
+  );
+  assert.doesNotMatch(client, /getPaymentStatusBadgeSpec\(linkedPaymentContextLabel\)/);
+  assert.doesNotMatch(client, /getPaymentStatusBadgeSpec\(paymentHeaderBadgeLabel\)/);
+  assert.match(client, /const paymentContextLabel/);
   assert.doesNotMatch(
     client,
     /className="flex flex-wrap items-center gap-2 text-ui-body-sm font-medium text-foreground"[\s\S]*?\{paymentStatusLabel\}/,
   );
-  assert.match(client, /linkedOrderStatusLabel/);
-  assert.match(client, /linkedRentalStatusLabel/);
   assert.doesNotMatch(client, /\?\? "결제대기"/);
   assert.doesNotMatch(client, /\?\? "무통장입금"/);
   assert.match(client, /금액 확인 중/);
