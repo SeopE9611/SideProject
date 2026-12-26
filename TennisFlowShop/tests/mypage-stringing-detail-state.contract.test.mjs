@@ -29,11 +29,11 @@ test("마이페이지 교체서비스 상세는 연결 거래 상태와 결제 �
   assert.match(client, /const applicationStatusLabel = getCustomerApplicationStatusLabel\(data\.status\)/);
   assert.match(
     client,
-    /const linkedOrderStatusLabel = linkedOrderSummary\s*\? getCustomerOrderStatusLabel\(linkedOrderSummary\.status\)\s*:\s*null/,
+    /const linkedOrderStatusLabel = linkedOrderSummary\s*\? getCommonOrderStatusLabel\(linkedOrderSummary\.status\)\s*\?\?\s*linkedOrderSummary\.status\s*:\s*null/,
   );
   assert.match(
     client,
-    /const linkedRentalStatusLabel = linkedRentalSummary\s*\? getCustomerRentalStatusLabel\(linkedRentalSummary\.status\)\s*:\s*null/,
+    /const linkedRentalStatusLabel = linkedRentalSummary\s*\? getCommonRentalStatusLabel\(linkedRentalSummary\.status\)\s*\?\?\s*linkedRentalSummary\.status\s*:\s*null/,
   );
 
   const customerHero = client.match(/\{!isAdmin && \(\s*<MypageDetailHero\b[\s\S]*?statusTitle=\{([\s\S]*?)\}\s*identifier=/)?.[1] ?? "";
