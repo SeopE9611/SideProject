@@ -29,8 +29,6 @@ import MypageDetailHero from "@/app/mypage/_components/MypageDetailHero";
 import MypageInfoField from "@/app/mypage/_components/MypageInfoField";
 import {
   getCustomerApplicationStatusLabel,
-  getCustomerOrderStatusLabel,
-  getCustomerRentalStatusLabel,
   getCustomerTransactionPaymentStatusLabel,
 } from "@/app/mypage/_lib/flow-display";
 import { useStringingStore } from "@/app/store/stringingStore";
@@ -91,8 +89,8 @@ import { adminShippingConflictMessage, getAdminStringingShipping, isAdminStringi
 import { getStringingPaymentMethodDisplayLabel } from "@/lib/payments/stringing-payment-method-display";
 import { getCourierDisplayName } from "@/lib/shipping/courier-map";
 import { inferNextActionForOperationItem } from "@/lib/admin/next-action-guidance";
-import { isStringingCompletedStatus } from "@/lib/status/flow-status";
-import { getCommonApplicationStatusLabel, getCommonOrderStatusLabel, getCommonPaymentStatusLabel } from "@/lib/status-labels/base";
+import { isOrderConfirmedStatus, isOrderDeliveredStatus, isRentalReturnedStatus, isStringingCompletedStatus, normalizeStatusText } from "@/lib/status/flow-status";
+import { getCommonApplicationStatusLabel, getCommonOrderStatusLabel, getCommonPaymentStatusLabel, getCommonRentalStatusLabel } from "@/lib/status-labels/base";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -1076,11 +1074,6 @@ export default function StringingApplicationDetailClient({
   const lineSummary = {
     racketCount: lineSummaryLines.length,
     stringTypeCount: lineSummaryStringKinds.size,
-    tensionFilledCount: lineSummaryLines.filter(
-      (line) =>
-        String(line.tensionMain ?? "").trim().length > 0 ||
-        String(line.tensionCross ?? "").trim().length > 0,
-    ).length,
     notedCount: lineSummaryLines.filter((line) => String(line.note ?? "").trim().length > 0).length,
   };
 
@@ -1089,12 +1082,25 @@ export default function StringingApplicationDetailClient({
   const linkedRentalId =
     data.rentalId ??
     (paymentSourceRaw.startsWith("rental:") ? paymentSourceRaw.slice("rental:".length) : null);
-  const linkedAdminHref = data.orderId
-    ? `/admin/orders/${data.orderId}`
+  const linkedAdminHref = isResolvedRentalLinkedApplication && linkedRentalSummary?.id
+    ? `/admin/rentals/${encodeURIComponent(linkedRentalSummary.id)}`
+    : data.orderId
+      ? `/admin/orders/${data.orderId}`
     : linkedRentalId
       ? `/admin/rentals/${encodeURIComponent(String(linkedRentalId))}`
       : null;
-  const linkedStageCtaLabel = isCancelled
+  const hasCompletedLinkedFulfillment = !isUnresolvedLinkedApplication && (
+    isStringingCompletedStatus(data.status) || data.status === "반송완료" || data.status === "완료"
+  ) && (
+    isResolvedOrderLinkedApplication
+      ? isOrderDeliveredStatus(linkedOrderSummary?.status) || isOrderConfirmedStatus(linkedOrderSummary?.status)
+      : isResolvedRentalLinkedApplication &&
+        (normalizeStatusText(linkedRentalSummary?.status) === "out" ||
+          isRentalReturnedStatus(linkedRentalSummary?.status))
+  );
+  const linkedStageCtaLabel = hasCompletedLinkedFulfillment
+    ? "연결 문서 보기"
+    : isCancelled
     ? "연결 문서와 취소 이력 보기"
     : data.orderId
     ? readOnly
@@ -1259,10 +1265,10 @@ export default function StringingApplicationDetailClient({
   const applicationStatusBadgeSpec = getCustomerStringingStatusBadgeSpec(data.status);
   const paymentStatusBadgeSpec = getPaymentStatusBadgeSpec(paymentStatusLabel);
   const linkedOrderStatusLabel = linkedOrderSummary
-    ? getCustomerOrderStatusLabel(linkedOrderSummary.status)
+    ? getCommonOrderStatusLabel(linkedOrderSummary.status) ?? linkedOrderSummary.status
     : null;
   const linkedRentalStatusLabel = linkedRentalSummary
-    ? getCustomerRentalStatusLabel(linkedRentalSummary.status)
+    ? getCommonRentalStatusLabel(linkedRentalSummary.status) ?? linkedRentalSummary.status
     : null;
   const hasOrderLinkedPayment =
     primaryLinkedSource === "order" && linkedPayment?.source === "order";
@@ -1282,6 +1288,21 @@ export default function StringingApplicationDetailClient({
     (Boolean(String(linkedPayment?.tid ?? "").trim()) || data.nicePaymentCheckAvailable === true);
   const needsCancelRefundAccount =
     !packageApplied && paymentStatus === "결제완료" && normalizedPaymentProvider !== "nicepay";
+  // 취소 요청 API는 현재 화면의 결제 문구 대신 거래 상태와 결제 제공자를 확인한다.
+  const refundPaymentStatus = normalizeStatusText(isLinkedPayment ? linkedPayment?.status : applicationPaymentStatus);
+  const refundPaymentProvider = normalizeStatusText(linkedPayment?.provider ?? linkedPayment?.method);
+  const adminRefundAccountExpected =
+    !packageApplied && !isUnresolvedLinkedApplication && refundPaymentProvider !== "nicepay" &&
+    ["결제완료", "paid", "done", "approved", "success"].includes(refundPaymentStatus);
+  const adminRefundAccountNotice = packageApplied
+    ? "패키지 이용 건은 환불계좌 입력 대상이 아닙니다."
+    : isUnresolvedLinkedApplication
+      ? "연결 거래의 결제 정보를 확인해 주세요."
+      : refundPaymentProvider === "nicepay"
+        ? "NICEPAY 결제 건은 결제사 취소 내역을 확인해 주세요."
+        : ["결제대기", "ready", "pending", "waiting"].includes(refundPaymentStatus)
+          ? "결제 대기 건은 별도 환불계좌 입력 대상이 아닙니다."
+          : "기록된 환불계좌가 없습니다. 기존 결제·환불 내역을 확인해 주세요.";
   const noCancelRefundAccountMessage = packageApplied
     ? "패키지 사용 신청은 환불계좌 입력 없이 취소 요청할 수 있습니다. 승인 시 사용 회차 복원 기준으로 처리됩니다."
     : normalizedPaymentProvider === "nicepay"
@@ -1476,12 +1497,16 @@ export default function StringingApplicationDetailClient({
   const hasStoreShippingInfo =
     Boolean(shippingMethod) || Boolean(invoice?.trackingNumber) || Boolean(invoice?.shippedAt);
 
+  const adminRequestedDate = data.requestedAt
+    ? new Date(data.requestedAt).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" })
+    : "날짜 없음";
+  const showAdminRequirements = isEditMode || editingRequirements || Boolean(data.stringDetails.requirements?.trim());
   const adminWorkStatus = getCommonApplicationStatusLabel(data.status) ?? data.status;
   const isAdminApplicationClosed = isAdminStringingShippingClosed(data);
   const adminPaymentReview = Boolean(data.workPaymentCheckRequired || data.paymentLifecycle?.needsPaymentCheck);
-  const isAdminCancelProcessing = [data.status, data.paymentLifecycle?.cancelRequestStatus].some(
+  const isAdminCancelProcessing = [data.status, data.paymentLifecycle?.cancelRequestStatus, data.cancelRequest?.status].some(
     (status) => status === "취소처리중" || getCommonOrderStatusLabel(status) === "취소처리중" ||
-      status === "approved_pending_finalization",
+      status === "approved_pending_finalization" || status === "approved_pending_pg_cancel",
   );
   const needsAdminCancelReview = isCancelRequested || isAdminCancelProcessing;
   const adminPaymentStatusLabel = packageApplied && (!data.paymentLifecycle || data.paymentLifecycle.paymentState === "package_applied")
@@ -1526,6 +1551,26 @@ export default function StringingApplicationDetailClient({
         description: "결제 승인과 업무 반영 근거를 먼저 확인하세요.",
         actionLabel: "결제 근거 보기",
         actionHref: "#admin-stringing-payment",
+      };
+    }
+    if (hasOrderCancelRequested || data.orderCancelStatus === "approved_pending_finalization" ||
+        data.orderCancelStatus === "approved_pending_pg_cancel" ||
+        getCommonOrderStatusLabel(linkedOrderSummary?.status) === "취소처리중") {
+      return {
+        tone: "urgent",
+        title: "연결 주문 취소 상태 확인",
+        description: "부모 주문에서 취소 처리 상태와 결제 근거를 확인하세요.",
+        actionLabel: "주문 상세 보기",
+        actionHref: data.orderId ? `/admin/orders/${data.orderId}` : "#admin-stringing-payment",
+      };
+    }
+    if (hasCompletedLinkedFulfillment) {
+      return {
+        tone: "info",
+        title: isResolvedOrderLinkedApplication ? "교체 작업 및 주문 배송·수령 완료" : "교체 작업 및 대여 인도 완료",
+        description: "연결 문서와 처리 이력에서 완료 기록을 확인할 수 있습니다.",
+        actionLabel: linkedAdminHref ? "연결 문서 보기" : "처리 이력 보기",
+        actionHref: linkedAdminHref ?? "#admin-stringing-history",
       };
     }
     if (isAdminApplicationClosed) {
@@ -1827,7 +1872,7 @@ export default function StringingApplicationDetailClient({
                 <AdminPageHeader
                   variant="compact"
                   title={`신청 #${toShortApplicationId(data.id)} · ${data.customer?.name || "신청자 미등록"}`}
-                  description={`${new Date(data.requestedAt).toLocaleDateString()} · ${applicationContext.label}`}
+                  description={`신청일 ${adminRequestedDate}`}
                   actions={
                     <TooltipProvider>
                       <div className="flex w-auto flex-wrap items-center justify-end gap-1.5">
@@ -1929,10 +1974,9 @@ export default function StringingApplicationDetailClient({
                     )}
                   </div>
                   <div>
-                    <dt className={adminTypography.caption}>총 작업 수 · 완성 라켓 수령</dt>
-                    <dd className={adminTypography.bodyStrong}>{racketCount}자루</dd>
+                    <dt className={adminTypography.caption}>완성 라켓 수령</dt>
                     <dd className={adminTypography.caption}>
-                      {isLinkedApplication ? "부모 문서에서 배송·인도 확인" : shippingMethodBadge.label}
+                      {isLinkedApplication ? linkedOrderPickupBadge?.label ?? "연결 문서에서 수령 방식 조회" : shippingMethodBadge.label}
                     </dd>
                   </div>
                 </dl>
@@ -1951,7 +1995,7 @@ export default function StringingApplicationDetailClient({
                       : []),
                     { href: "#admin-stringing-payment", label: "결제정보" },
                     ...(!isLinkedApplication ? [{ href: "#admin-stringing-shipping", label: "수령/배송" }] : []),
-                    { href: "#admin-stringing-request", label: "요청사항" },
+                    ...(showAdminRequirements ? [{ href: "#admin-stringing-request", label: "요청사항" }] : []),
                     { href: "#admin-stringing-history", label: "이력" },
                   ]}
                 />
@@ -2147,37 +2191,9 @@ export default function StringingApplicationDetailClient({
                   </div>
                 )}
 
-                <div
-                  className={cn(
-                    isAdmin
-                      ? "mt-4 flex flex-wrap items-center gap-3 text-ui-body-sm text-foreground"
-                      : "mt-4 space-y-2",
-                  )}
-                >
-                  {isAdmin && (
-                    <>
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <Target className="h-4 w-4 text-muted-foreground" />
-                        <span className="font-medium">라켓 종류</span>
-                        <span className="min-w-0 line-clamp-2 break-keep text-ui-body-sm text-foreground">
-                          {racketTypeSummary}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Ticket className="h-4 w-4 text-muted-foreground" />
-                        <span className="font-medium">신청 요약</span>
-                        <Badge variant="neutral" className={cn(badgeBase, badgeSizeSm)}>
-                          스트링 {stringTypeCount}종
-                        </Badge>
-                        <Badge variant="neutral" className={cn(badgeBase, badgeSizeSm)}>
-                          라켓 {racketCount}자루
-                        </Badge>
-                      </div>
-                    </>
-                  )}
+                {!isAdmin && <div className="mt-4 space-y-2">
                   {data.orderId && (
                     <div className="flex min-w-0 flex-wrap items-center gap-2 text-ui-body-sm text-foreground">
-                      {isAdmin && <Truck className="h-4 w-4 text-muted-foreground" />}
                       <span className="shrink-0 break-keep font-medium">주문 수령 방식</span>
                       <Badge
                         className={`${badgeBase} ${badgeSizeSm} whitespace-nowrap ${linkedOrderPickupBadge?.color ?? badgeToneClass("danger")}`}
@@ -2189,9 +2205,8 @@ export default function StringingApplicationDetailClient({
 
                   {shouldShowReturnMethod && (
                     <div className="flex min-w-0 flex-wrap items-center gap-2 text-ui-body-sm text-foreground">
-                      {isAdmin && <Truck className="h-4 w-4 text-muted-foreground" />}
                       <span className="shrink-0 break-keep font-medium">
-                        {isAdmin ? "완성 라켓 배송 방식" : "완성 라켓 배송/수령 방식"}
+                        완성 라켓 배송/수령 방식
                       </span>
                       <Badge
                         className={`${badgeBase} ${badgeSizeSm} whitespace-nowrap ${shippingMethodBadge.color}`}
@@ -2200,14 +2215,12 @@ export default function StringingApplicationDetailClient({
                       </Badge>
                       {shippingMethodBadge.label === "선택 없음" && (
                         <span className="text-ui-label text-foreground/75">
-                          {isAdmin
-                            ? "완성 라켓 배송 방식이 아직 선택되지 않았습니다."
-                            : "완성 라켓 배송/수령 방식이 아직 선택되지 않았습니다."}
+                          완성 라켓 배송/수령 방식이 아직 선택되지 않았습니다.
                         </span>
                       )}
                     </div>
                   )}
-                </div>
+                </div>}
 
                 {/* 취소 요청 상태 안내 (관리자용) */}
                 {isAdmin && cancelInfo && (
@@ -2228,7 +2241,7 @@ export default function StringingApplicationDetailClient({
                           <p className="text-ui-label font-medium text-muted-foreground">
                             환불 계좌 정보
                           </p>
-                          {needsCancelRefundAccount || cancelInfo.refundAccount ? (
+                          {adminRefundAccountExpected || cancelInfo.refundAccount ? (
                             <dl className="mt-2 space-y-1 text-ui-label text-foreground">
                               <div className={cn("grid gap-1 sm:grid-cols-[72px_minmax(0,1fr)] sm:gap-2", isAdmin && "!grid-cols-[72px_minmax(0,1fr)] !gap-2")}>
                                 <dt className="break-keep text-muted-foreground">환불 은행</dt>
@@ -2247,8 +2260,7 @@ export default function StringingApplicationDetailClient({
                             </dl>
                           ) : (
                             <p className="mt-2 text-ui-label text-muted-foreground">
-                              이 취소 요청은 환불계좌 입력 대상이 아닙니다. 카드
-                              결제/패키지/결제대기 건은 별도 계좌 정보 없이 처리됩니다.
+                              {adminRefundAccountNotice}
                             </p>
                           )}
                         </div>
@@ -2361,18 +2373,6 @@ export default function StringingApplicationDetailClient({
 
                   <CardContent className={cn("px-4 pb-4 bp-lg:px-6 bp-lg:pb-6", isAdmin && "!px-6 !pb-6")}>
                     <div className={cn("space-y-4", !isAdmin && "space-y-5 bp-lg:space-y-6")}>
-                      {isAdmin && (
-                        <section className={cn("flex flex-col gap-2 border-b border-dashed border-border pb-4 bp-sm:flex-row bp-sm:items-start bp-sm:justify-between", isAdmin && "!flex-row !items-start !justify-between")}>
-                          <div className="flex items-center gap-2 text-foreground">
-                            <Calendar className="w-5 h-5" />
-                            <span className="font-medium">희망 일시</span>
-                          </div>
-                          <div className={cn("break-keep text-ui-body-sm text-foreground bp-sm:text-right", isAdmin && "!text-right")}>
-                            {visitTimeLabel}
-                          </div>
-                        </section>
-                      )}
-
                       {(selectedGauge || selectedColorLabel) && (
                         <section className="space-y-2 border-b border-dashed border-border pb-4">
                           <div className="flex items-center gap-2 text-foreground">
@@ -2397,6 +2397,115 @@ export default function StringingApplicationDetailClient({
                           </div>
                         </section>
                       )}
+                      {/* 섹션 2: 라켓·스트링별 작업 정보 */}
+                      {Array.isArray(data.lines) && data.lines.length > 0 && (
+                        <section className="space-y-3">
+                          <div className="flex items-center gap-2 text-foreground">
+                            <Target className="w-5 h-5" />
+                            <span className="font-medium">
+                              {isAdmin ? "라켓·스트링별 작업 정보" : "스트링/텐션 요약"}
+                            </span>
+                          </div>
+                          <div
+                            className={cn(
+                              "space-y-3 px-3 py-3",
+                              isAdmin
+                                ? "rounded-md bg-muted/20"
+                                : "rounded-xl border border-border/60 bg-card",
+                            )}
+                          >
+                            {!isAdmin && <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-ui-label leading-relaxed text-foreground/75">
+                              <p>라켓 {lineSummary.racketCount}자루</p>
+                              <p>스트링 {lineSummary.stringTypeCount}종</p>
+                              {lineSummary.notedCount > 0 && (
+                                <p>메모 {lineSummary.notedCount}자루</p>
+                              )}
+                            </div>}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className={cn("min-h-11 w-full bp-sm:w-auto", isAdmin && "!w-auto", isAdmin && lineCount <= 3 && "hidden")}
+                              aria-expanded={isAdmin ? isLineDetailsExpanded : undefined}
+                              onClick={() => setIsLineDetailsExpanded((prev) => !prev)}
+                            >
+                              {isLineDetailsExpanded
+                                ? isAdmin
+                                  ? "작업 상세 접기"
+                                  : "라켓별 상세 접기"
+                                : isAdmin
+                                  ? `작업 상세 ${lineCount}건 보기`
+                                  : "라켓별 상세 보기"}
+                            </Button>
+                          </div>
+
+                          {(isAdmin || isLineDetailsExpanded) && (
+                            <div className="space-y-3">
+                              {(isAdmin && !isLineDetailsExpanded ? data.lines.slice(0, 3) : data.lines).map((line, index) => (
+                                <div
+                                  key={line.id ?? index}
+                                  className={cn(
+                                    "min-w-0 py-3 first:pt-0 last:pb-0 bp-sm:py-3.5",
+                                    isAdmin
+                                      ? "border-t border-border/70 first:border-t-0"
+                                      : "border-t border-border/50 first:border-t-0",
+                                  )}
+                                >
+                                  {/* 라켓 이름 + 순번 */}
+                                  <div className={cn("mb-2 flex flex-col gap-2 bp-sm:flex-row bp-sm:items-center bp-sm:justify-between", isAdmin && "!flex-row !items-center !justify-between")}>
+                                    <p className="min-w-0 break-words font-medium text-foreground">
+                                      라켓 {index + 1}
+                                      {line.racketType ? ` · ${line.racketType}` : ""}
+                                    </p>
+                                    {(line.tensionMain || line.tensionCross) && (
+                                      <Badge
+                                        variant={isAdmin ? "neutral" : "info"}
+                                        className="whitespace-normal break-keep px-2 py-1 text-left text-ui-label"
+                                      >
+                                        텐션 {line.tensionMain ? `${line.tensionMain}LB` : "-"} /{" "}
+                                        {line.tensionCross ? `${line.tensionCross}LB` : "-"}
+                                      </Badge>
+                                    )}
+                                  </div>
+
+                                  {/* 스트링 이름 */}
+                                  {line.stringName && (
+                                    <p className="min-w-0 break-words text-ui-label leading-relaxed text-foreground">
+                                      스트링: <span className="font-medium">{line.stringName}</span>
+                                    </p>
+                                  )}
+
+                                  {isAdmin && typeof line.mountingFee === "number" && (
+                                    <p className={cn(adminTypography.caption, "tabular-nums")}>
+                                      장착비 {line.mountingFee.toLocaleString("ko-KR")}원
+                                    </p>
+                                  )}
+
+                                  {/* 라켓별 메모 */}
+                                  {line.note && (
+                                    <p className="mt-2 break-words text-ui-label leading-relaxed text-foreground/75">
+                                      메모: {line.note}
+                                    </p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </section>
+                      )}
+
+                      {isAdmin && (
+                        <section className={cn("flex flex-col gap-2 border-b border-dashed border-border pb-4 bp-sm:flex-row bp-sm:items-start bp-sm:justify-between", isAdmin && "!flex-row !items-start !justify-between")}>
+                          <div className="flex items-center gap-2 text-foreground">
+                            <Calendar className="w-5 h-5" />
+                            <span className="font-medium">희망 일시</span>
+                          </div>
+                          <div className={cn("break-keep text-ui-body-sm text-foreground bp-sm:text-right", isAdmin && "!text-right")}>
+                            {visitTimeLabel}
+                          </div>
+                        </section>
+                      )}
+
                       {isAdmin && data.orderId && linkedOrderItems.length > 0 && (
                         <section className="space-y-3 border-b border-dashed border-border pb-4">
                           <div className="flex items-center gap-2 text-foreground">
@@ -2520,104 +2629,6 @@ export default function StringingApplicationDetailClient({
                         </section>
                       )}
 
-                      {/* 섹션 2: 라켓·스트링별 작업 정보 */}
-                      {Array.isArray(data.lines) && data.lines.length > 0 && (
-                        <section className="space-y-3">
-                          <div className="flex items-center gap-2 text-foreground">
-                            <Target className="w-5 h-5" />
-                            <span className="font-medium">
-                              {isAdmin ? "라켓·스트링별 작업 정보" : "스트링/텐션 요약"}
-                            </span>
-                          </div>
-                          <div
-                            className={cn(
-                              "space-y-3 px-3 py-3",
-                              isAdmin
-                                ? "rounded-md bg-muted/20"
-                                : "rounded-xl border border-border/60 bg-card",
-                            )}
-                          >
-                            <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-ui-label leading-relaxed text-foreground/75">
-                              <p>라켓 {lineSummary.racketCount}자루</p>
-                              <p>스트링 {lineSummary.stringTypeCount}종</p>
-                              {isAdmin && <p>텐션 입력 {lineSummary.tensionFilledCount}자루</p>}
-                              {(isAdmin || lineSummary.notedCount > 0) && (
-                                <p>메모 {lineSummary.notedCount}자루</p>
-                              )}
-                            </div>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className={cn("min-h-11 w-full bp-sm:w-auto", isAdmin && "!w-auto", isAdmin && lineCount <= 3 && "hidden")}
-                              aria-expanded={isAdmin ? isLineDetailsExpanded : undefined}
-                              onClick={() => setIsLineDetailsExpanded((prev) => !prev)}
-                            >
-                              {isLineDetailsExpanded
-                                ? isAdmin
-                                  ? "작업 상세 접기"
-                                  : "라켓별 상세 접기"
-                                : isAdmin
-                                  ? `작업 상세 ${lineCount}건 보기`
-                                  : "라켓별 상세 보기"}
-                            </Button>
-                          </div>
-
-                          {(isAdmin || isLineDetailsExpanded) && (
-                            <div className="space-y-3">
-                              {(isAdmin && !isLineDetailsExpanded ? data.lines.slice(0, 3) : data.lines).map((line, index) => (
-                                <div
-                                  key={line.id ?? index}
-                                  className={cn(
-                                    "min-w-0 py-3 first:pt-0 last:pb-0 bp-sm:py-3.5",
-                                    isAdmin
-                                      ? "border-t border-border/70 first:border-t-0"
-                                      : "border-t border-border/50 first:border-t-0",
-                                  )}
-                                >
-                                  {/* 라켓 이름 + 순번 */}
-                                  <div className={cn("mb-2 flex flex-col gap-2 bp-sm:flex-row bp-sm:items-center bp-sm:justify-between", isAdmin && "!flex-row !items-center !justify-between")}>
-                                    <p className="min-w-0 break-words font-medium text-foreground">
-                                      라켓 {index + 1}
-                                      {line.racketType ? ` · ${line.racketType}` : ""}
-                                    </p>
-                                    {(line.tensionMain || line.tensionCross) && (
-                                      <Badge
-                                        variant={isAdmin ? "neutral" : "info"}
-                                        className="whitespace-normal break-keep px-2 py-1 text-left text-ui-label"
-                                      >
-                                        텐션 {line.tensionMain ? `${line.tensionMain}LB` : "-"} /{" "}
-                                        {line.tensionCross ? `${line.tensionCross}LB` : "-"}
-                                      </Badge>
-                                    )}
-                                  </div>
-
-                                  {/* 스트링 이름 */}
-                                  {line.stringName && (
-                                    <p className="min-w-0 break-words text-ui-label leading-relaxed text-foreground">
-                                      스트링: <span className="font-medium">{line.stringName}</span>
-                                    </p>
-                                  )}
-
-                                  {isAdmin && typeof line.mountingFee === "number" && (
-                                    <p className={cn(adminTypography.caption, "tabular-nums")}>
-                                      장착비 {line.mountingFee.toLocaleString("ko-KR")}원
-                                    </p>
-                                  )}
-
-                                  {/* 라켓별 메모 */}
-                                  {line.note && (
-                                    <p className="mt-2 break-words text-ui-label leading-relaxed text-foreground/75">
-                                      메모: {line.note}
-                                    </p>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </section>
-                      )}
-
                       {/* 섹션 3: 장착 상품 정보 (스트링 상품 리스트) */}
                       {isAdmin && itemSummary.length > 0 && (
                         <section className="space-y-2">
@@ -2726,7 +2737,7 @@ export default function StringingApplicationDetailClient({
                       )}
 
                       {/* 섹션 4: 라켓 종류 요약 */}
-                      {(isAdmin || isLineDetailsExpanded) && (
+                      {(!isAdmin ? isLineDetailsExpanded : lineCount === 0) && (
                         <section className={cn("flex flex-col gap-2 border-t border-dashed border-border pt-4 bp-sm:flex-row bp-sm:items-start bp-sm:justify-between", isAdmin && "!flex-row !items-start !justify-between")}>
                           <div className="flex items-center gap-2 text-foreground">
                             <Target className="w-5 h-5" />
@@ -2814,17 +2825,6 @@ export default function StringingApplicationDetailClient({
                     <div className="flex items-center justify-between gap-3">
                       <CardTitle>작업 상태 및 취소·환불</CardTitle>
                     </div>
-                    <CardDescription>
-                      {isAdminApplicationClosed
-                        ? "종료된 신청의 작업 상태와 취소·환불 기록을 조회합니다."
-                        : readOnly
-                        ? isLinkedApplication
-                          ? "연결된 주문·대여의 진행 단계와 현재 작업 상태를 확인합니다."
-                          : "접수·작업·완성 라켓 배송/수령 상태를 조회합니다."
-                        : isLinkedApplication
-                          ? "연결된 주문·대여의 진행 단계에서 상태를 함께 변경하세요. 이 화면에서는 현재 작업 상태를 확인합니다."
-                          : "단독 신청서는 접수·작업·완성 라켓 배송/수령 상태를 이 화면에서 직접 관리합니다."}
-                    </CardDescription>
                   </CardHeader>
                 )}
                 <CardContent className={cn(isAdmin ? "p-4 lg:p-5" : "p-4 bp-sm:p-5")}>
@@ -2837,7 +2837,7 @@ export default function StringingApplicationDetailClient({
                               교체 작업 상태
                             </p>
                             <p className="mt-1 text-ui-label text-foreground/75">
-                              {isAdminApplicationClosed || readOnly
+                              {isAdminApplicationClosed || hasCompletedLinkedFulfillment || readOnly
                                 ? "접수·작업·완성 라켓 배송/수령의 현재 단계를 조회합니다."
                                 : isLinkedApplication
                                   ? "연결 작업의 현재 단계를 확인합니다. 상태 변경은 부모 상세의 연결 진행 단계에서 처리하세요."
@@ -2846,9 +2846,9 @@ export default function StringingApplicationDetailClient({
                           </div>
 
                           <div className="max-w-[280px]">
-                            {readOnly || isAdminApplicationClosed ? (
+                            {readOnly || isAdminApplicationClosed || hasCompletedLinkedFulfillment ? (
                               <div className="rounded-md border border-border bg-muted px-3 py-2 text-ui-body-sm text-muted-foreground">
-                                {applicationStatusLabel} · 조회 전용
+                                {adminWorkStatus} · 조회 전용
                               </div>
                             ) : (
                               <ApplicationStatusSelect
@@ -2868,14 +2868,7 @@ export default function StringingApplicationDetailClient({
 
                           {isLinkedApplication && linkedAdminHref && (
                             <div className="border-l-2 border-primary/30 bg-primary/5 px-3 py-2 text-ui-label text-foreground/80">
-                              <p>
-                                {isAdminApplicationClosed
-                                  ? "부모 문서에서 기존 진행 기록을 확인할 수 있습니다."
-                                  : linkedRentalId
-                                  ? "이 작업은 대여에 포함되어 있습니다. 대여 상세의 연결 진행 단계에서 상태를 함께 변경하세요."
-                                  : "이 작업은 주문에 포함되어 있습니다. 주문 상세의 연결 진행 단계에서 상태를 함께 변경하세요."}
-                              </p>
-                              <Button asChild size="sm" variant="outline" className="mt-2">
+                              <Button asChild size="sm" variant="outline">
                                 <Link href={linkedAdminHref}>{isAdminApplicationClosed ? "연결 문서 이력 보기" : linkedStageCtaLabel}</Link>
                               </Button>
                             </div>
@@ -2886,21 +2879,7 @@ export default function StringingApplicationDetailClient({
                               <p>종료된 신청입니다. 기존 처리 기록을 확인할 수 있습니다.</p>
                             ) : isCancelRequested ? (
                               <p>취소 요청 처리 중입니다. 승인 또는 거절 후 이력에 반영됩니다.</p>
-                            ) : (
-                              <>
-                                <p>
-                                  {new Date(data.requestedAt).toLocaleDateString()}에 접수된
-                                  신청입니다.
-                                </p>
-                                <p>
-                                  {isOrderLinkedApplication
-                                    ? "이 교체서비스는 연결된 주문의 구매 확정과 함께 처리됩니다."
-                                    : isRentalLinkedApplication
-                                      ? "이 교체서비스는 연결된 대여의 수령 확인과 함께 처리됩니다."
-                                      : "단독 교체서비스는 이 화면에서 확정할 수 있습니다."}
-                                </p>
-                              </>
-                            )}
+                            ) : null}
                           </div>
                         </div>
                       </div>
@@ -3116,7 +3095,7 @@ export default function StringingApplicationDetailClient({
                 )}
 
                 {/* 요청사항 카드 */}
-                {isAdmin && (
+                {isAdmin && showAdminRequirements && (
                   <Card
                     id="admin-stringing-request"
                     className={cn(
@@ -3398,56 +3377,11 @@ export default function StringingApplicationDetailClient({
                           </details>
                         )}
                         {/* 패키지 사용 요약 */}
-                        {isAdmin && data.packageInfo && (
-                          <div
-                            className={
-                              data.packageInfo.applied
-                                ? "border-l-2 border-primary/30 bg-primary/5 px-3 py-3 dark:bg-muted"
-                                : "border-l-2 border-border bg-muted/20 px-3 py-3 dark:bg-background"
-                            }
-                          >
-                            <div className="flex items-start gap-2">
-                              <div className="mt-0.5 shrink-0">
-                                <Ticket className="h-4 w-4 text-foreground" />
-                              </div>
-                              <div className="min-w-0 flex-1 text-ui-label leading-relaxed">
-                                <div className={cn("mb-1 flex min-w-0 flex-col items-start gap-1.5 bp-sm:flex-row bp-sm:items-center bp-sm:gap-2", isAdmin && "!flex-row !items-center !gap-2")}>
-                                  <span className="break-keep whitespace-normal font-semibold text-foreground">
-                                    패키지 사용
-                                  </span>
-                                  <Badge
-                                    variant="outline"
-                                    className={cn(
-                                      "whitespace-normal break-keep text-left leading-relaxed",
-                                      data.packageInfo.applied
-                                        ? "border-border text-foreground"
-                                        : "border-border text-muted-foreground",
-                                    )}
-                                  >
-                                    {data.packageInfo.applied
-                                      ? "이번 신청에 패키지 적용"
-                                      : "이번 신청에는 패키지 미사용"}
-                                  </Badge>
-                                </div>
-
-                                {/* 본문 설명 */}
-                                {data.packageInfo.applied ? (
-                                  <p className="break-keep text-foreground">
-                                    이번 신청에서 패키지{" "}
-                                    <span className="font-semibold">
-                                      {data.packageInfo.useCount}회
-                                    </span>
-                                    가 차감되었습니다.
-                                  </p>
-                                ) : (
-                                  <p className="break-words text-muted-foreground">
-                                    이 신청은 패키지 기준으로는{" "}
-                                    <span className="font-semibold">
-                                      {data.packageInfo.useCount}회
-                                    </span>
-                                    에 해당하지만, 실제로 패키지는 사용되지 않았습니다.
-                                  </p>
-                                )}
+                        {isAdmin && data.packageInfo?.applied && (
+                          <div className="border-l-2 border-border px-3 py-3 text-ui-label">
+                            <div className="min-w-0">
+                              <div className="min-w-0">
+                                <p>패키지 {data.packageInfo.useCount}회 차감</p>
 
                                 {/* 패스 정보가 있는 경우에만 상세 숫자 표시 */}
                                 {data.packageInfo.passId && (
