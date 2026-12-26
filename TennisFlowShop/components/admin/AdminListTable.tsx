@@ -33,13 +33,13 @@ export function AdminListTable({
   return (
     <section
       aria-label={ariaLabel}
-      className={cn("overflow-hidden rounded-lg border border-border bg-background", className)}
+      className={cn("min-w-0 overflow-hidden rounded-xl border border-border bg-card", className)}
     >
       <header className="border-b border-border bg-card px-3 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-ui-body font-semibold text-foreground [overflow-wrap:anywhere]">{title}</h2>
+              <h2 className="text-[17px] font-semibold text-foreground [overflow-wrap:anywhere]">{title}</h2>
               <span className="text-ui-label text-muted-foreground">{viewLabel}</span>
             </div>
             {description ? (
@@ -79,7 +79,7 @@ export function AdminListColumnHeader({
     <div
       role="row"
       className={cn(
-        "grid min-h-10 min-w-0 items-center border-b border-border",
+        "grid min-h-10 min-w-min items-center border-b border-border",
         adminSurface.tableHeader,
         adminTypography.tableHeader,
         columnsClassName,
@@ -121,7 +121,7 @@ export function AdminListRow({
       role="row"
       aria-label={ariaLabel}
       className={cn(
-        "grid min-h-[4.5rem] min-w-0 items-center border-b border-border transition-[background-color] last:border-b-0 hover:bg-muted/20",
+        "grid min-h-[4.5rem] min-w-min items-center border-b border-border transition-[background-color] last:border-b-0 hover:bg-muted/20",
         columnsClassName,
         className,
       )}

@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils";
 import { cva, VariantProps } from "class-variance-authority";
 
 const cardVariants = cva(
-  "rounded-2xl border border-border bg-card text-card-foreground shadow-sm",
+  "rounded-[var(--admin-card-radius,1rem)] border border-border bg-card text-card-foreground shadow-sm",
   {
     variants: {
       variant: {
@@ -32,12 +32,12 @@ type CardProps = React.HTMLAttributes<HTMLDivElement> & VariantProps<typeof card
 
 const Card = React.forwardRef<HTMLDivElement, CardProps>(
   ({ className, variant, ...props }, ref) => (
-    <div ref={ref} className={cn(cardVariants({ variant }), className)} {...props} />
+    <div ref={ref} data-admin-card={variant ?? "default"} className={cn(cardVariants({ variant }), className)} {...props} />
   ),
 );
 Card.displayName = "Card";
 
-const cardHeaderVariants = cva("flex flex-col space-y-1.5 p-6", {
+const cardHeaderVariants = cva("flex flex-col space-y-1.5 p-[var(--admin-card-padding,1.5rem)]", {
   variants: {
     variant: {
       default: "",
@@ -82,14 +82,14 @@ CardDescription.displayName = "CardDescription";
 
 const CardContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => (
-    <div ref={ref} className={cn("p-6 pt-0", className)} {...props} />
+    <div ref={ref} className={cn("p-[var(--admin-card-padding,1.5rem)] pt-0", className)} {...props} />
   ),
 );
 CardContent.displayName = "CardContent";
 
 const CardFooter = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => (
-    <div ref={ref} className={cn("flex items-center p-6 pt-0", className)} {...props} />
+    <div ref={ref} className={cn("flex items-center p-[var(--admin-card-padding,1.5rem)] pt-0", className)} {...props} />
   ),
 );
 CardFooter.displayName = "CardFooter";

@@ -1,7 +1,7 @@
 "use client";
 
-import { Menu } from "lucide-react";
-import { usePathname } from "next/navigation";
+import { ChevronRight, Menu } from "lucide-react";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import useSWR from "swr";
 
@@ -39,11 +39,12 @@ export default function AdminNavigationShell({
   children,
 }: Props) {
   const pathname = usePathname();
+  const preset = useSearchParams().get("preset");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const currentSection = SIDEBAR_SECTIONS.find(({ items }) =>
-    items.some(({ href }) => isAdminNavActive(pathname ?? "", href)),
+    items.some(({ href }) => isAdminNavActive(pathname ?? "", href, preset)),
   );
-  const currentItem = currentSection?.items.find(({ href }) => isAdminNavActive(pathname ?? "", href));
+  const currentItem = currentSection?.items.find(({ href }) => isAdminNavActive(pathname ?? "", href, preset));
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -70,60 +71,60 @@ export default function AdminNavigationShell({
   const badgeCounts = normalizeCounts(data);
 
   return (
-    <div data-admin-layout className="min-h-dvh min-w-[1280px] bg-muted/30 xl:min-w-0">
-      <div className="mx-auto flex w-full max-w-[1920px]">
-        <AdminSidebar initialCollapsed={initialSidebarCollapsed} badgeCounts={badgeCounts} />
-        {/* 공통 좌우 여백 48px을 제외한 기존 최소 작업 폭 1176px을 확보한다. */}
-        <div className="min-w-0 flex-1 xl:min-w-[1224px]">
-          <div className="sticky left-0 w-screen max-w-full xl:static xl:w-auto">
-            <header className="flex min-h-16 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border bg-card px-3 py-2 sm:px-5 xl:px-6">
-              <div className="flex min-w-0 items-center gap-2">
-                <Dialog open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
-                  <DialogTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="size-11 shrink-0 xl:hidden"
-                      aria-label="관리자 메뉴 열기"
-                    >
-                      <Menu className="size-5" aria-hidden="true" />
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent
-                    className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 p-0 sm:max-w-sm"
-                    aria-describedby={undefined}
-                  >
-                    <DialogTitle className="border-b border-border py-5 pl-5 pr-16">
-                      관리자 메뉴
-                    </DialogTitle>
-                    <AdminSidebarMenu badgeCounts={badgeCounts} onNavigate={() => setMobileMenuOpen(false)} />
-                  </DialogContent>
-                </Dialog>
-                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm">
-                  {currentSection && currentSection.label !== currentItem?.title && (
-                    <>
-                      <span className="text-muted-foreground">{currentSection.label}</span>
-                      <span className="text-muted-foreground" aria-hidden="true">/</span>
-                    </>
-                  )}
-                  <span className="font-semibold text-foreground">{currentItem?.title ?? "운영 관리"}</span>
-                </div>
-              </div>
-              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 text-sm sm:ml-auto">
-                <span className="max-w-40 truncate px-2 text-muted-foreground" title={accountName ?? undefined}>
-                  {accountName ? `${accountName} · ${accountLabel}` : accountLabel}
-                </span>
-                <ThemeToggle />
-                {storeAction}
-              </div>
-            </header>
-            <p className="border-b border-border bg-card px-3 py-2 text-sm text-muted-foreground sm:px-5 xl:hidden">
-              업무 화면은 데스크톱 너비로 표시됩니다. 오른쪽 내용은 가로로 스크롤해 확인할 수 있습니다.
-            </p>
+    <div data-admin-layout className="flex min-h-dvh w-full bg-background text-foreground">
+      <AdminSidebar
+        initialCollapsed={initialSidebarCollapsed}
+        badgeCounts={badgeCounts}
+        currentHref={currentItem?.href}
+      />
+      <div className="min-w-0 flex-1">
+        <header className="flex min-h-16 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border bg-card px-3 py-2 sm:px-5 xl:px-7">
+          <div className="flex min-w-0 items-center gap-2">
+            <Dialog open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
+              <DialogTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-11 shrink-0 xl:hidden"
+                  aria-label="관리자 메뉴 열기"
+                >
+                  <Menu className="size-5" aria-hidden="true" />
+                </Button>
+              </DialogTrigger>
+              <DialogContent
+                className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 border-0 bg-[var(--admin-nav)] p-0 text-[var(--admin-nav-text)] sm:max-w-sm [&>button]:focus:ring-[var(--admin-brand)]"
+                aria-describedby={undefined}
+              >
+                <DialogTitle className="py-5 pl-5 pr-16 text-white">
+                  도깨비테니스<span className="sr-only"> 관리자 메뉴</span>
+                </DialogTitle>
+                <AdminSidebarMenu
+                  badgeCounts={badgeCounts}
+                  currentHref={currentItem?.href}
+                  onNavigate={() => setMobileMenuOpen(false)}
+                />
+              </DialogContent>
+            </Dialog>
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+              {currentSection && (
+                <>
+                  <span className="text-muted-foreground">{currentSection.label}</span>
+                  <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                </>
+              )}
+              <span className="font-semibold">{currentItem?.title ?? "운영 관리"}</span>
+            </div>
           </div>
-          <div className="mx-auto w-full max-w-[1680px] px-3 pb-8 pt-4 sm:px-5 sm:pt-5 xl:px-6 xl:pt-6">
-            {children}
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 text-sm sm:ml-auto">
+            <ThemeToggle />
+            <span className="max-w-40 truncate px-2 text-muted-foreground" title={accountLabel}>
+              {accountName || accountLabel}
+            </span>
+            {storeAction}
           </div>
+        </header>
+        <div className="mx-auto w-full min-w-0 max-w-[1600px] px-3 pb-8 pt-4 sm:px-5 sm:pt-5 xl:px-7 xl:pt-6">
+          {children}
         </div>
       </div>
     </div>

@@ -241,6 +241,81 @@ html:has([data-admin-layout]):not([data-scroll-locked]) {
   --sidebar-ring: 0 0% 80%;
 }
 
+/* 관리자 라우트에만 적용하고 body에 열리는 Portal에도 토큰을 상속한다. */
+html:has([data-admin-layout]) {
+  --background: 150 9.09% 95.69%; /* #F3F5F4 */
+  --foreground: 150 20.69% 11.37%; /* #17231D */
+  --card: 0 0% 100%; /* #FFFFFF */
+  --muted: 132 13.51% 92.75%; /* #EAEFEB */
+  --muted-foreground: 145.71 6.48% 42.35%; /* #65736B */
+  --border: 132 8.77% 88.82%; /* #E0E5E1 */
+  --primary: 155.08 48.87% 26.08%; /* #226348 */
+  --primary-hover: 152.83 52.48% 19.8%; /* #184D35 */
+  --destructive: 2.83 54.51% 45.69%; /* #B43B35 */
+  --warning: 31.48 71.76% 33.33%; /* #925818 */
+  --success: 148.06 43.66% 27.84%; /* #286645 */
+  --info: 210 55.56% 35.29%; /* #285A8C */
+  --ring: 155.08 48.87% 26.08%; /* #226348 */
+  --card-foreground: var(--foreground);
+  --surface: var(--card);
+  --surface-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --input: var(--border);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
+  --accent-hover: var(--muted);
+  --accent-active: var(--muted);
+  --warning-foreground: 0 0% 100%;
+  --primary-foreground: 0 0% 100%;
+  --admin-button-radius: 8px;
+  --admin-card-radius: 12px;
+  --admin-card-padding: 20px;
+  --admin-nav: #182C23;
+  --admin-nav-text: #B5C6BA;
+  --admin-nav-active: #D2EDAA;
+  --admin-nav-active-text: #243B23;
+  --admin-brand: #B5E553;
+}
+
+html.dark:has([data-admin-layout]) {
+  --background: 146.67 17.65% 10%; /* #151E19 */
+  --foreground: 135 19.05% 91.76%; /* #E6EEE8 */
+  --card: 143.08 17.81% 14.31%; /* #1E2B23 */
+  --muted: 150 16.67% 18.82%; /* #283830 */
+  --muted-foreground: 141.18 10.97% 69.61%; /* #A9BAAF */
+  --border: 142.11 13.67% 27.25%; /* #3C4F43 */
+  --primary: 146.36 37.93% 65.88%; /* #87C9A4 */
+  --primary-hover: 145.09 44% 75.49%; /* #A5DCBC */
+  --primary-foreground: 145.26 32.2% 11.57%; /* #14271C */
+  --destructive: 3.96 80.3% 74.12%; /* #F28F88 */
+  --destructive-foreground: 10.91 40.74% 10.59%; /* #261410 */
+  --warning: 33.5 82.19% 71.37%; /* #F2BD7A */
+  --success: 144.35 39.88% 66.08%; /* #86CBA2 */
+  --info: 210.34 75.65% 77.45%; /* #9AC5F1 */
+  --ring: 146.36 37.93% 65.88%; /* #87C9A4 */
+  --warning-foreground: var(--background);
+  --success-foreground: var(--background);
+}
+
+@layer components {
+  html:has([data-admin-layout]) [data-admin-button] {
+    --tw-shadow: 0 0 #0000;
+    --tw-shadow-colored: 0 0 #0000;
+  }
+
+  html:has([data-admin-layout]) [data-admin-button="default"]:not(:disabled):hover {
+    background-color: hsl(var(--primary-hover));
+  }
+
+  html:has([data-admin-layout]) [data-admin-card] {
+    --tw-shadow: 0 0 #0000;
+    --tw-shadow-colored: 0 0 #0000;
+  }
+}
+
 /* 전역 기본 스타일 */
 * {
   border-color: hsl(var(--border));

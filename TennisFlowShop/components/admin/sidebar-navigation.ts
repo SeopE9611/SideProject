@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import { ADMIN_STRINGING_HREF } from "@/lib/admin-nav";
 import {
   Boxes,
   BookOpen,
@@ -45,6 +46,7 @@ export type SidebarItem = {
 
 export type SidebarSection = {
   label: string;
+  collapsible?: boolean;
   items: SidebarItem[];
 };
 
@@ -56,7 +58,7 @@ const revenueReportItem: SidebarItem = {
 
 export const SIDEBAR_SECTIONS: SidebarSection[] = [
   {
-    label: "업무 현황",
+    label: "매장 운영",
     items: [
       {
         title: "대시보드",
@@ -70,11 +72,6 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         key: "operations",
         badgeLabel: "확인",
       },
-    ],
-  },
-  {
-    label: "매장 업무",
-    items: [
       {
         title: "주문 관리",
         href: "/admin/orders",
@@ -83,12 +80,23 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         badgeLabel: "확인",
       },
       {
+        title: "스트링 교체",
+        href: ADMIN_STRINGING_HREF,
+        icon: MdSportsTennis,
+      },
+      {
         title: "대여 관리",
         href: "/admin/rentals",
         icon: ClipboardList,
         key: "rentals",
         badgeLabel: "확인",
       },
+    ],
+  },
+  {
+    label: "매장·상품",
+    collapsible: true,
+    items: [
       {
         title: "오프라인 관리",
         href: "/admin/offline",
@@ -96,18 +104,6 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         key: "offline",
         badgeLabel: "확인",
       },
-      {
-        title: "아카데미 신청 관리",
-        href: "/admin/academy/applications",
-        icon: BookOpen,
-        key: "academyApplications",
-        badgeLabel: "확인",
-      },
-    ],
-  },
-  {
-    label: "상품 관리",
-    items: [
       {
         title: "상품 관리",
         href: "/admin/products",
@@ -134,10 +130,16 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         href: "/admin/packages/settings",
         icon: Cog,
       },
+      {
+        title: "교체서비스 예약 설정",
+        href: "/admin/scheduling",
+        icon: CalendarClock,
+      },
     ],
   },
   {
-    label: "고객 관리",
+    label: "고객·콘텐츠",
+    collapsible: true,
     items: [
       { title: "회원 관리", href: "/admin/users", icon: Users, key: "users", badgeLabel: "확인" },
       {
@@ -147,11 +149,13 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         key: "reviews",
         badgeLabel: "확인",
       },
-    ],
-  },
-  {
-    label: "콘텐츠 관리",
-    items: [
+      {
+        title: "아카데미 신청 관리",
+        href: "/admin/academy/applications",
+        icon: BookOpen,
+        key: "academyApplications",
+        badgeLabel: "확인",
+      },
       {
         title: "아카데미 클래스",
         href: "/admin/academy/classes",
@@ -167,13 +171,9 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
     ],
   },
   {
-    label: "운영 관리",
+    label: "정산·설정",
+    collapsible: true,
     items: [
-      {
-        title: "교체서비스 예약 설정",
-        href: "/admin/scheduling",
-        icon: CalendarClock,
-      },
       { title: "개인결제 관리", href: "/admin/private-payments", icon: CreditCard },
       { title: "결제 대사", href: "/admin/payments/reconciliation", icon: ClipboardList },
       {
