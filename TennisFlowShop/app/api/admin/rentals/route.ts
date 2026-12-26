@@ -6,7 +6,10 @@ import { ObjectId, type Document, type Filter } from "mongodb";
 import { z } from "zod";
 
 import { requireAdmin } from "@/lib/admin.guard";
-import type { AdminRentalListItemDto, AdminRentalsListResponseDto } from "@/types/admin/rentals";
+import { adminRentalQuickViews, type AdminRentalListItemDto, type AdminRentalsListResponseDto } from "@/types/admin/rentals";
+import { getRentalOverdueDays } from "@/app/features/rentals/utils/status";
+import { getLinkedRentalApplications } from "@/lib/admin/rental-stringing-flow.server";
+import { hasRentalStringingService, isRentalStringingComplete } from "@/lib/rental-stringing-flow";
 import {
   normalizeRentalAmountBreakdown,
   normalizeRentalPaymentMeta,
@@ -124,8 +127,67 @@ function parseIntParam(v: string | null, opts: { defaultValue: number; min: numb
   return Math.min(opts.max, Math.max(opts.min, Math.trunc(base)));
 }
 
+function getRentalWork(doc: Document, now: Date, stringingStatus: string | null, linkConflict = false) {
+  const lifecycle = resolvePaymentLifecycle({ kind: "rental", record: doc }, now);
+  const state = lifecycle.paymentState;
+  const status = String(doc.status ?? "").trim().toLowerCase();
+  const canceled = ["canceled", "cancelled", "취소", "환불완료"].includes(status) ||
+    state === "canceled" || state === "refunded";
+  const cancel = ["requested", "요청"].includes(lifecycle.cancelRequestStatus ?? "");
+  const paid = state === "paid";
+  const refundState = lifecycle.rentalDepositRefundStatus;
+  const depositReview = refundState === "checking";
+  const paymentReview = !depositReview && (lifecycle.needsPaymentCheck || state === "partial_cancel");
+  const payment = !cancel && (paymentReview ||
+    (!canceled && ["waiting", "transfer", "failed", "interrupted"].includes(state)));
+  const needsStringing = hasRentalStringingService(doc) || stringingStatus !== null;
+  const stringingBlocked = linkConflict || (needsStringing && !isRentalStringingComplete(stringingStatus));
+  const out = status === "out" || status === "대여중";
+  const returned = doc.status === "returned";
+  const overdue = getRentalOverdueDays(status, doc.dueAt, now) !== null;
+  const awaitingHandover = doc.status === "paid" && paid && !cancel && !canceled && !doc.outAt;
+  const handover = awaitingHandover && !stringingBlocked;
+  const depositAmount = Math.floor(Number(doc.amount?.deposit));
+  const hasDeposit = Number.isFinite(depositAmount) && depositAmount > 0;
+  const provider = String(doc.paymentInfo?.provider ?? "").trim().toLowerCase();
+  const depositPending = paid && !doc.depositRefundedAt && !refundState;
+  const deposit = !cancel && (depositReview || (returned && !canceled && hasDeposit && depositPending));
+  const depositLabel = refundState === "completed" ? "환불 완료"
+    : refundState === "checking" ? "환불 처리 결과 확인"
+    : doc.depositRefundedAt ? "환불 기록 확인"
+    : canceled ? "별도 보증금 처리 대상 아님"
+    : !hasDeposit ? "보증금 없음"
+    : !paid ? "결제 확인 전"
+    : returned ? "반납 후 환불 확인" : "보관 중";
+  const depositActionLabel = refundState === "checking" ? "보증금 환불 처리 상태 보기"
+    : deposit ? provider === "nicepay" ? "보증금 부분취소 조건 확인"
+      : provider === "manual_bank_transfer" ? "수동 환불 완료 기록 확인" : "보증금 환불 근거 확인"
+    : returned && doc.depositRefundedAt && !canceled
+      ? "보증금 환불 기록 보기"
+      : null;
+
+  const attention = cancel || payment || deposit || (!canceled && (stringingBlocked || overdue));
+  const nextAction = cancel ? "취소 요청 확인"
+    : refundState === "checking" ? "보증금 환불 처리 결과 확인"
+    : payment ? paymentReview ? "결제·PG 처리 결과 확인" : "결제 확인 필요"
+    : canceled ? "후속 조치 없음"
+    : linkConflict ? "연결 신청서 불일치 확인 필요"
+    : stringingBlocked ? !stringingStatus ? "연결 신청서 확인 필요"
+      : out || returned ? "교체 작업 상태 확인 필요" : "교체 작업 완료 필요"
+    : overdue ? "연체 · 반납 확인 필요"
+    : deposit ? "보증금 환불 확인 필요"
+    : out ? doc.shipping?.return?.trackingNumber ? "반납 배송 확인" : doc.dueAt ? "대여 진행 중 · 반납 예정" : "대여 진행 중"
+    : handover ? normalizeServicePickupMethod(doc.servicePickupMethod) === "SHOP_VISIT" ? "방문 수령 처리 필요"
+      : normalizeShippingSide(doc.shipping?.outbound)?.trackingNumber ? "고객 수령 확인 필요" : "인도 운송장 등록 필요"
+    : status === "paid" && !paid ? "결제 근거 확인 필요"
+    : "후속 조치 없음";
+
+  return { lifecycle, awaitingHandover, matches: { payment, handover, out, overdue, deposit, cancel }, work: { nextAction, attention, depositLabel, depositActionLabel } };
+}
+
 const querySchema = z.object({
   q: z.string().default(""),
+  view: z.enum(adminRentalQuickViews).catch("all"),
   pay: z.enum(["all", "paid", "unpaid"]).default("all"),
   ship: z.enum(["all", "outbound-set", "return-set", "both-set", "none"]).default("all"),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
@@ -146,6 +208,7 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const parsed = querySchema.parse({
     q: sp.get("q") ?? "",
+    view: sp.get("view") ?? "all",
     pay: sp.get("pay") ?? "all",
     ship: sp.get("ship") ?? "all",
     page: parseIntParam(sp.get("page"), {
@@ -246,16 +309,62 @@ export async function GET(req: Request) {
     total: { "amount.total": 1 },
     "-total": { "amount.total": -1 },
   };
-  const sort = sortAllowlist[parsed.sort] ?? sortAllowlist["-createdAt"];
+  const sort = { ...(sortAllowlist[parsed.sort] ?? sortAllowlist["-createdAt"]), _id: 1 as const };
 
-  const docs = await db
-    .collection("rental_orders")
-    .find(q)
-    .sort(sort)
-    .skip((parsed.page - 1) * parsed.pageSize)
-    .limit(parsed.pageSize)
-    .toArray();
-  const total = await db.collection("rental_orders").countDocuments(q);
+  const now = new Date();
+  const collection = db.collection("rental_orders");
+  const offset = (parsed.page - 1) * parsed.pageSize;
+  const docs: Document[] = [];
+  let total = 0;
+  let linkedApplications: Awaited<ReturnType<typeof getLinkedRentalApplications>>;
+
+  if (parsed.view === "all") {
+    docs.push(...await collection.find(q).sort(sort).skip(offset).limit(parsed.pageSize).toArray());
+    total = await collection.countDocuments(q);
+    linkedApplications = await getLinkedRentalApplications(db, docs);
+  } else if (parsed.view === "handover") {
+    q.$and = [...(q.$and ?? []), { status: "paid" }];
+    linkedApplications = new Map();
+    const batch: Document[] = [];
+    const collectBatch = async () => {
+      const links = await getLinkedRentalApplications(db, batch);
+      for (const doc of batch) {
+        const id = String(doc._id);
+        const link = links.get(id);
+        if (!getRentalWork(doc, now, typeof link?.application?.status === "string" ? link.application.status : null, link?.conflict).matches.handover) continue;
+        if (total >= offset && docs.length < parsed.pageSize) {
+          docs.push(doc);
+          if (link) linkedApplications.set(id, link);
+        }
+        total += 1;
+      }
+      batch.length = 0;
+    };
+    for await (const doc of collection.find(q).sort(sort)) {
+      if (!getRentalWork(doc, now, null).awaitingHandover) continue;
+      batch.push(doc);
+      if (batch.length === 100) await collectBatch();
+    }
+    await collectBatch();
+  } else {
+    const view = parsed.view;
+    const candidates: Partial<Record<typeof view, Filter<Document>>> = {
+      out: { status: /^\s*(out|대여중)\s*$/i },
+      overdue: { dueAt: { $exists: true, $nin: [null, ""] } },
+      deposit: { $or: [
+        { status: "returned" },
+        { "paymentInfo.depositRefund.status": { $in: ["processing", "needs_reconciliation", "failed", "completed"] } },
+      ] },
+    };
+    const candidateFilter = candidates[view];
+    if (candidateFilter) q.$and = [...(q.$and ?? []), candidateFilter];
+    for await (const doc of collection.find(q).sort(sort)) {
+      if (!getRentalWork(doc, now, null).matches[view]) continue;
+      if (total >= offset && docs.length < parsed.pageSize) docs.push(doc);
+      total += 1;
+    }
+    linkedApplications = await getLinkedRentalApplications(db, docs);
+  }
 
   const userIds = Array.from(new Set(docs.map((d) => d.userId).filter(Boolean)));
   const userMap = new Map<string, { name?: string; email?: string }>();
@@ -267,68 +376,6 @@ export async function GET(req: Request) {
       .project({ name: 1, email: 1 })
       .toArray();
     users.forEach((u) => userMap.set(String(u._id), { name: u.name, email: u.email }));
-  }
-
-  // 대여 목록에서 통합 플로우 핵심 요약을 즉시 보여주기 위해 신청서 읽기용 필드를 병합
-  const appIds = Array.from(
-    new Set(
-      docs
-        .map((doc) => {
-          const raw = (doc as Record<string, unknown>).stringingApplicationId;
-          const id = raw ? String(raw) : "";
-          return ObjectId.isValid(id) ? id : "";
-        })
-        .filter(Boolean),
-    ),
-  );
-
-  const appSummaryMap = new Map<
-    string,
-    {
-      status: string;
-      receptionLabel: string;
-      racketCount: number;
-      tensionSummary: string | null;
-      stringNames: string[];
-      reservationLabel: string | null;
-    }
-  >();
-
-  if (appIds.length > 0) {
-    const apps = await db
-      .collection("stringing_applications")
-      .find(
-        { _id: { $in: appIds.map((id) => new ObjectId(id)) } },
-        {
-          projection: {
-            status: 1,
-            collectionMethod: 1,
-            stringDetails: 1,
-            stringNames: 1,
-            applicationSummary: 1,
-          },
-        },
-      )
-      .toArray();
-
-    apps.forEach((app: any) => {
-      const lines = getApplicationLines(app?.stringDetails);
-      const preferredDate = String(app?.stringDetails?.preferredDate ?? "").trim();
-      const preferredTime = String(app?.stringDetails?.preferredTime ?? "").trim();
-      appSummaryMap.set(String(app._id), {
-        status: String(app?.status ?? "draft"),
-        receptionLabel: getReceptionLabel(app?.collectionMethod),
-        racketCount: lines.length,
-        tensionSummary: getTensionSummary(lines),
-        stringNames: getStringNameCandidates(
-          lines.map((line: any) => line?.stringName),
-          app?.stringNames,
-          app?.applicationSummary?.stringNames,
-        ),
-        reservationLabel:
-          preferredDate && preferredTime ? `${preferredDate} ${preferredTime}` : null,
-      });
-    });
   }
 
   const items: AdminRentalListItemDto[] = docs.map((rentalDoc) => {
@@ -343,7 +390,9 @@ export async function GET(req: Request) {
     const amount = normalizeRentalAmountBreakdown(rentalDoc);
 
     const record = rentalDoc as Record<string, unknown>;
-    const rawAppId = record.stringingApplicationId ?? null;
+    const link = linkedApplications.get(String(rentalDoc._id));
+    const application = link?.application;
+    const rawAppId = application?._id ?? record.stringingApplicationId ?? null;
     const withStringService =
       Boolean(rentalDoc?.stringing?.requested) ||
       Boolean(record.isStringServiceApplied) ||
@@ -355,13 +404,21 @@ export async function GET(req: Request) {
       : null;
 
     const paymentMeta = normalizeRentalPaymentMeta(rentalDoc);
-    const appSummary = stringingApplicationId ? appSummaryMap.get(stringingApplicationId) : null;
+    const lines = getApplicationLines(application?.stringDetails);
+    const preferredDate = String(application?.stringDetails?.preferredDate ?? "").trim();
+    const preferredTime = String(application?.stringDetails?.preferredTime ?? "").trim();
+    const stringNames = getStringNameCandidates(
+      lines.map((line) => line?.stringName), application?.stringNames, application?.applicationSummary?.stringNames,
+    );
     const servicePickupMethod = normalizeServicePickupMethod(
       (rentalDoc as any)?.servicePickupMethod,
     );
 
+    const linkedStatus = typeof application?.status === "string" ? application.status : null;
+    const { lifecycle, work } = getRentalWork(rentalDoc, now, linkedStatus, link?.conflict);
     return {
-      paymentLifecycle: resolvePaymentLifecycle({ kind: "rental", record: rentalDoc }, new Date()),
+      paymentLifecycle: lifecycle,
+      work,
       portfolioDemoDataKind: classifyPortfolioDemoData({ marker: rentalDoc, tourContext, ownerId: rentalDoc.userId }),
       id: rentalDoc._id?.toString(),
       racketId: rentalDoc.racketId?.toString(),
@@ -375,16 +432,14 @@ export async function GET(req: Request) {
       dueAt: rentalDoc.dueAt ?? null,
       returnedAt: rentalDoc.returnedAt ?? null,
       depositRefundedAt: rentalDoc.depositRefundedAt ?? null,
-      stringingApplicationId,
-      withStringService,
-      stringingApplicationStatus: appSummary?.status ?? null,
-      stringingReceptionLabel: appSummary?.receptionLabel ?? null,
-      stringingRacketCount: appSummary?.racketCount ?? null,
-      stringingTensionSummary: appSummary?.tensionSummary ?? null,
-      stringingNames: appSummary?.stringNames?.length
-        ? appSummary.stringNames
-        : getRentalStringNames(rentalDoc),
-      stringingReservationLabel: appSummary?.reservationLabel ?? null,
+      stringingApplicationId: link?.conflict ? null : stringingApplicationId,
+      withStringService: withStringService || Boolean(application || link?.conflict),
+      stringingApplicationStatus: linkedStatus,
+      stringingReceptionLabel: application ? getReceptionLabel(application.collectionMethod) : null,
+      stringingRacketCount: application ? lines.length : null,
+      stringingTensionSummary: getTensionSummary(lines),
+      stringingNames: stringNames.length ? stringNames : getRentalStringNames(rentalDoc),
+      stringingReservationLabel: preferredDate && preferredTime ? `${preferredDate} ${preferredTime}` : null,
       paymentStatusLabel: paymentMeta.label,
       paymentStatusSource: paymentMeta.source,
       servicePickupMethod,
