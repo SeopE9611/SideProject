@@ -1,12 +1,16 @@
+import type { AdminOperationItem } from "@/types/admin/operations";
 import type { OpsKind } from "@/lib/admin-ops-taxonomy";
 import { isVisitPickupOrder } from "@/lib/order-shipping";
-import { isOrderConfirmedStatus, isOrderDeliveredStatus } from "@/lib/status/flow-status";
+import { isOrderConfirmedStatus, isOrderDeliveredStatus, isRentalReturnedStatus, isStringingCompletedStatus } from "@/lib/status/flow-status";
 
 export type OpsLikeItem = {
   kind: OpsKind;
   statusLabel?: string | null;
   statusDisplayLabel?: string | null;
   paymentLabel?: string | null;
+  paymentNeedsCheck?: boolean;
+  paymentStateKind?: AdminOperationItem["paymentStateKind"];
+  rentalStringingRequired?: boolean;
   nextAction?: string | null;
   flow?: number | null;
   related?: {
@@ -19,6 +23,7 @@ export type OpsLikeItem = {
   hasInboundTracking?: boolean;
   rentalDueAt?: string | null;
   depositRefundedAt?: string | null;
+  workStageFacts?: AdminOperationItem["workStageFacts"];
   linkedApplicationStatus?: string | null;
   shippingMethod?: string | null;
   cancelStatus?:
@@ -44,18 +49,26 @@ const doneLike = (v?: string | null) => {
   );
 };
 
-const isRentalPending = (status?: string | null) => {
-  const s = String(status ?? "").toLowerCase();
-  return s === "pending" || s.includes("대기");
-};
-const isRentalPaid = (status?: string | null) => {
-  const s = String(status ?? "").toLowerCase();
-  return s === "paid" || s.includes("결제완료");
-};
-const isRentalReturned = (status?: string | null) => {
-  const s = String(status ?? "").toLowerCase();
-  return s === "returned" || s.includes("반납완료");
-};
+const isRentalPaymentConfirmed = (item: OpsLikeItem) =>
+  !item.paymentNeedsCheck && (item.workStageFacts?.paymentConfirmed ??
+    ["paid", "결제완료"].includes(String(item.paymentLabel ?? "").trim().toLowerCase().replace(/\s+/g, "")));
+
+const isRentalAwaitingHandoff = (status?: string | null) =>
+  ["paid", "인도대기", "결제완료", "pending", "대기중"].includes(
+    String(status ?? "").trim().toLowerCase().replace(/\s+/g, ""),
+  );
+
+function needsRentalDepositFollowup(item: OpsLikeItem) {
+  return item.workStageFacts?.depositRefundPending ??
+    (isRentalReturnedStatus(item.statusLabel) && !item.depositRefundedAt);
+}
+
+export function isRentalWorkTerminal(item: OpsLikeItem) {
+  if (isCancelRequested(item) || isCancelProcessing(item) ||
+    item.paymentNeedsCheck || needsRentalDepositFollowup(item)) return false;
+  return isRentalClosed(item.statusLabel) || isRentalReturnedStatus(item.statusLabel);
+}
+
 const isRentalOut = (status?: string | null) => {
   const s = String(status ?? "").toLowerCase();
   return s === "out" || s.includes("대여중");
@@ -71,7 +84,7 @@ const isAppWorking = (status?: string | null) => {
 };
 const isAppDone = (status?: string | null) => {
   const s = String(status ?? "").toLowerCase();
-  return s.includes("교체완료") || s === "완료";
+  return isStringingCompletedStatus(s) || s === "완료";
 };
 
 export const isRentalDueSoon = (dueAt?: string | null) => {
@@ -166,6 +179,7 @@ function getEffectiveRefundAccountReady(item: OpsLikeItem) {
 
 function isTerminalOpsItem(item: OpsLikeItem) {
   if (isCancelProcessing(item)) return false;
+  if (item.kind === "rental" && (isCancelRequested(item) || needsRentalDepositFollowup(item))) return false;
   if (item.needsCancelFinalization) return false;
   const cancelStatus = getEffectiveCancelStatus(item);
   if (cancelStatus === "approved") return true;
@@ -173,11 +187,7 @@ function isTerminalOpsItem(item: OpsLikeItem) {
     return isOrderClosed(item.statusLabel) || isOrderConfirmed(item.statusLabel);
   if (item.kind === "stringing_application")
     return isApplicationClosed(item.statusLabel) || isAppDone(item.statusLabel);
-  if (item.kind === "rental") {
-    if (isRentalClosed(item.statusLabel)) return true;
-    if (isRentalReturned(item.statusLabel)) return Boolean(item.depositRefundedAt);
-    return false;
-  }
+  if (item.kind === "rental") return isRentalWorkTerminal(item);
   if (item.kind === "package_purchase")
     return (
       doneLike(item.paymentLabel) ||
@@ -289,24 +299,29 @@ export function inferNextActionForOperationItem(item: OpsLikeItem): NextActionGu
   }
 
   if (item.kind === "rental") {
-    if (isRentalReturned(item.statusLabel)) {
+    if (needsRentalDepositFollowup(item)) {
       return {
-        stage: "대여 반납 완료 단계",
-        nextAction: item.depositRefundedAt ? "후속 조치 없음" : "보증금 환불 확인 필요",
+        stage: "보증금 환불 확인 단계",
+        nextAction: item.workStageFacts?.depositRefundReview ? "보증금 환불 처리 결과 확인" : "보증금 환불 확인 필요",
       };
     }
-    if (isRentalPending(item.statusLabel) || !doneLike(item.paymentLabel)) {
+    if (isRentalWorkTerminal(item)) return terminalGuide(item);
+    if (!isRentalPaymentConfirmed(item)) {
       return {
         stage: "대여 결제 확인 단계",
-        nextAction: "대여 결제 확인 필요",
+        nextAction: item.paymentNeedsCheck && item.paymentStateKind !== "pending"
+          ? "결제 승인 또는 업무 반영 확인 필요" : "대여 결제 확인 필요",
       };
     }
-    if (isRentalPaid(item.statusLabel) && !isRentalOut(item.statusLabel)) {
-      if (item.linkedApplicationStatus && !isAppDone(item.linkedApplicationStatus)) {
+    if (item.workStageFacts?.rentalAwaitingHandoff ?? isRentalAwaitingHandoff(item.statusLabel)) {
+      if ((item.linkedApplicationStatus || item.rentalStringingRequired) && !isAppDone(item.linkedApplicationStatus)) {
         return {
           stage: "교체 작업 단계",
-          nextAction: "교체 작업 단계 변경 필요",
+          nextAction: item.linkedApplicationStatus ? "교체 작업 단계 변경 필요" : "연결 신청서 확인 필요",
         };
+      }
+      if (isVisitPickupItem(item)) {
+        return { stage: "방문 인도 단계", nextAction: "방문 수령 처리 필요" };
       }
       if (!item.hasOutboundTracking) {
         return { stage: "인도 준비 단계", nextAction: "인도 운송장 등록 필요" };
@@ -355,7 +370,7 @@ export function inferNextActionForOperationItem(item: OpsLikeItem): NextActionGu
   }
 
   if (item.kind === "order") {
-    if (isOrderClosed(item.statusLabel) || isOrderConfirmed(item.statusLabel)) {
+    if (item.needsCancelFinalization || isOrderClosed(item.statusLabel) || isOrderConfirmed(item.statusLabel)) {
       return inferStandaloneOrderGuide(item);
     }
     if (item.related?.kind === "stringing_application") {
@@ -391,14 +406,6 @@ export function inferNextActionForOperationGroup(items: OpsLikeItem[]): NextActi
   if (order && isTerminalOpsItem(order)) {
     return terminalGuide(order);
   }
-  if (rental && isRentalReturned(rental.statusLabel) && !rental.depositRefundedAt) {
-    return inferNextActionForOperationItem(rental);
-  }
-
-  if (rental && isTerminalOpsItem(rental)) {
-    return terminalGuide(rental);
-  }
-
   const processingCancels = items.filter((it) => isCancelProcessing(it));
   if (processingCancels.length > 0) {
     return {
@@ -424,6 +431,10 @@ export function inferNextActionForOperationGroup(items: OpsLikeItem[]): NextActi
     };
   }
 
+  if (rental && (needsRentalDepositFollowup(rental) || isTerminalOpsItem(rental))) {
+    return inferNextActionForOperationItem(rental);
+  }
+
   if (order && app) {
     if (!doneLike(order.paymentLabel)) {
       return {
@@ -445,17 +456,12 @@ export function inferNextActionForOperationGroup(items: OpsLikeItem[]): NextActi
     }
   }
 
-  if (order && !app) {
+  if (order && (!app || isOrderDelivered(order.statusLabel))) {
     return inferStandaloneOrderGuide(order);
   }
 
   if (rental && app) {
-    if (isRentalPending(rental.statusLabel) || !doneLike(rental.paymentLabel)) {
-      return {
-        stage: "대여+교체 · 결제 확인 단계",
-        nextAction: "대여 결제 확인 필요",
-      };
-    }
+    if (!isRentalPaymentConfirmed(rental)) return inferNextActionForOperationItem(rental);
     if (isAppWaiting(app.statusLabel)) {
       return {
         stage: "대여+교체 · 교체 작업 접수 단계",
@@ -468,26 +474,7 @@ export function inferNextActionForOperationGroup(items: OpsLikeItem[]): NextActi
         nextAction: "교체 작업 단계 변경 필요",
       };
     }
-    if (
-      isRentalPaid(rental.statusLabel) &&
-      !isRentalOut(rental.statusLabel) &&
-      !rental.hasOutboundTracking
-    ) {
-      return {
-        stage: "대여+교체 · 인도 준비 단계",
-        nextAction: "대여 라켓 인도 정보 등록 필요",
-      };
-    }
-    if (
-      isAppDone(app.statusLabel) &&
-      isRentalPaid(rental.statusLabel) &&
-      !isRentalOut(rental.statusLabel)
-    ) {
-      return {
-        stage: "대여+교체 · 인도 대기 단계",
-        nextAction: "사용자가 수령하면 대여 시작 처리 필요",
-      };
-    }
+    return inferNextActionForOperationItem({ ...rental, linkedApplicationStatus: app.statusLabel });
   }
 
   if (rental && isRentalOut(rental.statusLabel)) return inferNextActionForOperationItem(rental);

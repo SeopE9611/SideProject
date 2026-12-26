@@ -1,3 +1,7 @@
+import { hasPaymentCheckNeeded, hasShippingMissing, isCancelRequestedGroup } from "@/lib/admin/operations-group-classification";
+import { isOrderDeliveredStatus, isStringingCompletedStatus } from "@/lib/status/flow-status";
+import type { AdminOperationsGroup, OperationPriority } from "@/types/admin/operations";
+
 export type OperationsSlaLevel = "normal" | "watch" | "urgent";
 
 export type OperationsSlaThreshold = {
@@ -80,13 +84,13 @@ type ResolveOperationsSlaLevelInput = {
   hasRental?: boolean;
 };
 
-export function getElapsedHours(value?: string | null) {
+export function getElapsedHours(value?: string | null, now = Date.now()) {
   if (!value) return null;
 
   const time = new Date(value).getTime();
   if (!Number.isFinite(time)) return null;
 
-  const diffMs = Date.now() - time;
+  const diffMs = now - time;
   if (diffMs < 0) return 0;
 
   return Math.floor(diffMs / (1000 * 60 * 60));
@@ -166,4 +170,61 @@ export function getSlaBadgeMeta(level: OperationsSlaLevel, elapsedText: string |
     label: elapsedText,
     className: "border-border bg-muted/40 text-foreground/70",
   };
+}
+
+export const OPERATION_PRIORITY_META = {
+  immediate: { label: "즉시 처리", tone: "danger" },
+  review: { label: "확인 필요", tone: "warning" },
+  routine: { label: "일반 처리", tone: "neutral" },
+  monitoring: { label: "모니터링", tone: "neutral" },
+} as const satisfies Record<OperationPriority, { label: string; tone: string }>;
+
+export function resolveOperationPriority(group: AdminOperationsGroup, now: number): OperationPriority {
+  const hasPayment = hasPaymentCheckNeeded(group);
+  const hasShipping = hasShippingMissing(group);
+  const hasRental = group.items.some((item) => item.workStageFacts?.rentalReturnDue);
+  const overdue = group.items.some((item) =>
+    item.workStageFacts?.rentalReturnDue && item.rentalDueAt && Date.parse(item.rentalDueAt) < now,
+  );
+  if (isCancelRequestedGroup(group) || overdue || group.items.some((item) =>
+    item.needsCancelFinalization || item.workStageFacts?.cancelFollowup,
+  )) return "immediate";
+
+  // 접수 경과 시간은 실제 후속 업무가 확인된 경우에만 SLA 판정에 사용한다.
+  const hours = getElapsedHours(group.createdAt, now);
+  const hasTimedWork = hasPayment || hasShipping;
+  const threshold = ADMIN_OPERATION_SLA_HOURS.paymentShippingRental;
+  if (hasTimedWork && hours !== null && hours >= threshold.urgentHours) return "immediate";
+  if (hasRental || group.items.some((item) => item.workStageFacts?.depositRefundReview) ||
+    group.groupNeedsReview || group.linkedFlowStatusIssue || group.groupQueueBucket === "caution" ||
+    group.items.some((item) => item.paymentNeedsCheck && item.paymentStateKind === "pg_pending") ||
+    group.signals.some(({ level }) => level === "warn" || level === "review") ||
+    (hasTimedWork && hours !== null && hours >= threshold.watchHours)
+  ) return "review";
+
+  const anchor = group.items.find(({ id, kind }) => id === group.anchorId && kind === group.anchorKind);
+  if (
+    anchor?.kind === "order" && isOrderDeliveredStatus(anchor.statusLabel) &&
+    anchor.workStageFacts?.paymentConfirmed && !anchor.needsStringingApplication &&
+    !hasPayment && !hasShipping && group.signals.every(({ level }) => level === "info") &&
+    group.items.every((item) => item === anchor || (
+      item.kind === "stringing_application" && isStringingCompletedStatus(item.statusLabel) &&
+      !item.shippingFollowupRequired && !item.paymentNeedsCheck
+    ))
+  ) return "monitoring";
+
+  return "routine";
+}
+
+const OPERATION_PRIORITY_RANK: Record<OperationPriority, number> = {
+  immediate: 0,
+  review: 1,
+  routine: 2,
+  monitoring: 3,
+};
+
+export function compareOperationPriority(a: AdminOperationsGroup, b: AdminOperationsGroup) {
+  const rank = OPERATION_PRIORITY_RANK[a.operationPriority ?? "routine"] -
+    OPERATION_PRIORITY_RANK[b.operationPriority ?? "routine"];
+  return rank || (Date.parse(b.createdAt ?? "") || 0) - (Date.parse(a.createdAt ?? "") || 0);
 }

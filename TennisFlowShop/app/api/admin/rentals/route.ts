@@ -1,4 +1,4 @@
-import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
+import { resolveAdminRentalWork } from "@/lib/admin/rental-work";
 import { NextResponse } from "next/server";
 import { classifyPortfolioDemoData } from "@/lib/portfolio-demo/data-kind.server";
 import { getVerifiedPortfolioDemoTourContext } from "@/lib/portfolio-demo/tour.server";
@@ -9,7 +9,6 @@ import { requireAdmin } from "@/lib/admin.guard";
 import { adminRentalQuickViews, type AdminRentalListItemDto, type AdminRentalsListResponseDto } from "@/types/admin/rentals";
 import { getRentalOverdueDays } from "@/app/features/rentals/utils/status";
 import { getLinkedRentalApplications } from "@/lib/admin/rental-stringing-flow.server";
-import { hasRentalStringingService, isRentalStringingComplete } from "@/lib/rental-stringing-flow";
 import {
   normalizeRentalAmountBreakdown,
   normalizeRentalPaymentMeta,
@@ -128,30 +127,16 @@ function parseIntParam(v: string | null, opts: { defaultValue: number; min: numb
 }
 
 function getRentalWork(doc: Document, now: Date, stringingStatus: string | null, linkConflict = false) {
-  const lifecycle = resolvePaymentLifecycle({ kind: "rental", record: doc }, now);
-  const state = lifecycle.paymentState;
+  const {
+    lifecycle, canceled, cancel, paid, paymentReview, payment, stringingBlocked,
+    awaitingHandover, handover, hasDeposit, deposit,
+  } = resolveAdminRentalWork(doc, now, stringingStatus, { linkConflict });
   const status = String(doc.status ?? "").trim().toLowerCase();
-  const canceled = ["canceled", "cancelled", "취소", "환불완료"].includes(status) ||
-    state === "canceled" || state === "refunded";
-  const cancel = ["requested", "요청"].includes(lifecycle.cancelRequestStatus ?? "");
-  const paid = state === "paid";
   const refundState = lifecycle.rentalDepositRefundStatus;
-  const depositReview = refundState === "checking";
-  const paymentReview = !depositReview && (lifecycle.needsPaymentCheck || state === "partial_cancel");
-  const payment = !cancel && (paymentReview ||
-    (!canceled && ["waiting", "transfer", "failed", "interrupted"].includes(state)));
-  const needsStringing = hasRentalStringingService(doc) || stringingStatus !== null;
-  const stringingBlocked = linkConflict || (needsStringing && !isRentalStringingComplete(stringingStatus));
   const out = status === "out" || status === "대여중";
   const returned = doc.status === "returned";
   const overdue = getRentalOverdueDays(status, doc.dueAt, now) !== null;
-  const awaitingHandover = doc.status === "paid" && paid && !cancel && !canceled && !doc.outAt;
-  const handover = awaitingHandover && !stringingBlocked;
-  const depositAmount = Math.floor(Number(doc.amount?.deposit));
-  const hasDeposit = Number.isFinite(depositAmount) && depositAmount > 0;
   const provider = String(doc.paymentInfo?.provider ?? "").trim().toLowerCase();
-  const depositPending = paid && !doc.depositRefundedAt && !refundState;
-  const deposit = !cancel && (depositReview || (returned && !canceled && hasDeposit && depositPending));
   const depositLabel = refundState === "completed" ? "환불 완료"
     : refundState === "checking" ? "환불 처리 결과 확인"
     : doc.depositRefundedAt ? "환불 기록 확인"

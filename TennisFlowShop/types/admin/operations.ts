@@ -100,9 +100,11 @@ export type AdminOperationItem = {
     stringingState?: "review" | "waiting" | "working" | "completed";
     inbound?: "provided" | "visit" | "selfShipTracked" | "unverified";
     dispatchPreparing?: boolean;
+    rentalAwaitingHandoff?: boolean;
     rentalHandoffPending?: boolean;
     rentalReturnDue?: boolean;
     depositRefundPending?: boolean;
+    depositRefundReview?: boolean;
     blocked?: boolean;
     cancelFollowup?: boolean;
   };
@@ -125,6 +127,8 @@ export type AdminOperationItem = {
   };
 };
 
+export type OperationPriority = "immediate" | "review" | "routine" | "monitoring";
+
 export type AdminOperationsGroup = {
   groupKey: string;
   anchorId: string;
@@ -137,6 +141,7 @@ export type AdminOperationsGroup = {
   linkedFlowStatusIssue?: LinkedFlowStatusIssue | null;
   groupReviewLevel?: AdminOperationReviewLevel;
   groupNeedsReview?: boolean;
+  operationPriority?: OperationPriority;
   groupQueueBucket?: "urgent" | "caution" | "pending" | "clean";
 };
 
@@ -206,7 +211,7 @@ export type AdminDailyOperationsSummaryResponse = {
 
 export type AdminOperationsKindFilter = AdminOperationKind | "all";
 export type AdminOperationsWarnFilter = "all" | "warn" | "caution" | "review" | "pending" | "clean";
-export type AdminOperationsWarnSort = "default" | "warn_first" | "safe_first";
+export type AdminOperationsWarnSort = "default" | "warn_first" | "safe_first" | "priority_first";
 export type OperationWorkStage =
   | "intakeReview"
   | "inboundCheck"
