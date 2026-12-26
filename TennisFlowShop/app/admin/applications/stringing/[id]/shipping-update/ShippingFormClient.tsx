@@ -10,10 +10,18 @@ import AsyncState from "@/components/system/AsyncState";
 import { Store, Truck } from "lucide-react";
 import ShippingForm from "@/app/admin/applications/stringing/[id]/shipping-update/shipping-form";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
-import { isVisitPickupOrder } from "@/lib/order-shipping";
+import Link from "next/link";
+import { orderShippingMethodLabel } from "@/lib/order-shipping";
+import { adminShippingConflictMessage, getAdminStringingShipping, isAdminStringingShippingClosed } from "@/app/features/stringing-applications/lib/admin-shipping";
 
 type Application = {
-  _id: string;
+  status?: string;
+  userConfirmedAt?: string | null;
+  orderId?: string | null;
+  rentalId?: string | null;
+  primaryLinkedSource?: "order" | "rental" | null;
+  linkedOrderSummary?: object | null;
+  linkedRentalSummary?: object | null;
   collectionMethod?: string;
   linkedOrderPickupMethod?: string | null;
   shippingInfo?: {
@@ -33,21 +41,6 @@ export interface Props {
   onSuccess?: () => void;
 }
 
-const isVisitContext = (app?: Application): boolean => {
-  const collection = String(app?.collectionMethod ?? app?.shippingInfo?.collectionMethod ?? "")
-    .trim()
-    .toLowerCase();
-  if (collection === "visit") return true;
-
-  const linkedPickup = String(app?.linkedOrderPickupMethod ?? "")
-    .trim()
-    .toLowerCase();
-  if (linkedPickup === "visit") return true;
-
-  const shippingMethod = app?.shippingInfo?.shippingMethod ?? app?.shippingInfo?.deliveryMethod;
-  return isVisitPickupOrder({ shippingMethod });
-};
-
 export default function ShippingFormClient({ applicationId, onSuccess }: Props) {
   const { data, error, isLoading, mutate } = useSWR<Application>(
     `/api/admin/applications/stringing/${applicationId}`,
@@ -61,34 +54,20 @@ export default function ShippingFormClient({ applicationId, onSuccess }: Props) 
   const shippingInfo = data?.shippingInfo ?? {};
   const invoice = shippingInfo.invoice ?? {};
 
-  // 기존 배송정보가 하나라도 있으면 "수정", 아무것도 없으면 "등록"
-  const rawMethod = shippingInfo.shippingMethod ?? shippingInfo.deliveryMethod ?? "";
-  const method = String(rawMethod).trim();
-  const date = String(shippingInfo.estimatedDate ?? "").trim();
-  const courier = String(invoice.courier ?? "").trim();
-  const tracking = String(invoice.trackingNumber ?? "").trim();
-  const isRegistered = Boolean(method || date || courier || tracking);
-
-  // stringing 배송 정보 화면도 주문과 동일한 공용 유틸로 방문 수령 여부를 판별한다.
-  const isVisitPickup = isVisitContext(data);
-  const pageTitle = data
-    ? isVisitPickup
-      ? isRegistered
-        ? "방문 수령 정보 수정"
-        : "방문 수령 정보 등록"
-      : isRegistered
-        ? "배송 정보 수정"
-        : "배송 정보 등록"
-    : "배송 정보 관리";
-  const pageDesc = data
-    ? isVisitPickup
-      ? isRegistered
-        ? "방문 수령 준비를 위한 예상 수령일 정보를 수정할 수 있습니다."
-        : "방문 수령 준비를 위한 예상 수령일 정보를 등록할 수 있습니다."
-      : isRegistered
-        ? "배송 방법과 예상 수령일을 수정할 수 있습니다."
-        : "배송 방법과 예상 수령일을 등록할 수 있습니다."
-    : "신청 정보를 확인하고 배송 정보를 관리할 수 있습니다.";
+  const { rawMethod, isVisitPickup, hasConflict, actionLabel } = getAdminStringingShipping(data);
+  const isLinked = Boolean(data?.orderId || data?.rentalId || data?.primaryLinkedSource ||
+    data?.linkedOrderSummary || data?.linkedRentalSummary);
+  const readOnlyReason = hasConflict
+    ? adminShippingConflictMessage
+    : data && isAdminStringingShippingClosed(data)
+      ? "종료된 신청의 배송·수령 기록은 상세 화면에서 확인할 수 있습니다."
+      : isLinked
+        ? "연결된 주문 또는 대여에서 배송·수령 정보를 확인해 주세요."
+        : null;
+  const pageTitle = readOnlyReason ? "배송·수령 정보 확인" : data ? actionLabel : "배송 정보 관리";
+  const pageDesc = readOnlyReason ?? (isVisitPickup
+    ? "방문 수령 준비를 위한 예상 수령일을 관리합니다."
+    : "배송 방법과 예상 수령일을 관리합니다.");
 
   const isInitialLoading = isLoading && !data;
 
@@ -129,6 +108,26 @@ export default function ShippingFormClient({ applicationId, onSuccess }: Props) 
               void mutate();
             }}
           />
+        ) : readOnlyReason ? (
+          <Card>
+            <CardContent className="space-y-2 p-6 text-sm">
+              {hasConflict && (
+                <dl className="grid grid-cols-2 gap-2">
+                  <dt>저장된 배송 방식</dt>
+                  <dd>{rawMethod ? orderShippingMethodLabel(rawMethod) : "-"}</dd>
+                  <dt>예상 수령일</dt>
+                  <dd>{shippingInfo.estimatedDate || "-"}</dd>
+                  <dt>택배사</dt>
+                  <dd>{invoice.courier || "-"}</dd>
+                  <dt>운송장 번호</dt>
+                  <dd>{invoice.trackingNumber || "-"}</dd>
+                </dl>
+              )}
+              <Link className="underline underline-offset-4" href={`/admin/applications/stringing/${applicationId}`}>
+                신청 상세 보기
+              </Link>
+            </CardContent>
+          </Card>
         ) : (
           <ShippingForm
             applicationId={applicationId}
