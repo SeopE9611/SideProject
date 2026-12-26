@@ -8,6 +8,11 @@ const linking = compileTsModule("lib/admin/rental-stringing-flow.server.ts");
 const flowStatus = compileTsModule("lib/status/flow-status.ts");
 const status = compileTsModule("app/features/rentals/utils/status.ts");
 const stringing = compileTsModule("lib/rental-stringing-flow.ts", { "@/lib/status/flow-status": flowStatus });
+const rentalWork = compileTsModule("lib/admin/rental-work.ts", {
+  "@/lib/payments/payment-lifecycle-view": { resolvePaymentLifecycle: ({ record }) => record.lifecycle },
+  "@/lib/rental-stringing-flow": stringing,
+  "@/lib/status/flow-status": flowStatus,
+});
 
 const equalId = (left, right) =>
   typeof left === typeof right && String(left) === String(right);
@@ -61,10 +66,9 @@ function loadList(rentals, applications = []) {
     "@/lib/admin.guard": { requireAdmin: async () => ({ ok: true, db }) },
     "@/lib/portfolio-demo/tour.server": { getVerifiedPortfolioDemoTourContext: async () => null },
     "@/lib/portfolio-demo/data-kind.server": { classifyPortfolioDemoData: () => null },
-    "@/lib/payments/payment-lifecycle-view": { resolvePaymentLifecycle: ({ record }) => record.lifecycle },
+    "@/lib/admin/rental-work": rentalWork,
     "@/types/admin/rentals": types,
     "@/lib/admin/rental-stringing-flow.server": linking,
-    "@/lib/rental-stringing-flow": stringing,
     "@/app/features/rentals/utils/status": status,
     "@/lib/admin-ops-normalize": {
       normalizeRentalAmountBreakdown: (record) => record.amount,
@@ -82,7 +86,13 @@ function loadList(rentals, applications = []) {
 const id = (number) => new ObjectId(number.toString(16).padStart(24, "0"));
 const rental = (number, status, paymentState, extra = {}, lifecycle = {}) => ({
   _id: id(number), status, amount: { deposit: 5000 }, ...extra,
-  lifecycle: { paymentState, needsPaymentCheck: paymentState === "checking", ...lifecycle },
+  lifecycle: {
+    paymentState,
+    needsPaymentCheck: paymentState === "checking",
+    rentalDeposit: null,
+    rentalDepositRefundStatus: null,
+    ...lifecycle,
+  },
 });
 
 test("인도 배치는 명시 ID와 양방향 연결을 확인하고 일치 건만 페이지에 남긴다", async () => {
