@@ -89,6 +89,9 @@ const config: Config = {
         "bp-3xl": "1800px",
         "bp-sm-only": { min: "576px", max: "767px" },
         "bp-md-only": { min: "768px", max: "1199px" },
+        "admin-sm": "701px",
+        "admin-md": "1001px",
+        "admin-lg": "1201px",
       },
       colors: {
         border: "hsl(var(--border))",

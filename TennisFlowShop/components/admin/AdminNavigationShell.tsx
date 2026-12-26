@@ -48,7 +48,7 @@ export default function AdminNavigationShell({
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
-    const desktop = window.matchMedia("(min-width: 1280px)");
+    const desktop = window.matchMedia("(min-width: 701px)");
     const closeOnDesktop = () => {
       if (desktop.matches) setMobileMenuOpen(false);
     };
@@ -78,14 +78,14 @@ export default function AdminNavigationShell({
         currentHref={currentItem?.href}
       />
       <div className="min-w-0 flex-1">
-        <header className="flex min-h-16 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border bg-card px-3 py-2 sm:px-5 xl:px-7">
+        <header className="flex min-h-[60px] flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border bg-card px-3 py-2 admin-sm:sticky admin-sm:top-0 admin-sm:z-30 admin-sm:px-[18px] admin-md:min-h-[65px] admin-md:px-[22px] admin-lg:px-7">
           <div className="flex min-w-0 items-center gap-2">
             <Dialog open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
               <DialogTrigger asChild>
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="size-11 shrink-0 xl:hidden"
+                  className="size-11 shrink-0 admin-sm:hidden"
                   aria-label="관리자 메뉴 열기"
                 >
                   <Menu className="size-5" aria-hidden="true" />
@@ -95,7 +95,7 @@ export default function AdminNavigationShell({
                 className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 border-0 bg-[var(--admin-nav)] p-0 text-[var(--admin-nav-text)] sm:max-w-sm [&>button]:focus:ring-[var(--admin-brand)]"
                 aria-describedby={undefined}
               >
-                <DialogTitle className="py-5 pl-5 pr-16 text-white">
+                <DialogTitle className="py-5 pl-5 pr-16 text-[var(--admin-nav-heading)]">
                   도깨비테니스<span className="sr-only"> 관리자 메뉴</span>
                 </DialogTitle>
                 <AdminSidebarMenu
@@ -115,15 +115,20 @@ export default function AdminNavigationShell({
               <span className="font-semibold">{currentItem?.title ?? "운영 관리"}</span>
             </div>
           </div>
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 text-sm sm:ml-auto">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-[13px] admin-md:gap-3.5">
             <ThemeToggle />
-            <span className="max-w-40 truncate px-2 text-muted-foreground" title={accountLabel}>
-              {accountName || accountLabel}
-            </span>
+            <div className="flex min-w-0 items-center gap-2" title={accountLabel}>
+              <span className="grid size-[31px] shrink-0 place-items-center rounded-full bg-[var(--admin-account)] font-extrabold text-[var(--admin-account-ink)]" aria-hidden="true">
+                {Array.from(accountName || accountLabel)[0]}
+              </span>
+              <span className="sr-only text-muted-foreground admin-sm:not-sr-only admin-sm:max-w-32 admin-sm:truncate">
+                {accountName || accountLabel}
+              </span>
+            </div>
             {storeAction}
           </div>
         </header>
-        <div className="mx-auto w-full min-w-0 max-w-[1600px] px-3 pb-8 pt-4 sm:px-5 sm:pt-5 xl:px-7 xl:pt-6">
+        <div className="mx-auto w-full min-w-0 max-w-[1600px] px-3 pb-9 pt-[17px] admin-sm:px-[18px] admin-sm:pt-5 admin-md:px-[22px] admin-md:pt-[22px] admin-lg:px-7 admin-lg:pb-10 admin-lg:pt-[26px]">
           {children}
         </div>
       </div>

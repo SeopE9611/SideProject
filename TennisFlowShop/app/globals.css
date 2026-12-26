@@ -277,19 +277,29 @@ html:has([data-admin-layout]) {
   --admin-nav-text: #B5C6BA;
   --admin-nav-active: #D2EDAA;
   --admin-nav-active-text: #243B23;
+  --admin-nav-heading: #EFF7F0;
+  --admin-nav-label: #96AC9D;
+  --admin-nav-hover: #30463A;
+  --admin-nav-hover-text: var(--admin-nav-heading);
+  --admin-nav-count: #FFFFFF12;
+  --admin-nav-active-count: #2B4C2520;
   --admin-brand: #B5E553;
+  --admin-brand-ink: #20321B;
+  --admin-account: #E4EDDF;
+  --admin-account-ink: #365A39;
+  --admin-card-shadow: 0 1px 2px #13241B08;
 }
 
 html.dark:has([data-admin-layout]) {
-  --background: 146.67 17.65% 10%; /* #151E19 */
-  --foreground: 135 19.05% 91.76%; /* #E6EEE8 */
-  --card: 143.08 17.81% 14.31%; /* #1E2B23 */
+  --background: 150.00 17.86% 10.98%; /* #17211C */
+  --foreground: 128.57 24.14% 94.31%; /* #EDF4EE */
+  --card: 143.08 16.88% 15.10%; /* #202D25 */
   --muted: 150 16.67% 18.82%; /* #283830 */
-  --muted-foreground: 141.18 10.97% 69.61%; /* #A9BAAF */
-  --border: 142.11 13.67% 27.25%; /* #3C4F43 */
-  --primary: 146.36 37.93% 65.88%; /* #87C9A4 */
+  --muted-foreground: 131.25 11.43% 72.55%; /* #B1C1B4 */
+  --border: 137.65 12.59% 26.47%; /* #3B4C40 */
+  --primary: 142.50 34.78% 63.92%; /* #83C39B */
   --primary-hover: 145.09 44% 75.49%; /* #A5DCBC */
-  --primary-foreground: 145.26 32.2% 11.57%; /* #14271C */
+  --primary-foreground: 144.00 31.25% 12.55%; /* #162A1E */
   --destructive: 3.96 80.3% 74.12%; /* #F28F88 */
   --destructive-foreground: 10.91 40.74% 10.59%; /* #261410 */
   --warning: 33.5 82.19% 71.37%; /* #F2BD7A */
@@ -298,6 +308,10 @@ html.dark:has([data-admin-layout]) {
   --ring: 146.36 37.93% 65.88%; /* #87C9A4 */
   --warning-foreground: var(--background);
   --success-foreground: var(--background);
+  --admin-nav: #101B15;
+  --admin-account: #304E3B;
+  --admin-account-ink: var(--admin-nav-heading);
+  --admin-card-shadow: 0 0 transparent;
 }
 
 @layer components {
@@ -310,9 +324,9 @@ html.dark:has([data-admin-layout]) {
     background-color: hsl(var(--primary-hover));
   }
 
-  html:has([data-admin-layout]) [data-admin-card] {
-    --tw-shadow: 0 0 #0000;
-    --tw-shadow-colored: 0 0 #0000;
+  html:has([data-admin-layout]) [data-admin-card]:not([data-admin-card="ghost"]) {
+    --tw-shadow: var(--admin-card-shadow);
+    --tw-shadow-colored: var(--admin-card-shadow);
   }
 }
 

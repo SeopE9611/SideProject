@@ -6,7 +6,6 @@ import { ADMIN_SIDEBAR_PREFERENCE } from "@/lib/admin-nav";
 import { cn } from "@/lib/utils";
 import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
-import { MdSportsTennis } from "react-icons/md";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type BadgeCounts = Partial<Record<SidebarBadgeKey, number>>;
@@ -31,11 +30,11 @@ export function AdminSidebarMenu({ badgeCounts, currentHref, collapsed = false, 
       <nav
         ref={menu}
         aria-label="관리자 메뉴"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-3 pb-4"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-2.5 pb-4 admin-md:px-3.5"
       >
         {SIDEBAR_SECTIONS.map((section, index) => {
           const links = (
-            <ul className="space-y-0.5">
+            <ul className="space-y-1">
               {section.items.map((item) => {
                 const Icon = item.icon;
                 const active = currentHref === item.href;
@@ -52,8 +51,8 @@ export function AdminSidebarMenu({ badgeCounts, currentHref, collapsed = false, 
                     className={cn(
                       "flex min-h-[42px] items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--admin-brand)]",
                       active
-                        ? "bg-[var(--admin-nav-active)] font-semibold text-[var(--admin-nav-active-text)]"
-                        : "hover:bg-white/10 hover:text-white",
+                        ? "bg-[var(--admin-nav-active)] font-extrabold text-[var(--admin-nav-active-text)]"
+                        : "hover:bg-[var(--admin-nav-hover)] hover:text-[var(--admin-nav-hover-text)]",
                       collapsed && "justify-center",
                     )}
                   >
@@ -64,8 +63,8 @@ export function AdminSidebarMenu({ badgeCounts, currentHref, collapsed = false, 
                     {countDescription && (
                       <span
                         className={cn(
-                          "shrink-0 rounded px-1.5 py-0.5 text-xs font-medium tabular-nums",
-                          active ? "bg-black/10" : "bg-white/10",
+                          "shrink-0 rounded-[5px] px-[7px] py-px text-xs font-medium tabular-nums",
+                          active ? "bg-[var(--admin-nav-active-count)]" : "bg-[var(--admin-nav-count)]",
                           collapsed && "sr-only",
                         )}
                         title={countDescription}
@@ -98,11 +97,11 @@ export function AdminSidebarMenu({ badgeCounts, currentHref, collapsed = false, 
           return (
             <div key={section.label} className={cn(index > 0 && "mt-1")}>
               {index === 1 && !collapsed && (
-                <p className="mb-1 mt-5 px-2.5 text-xs font-semibold">기타 관리</p>
+                <p className="mb-2 mt-[18px] px-2.5 text-[11px] font-bold tracking-wide text-[var(--admin-nav-label)]">기타 관리</p>
               )}
               {section.collapsible && !collapsed ? (
                 <details className="group">
-                  <summary className="flex min-h-[42px] cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-2.5 text-sm font-medium hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--admin-brand)] [&::-webkit-details-marker]:hidden">
+                  <summary className="flex min-h-[42px] cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-2.5 text-sm font-semibold hover:bg-[var(--admin-nav-hover)] group-open:text-[var(--admin-nav-heading)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--admin-brand)] [&::-webkit-details-marker]:hidden">
                     {section.label}
                     <ChevronDown className="size-4 shrink-0 group-open:rotate-180" aria-hidden="true" />
                   </summary>
@@ -110,7 +109,7 @@ export function AdminSidebarMenu({ badgeCounts, currentHref, collapsed = false, 
                 </details>
               ) : (
                 <>
-                  <p className={cn("mb-2 px-2.5 text-xs font-semibold", collapsed && "sr-only")}>
+                  <p className={cn("mb-2 px-2.5 text-[11px] font-bold tracking-wide text-[var(--admin-nav-label)]", collapsed && "sr-only")}>
                     {section.label}
                   </p>
                   {links}
@@ -158,29 +157,34 @@ export default function AdminSidebar({ initialCollapsed, badgeCounts = {}, curre
   return (
     <aside
       className={cn(
-        "sticky top-0 hidden h-dvh shrink-0 flex-col self-start bg-[var(--admin-nav)] text-[var(--admin-nav-text)] xl:flex",
-        collapsed ? "w-16" : "w-[228px]",
+        "sticky top-0 hidden h-dvh shrink-0 flex-col self-start bg-[var(--admin-nav)] text-[var(--admin-nav-text)] admin-sm:flex",
+        collapsed ? "w-16" : "w-[180px] admin-md:w-[196px] admin-lg:w-[228px]",
       )}
     >
       <div
         className={cn(
-          "mb-3 flex min-h-16 shrink-0 items-center gap-2 px-3",
+          "mb-4 flex min-h-16 shrink-0 items-center gap-1 px-2 pt-3 admin-lg:px-4",
           collapsed && "justify-center",
         )}
       >
         {!collapsed && (
           <Link
             href="/admin/dashboard"
-            className="mr-auto flex items-center gap-2 rounded-lg text-[15px] font-bold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-brand)]"
+            className="mr-auto flex items-center gap-1.5 rounded-lg text-[15px] admin-lg:gap-2.5 font-extrabold tracking-tight admin-lg:text-[17px] text-[var(--admin-nav-heading)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-brand)]"
           >
-            <MdSportsTennis className="size-6 shrink-0 text-[var(--admin-brand)]" aria-hidden="true" />
+            <span
+              className="grid size-[34px] shrink-0 place-items-center rounded-[10px] bg-[var(--admin-brand)] text-[21px] font-black text-[var(--admin-brand-ink)]"
+              aria-hidden="true"
+            >
+              D
+            </span>
             도깨비테니스
           </Link>
         )}
         <button
           type="button"
           onClick={toggleCollapsed}
-          className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-brand)]"
+          className="inline-flex size-7 shrink-0 admin-lg:size-8 items-center justify-center rounded-lg hover:bg-[var(--admin-nav-hover)] hover:text-[var(--admin-nav-hover-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-brand)]"
           aria-label={collapsed ? "사이드바 펼치기" : "사이드바 접기"}
           aria-expanded={!collapsed}
         >
