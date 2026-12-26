@@ -7,6 +7,7 @@ import { OrderStatusFilter } from "@/app/features/orders/components/order-filter
 import { OrderTypeFilter } from "@/app/features/orders/components/order-filters/OrderTypeFilter";
 import { PaymentStatusFilter } from "@/app/features/orders/components/order-filters/PaymentStatusFilter";
 import { ShippingStatusFilter } from "@/app/features/orders/components/order-filters/ShippingStatusFilter";
+import { getAdminStringingShipping } from "@/app/features/stringing-applications/lib/admin-shipping";
 import { useOrderStore } from "@/app/store/orderStore";
 import { useStringingStore } from "@/app/store/stringingStore";
 import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
@@ -40,10 +41,13 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { getAdminOrderPaymentState } from "@/lib/admin/order-payment-display";
 import { inferNextActionForOperationItem } from "@/lib/admin/next-action-guidance";
+import { labelOrderStatus } from "@/lib/admin/status-labels";
 import { getShippingMethodBadge, getTrackingBadge } from "@/lib/badge-style";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import { swrTransientRetryConfig } from "@/lib/fetchers/swrRetryPolicy";
 import {
+  canConfirmOrderByStatus,
+  getOrderFulfillmentMethod,
   getOrderStatusLabelForDisplay,
   hasAnyRegisteredFulfillmentField,
   isVisitPickupOrder,
@@ -52,7 +56,6 @@ import { isCancelFinalizedOrderStatus, needsOrderCancelFinalization } from "@/li
 import { getPaymentDisplaySummary } from "@/lib/payments/payment-display";
 import { shortenId } from "@/lib/shorten";
 import {
-  isOrderDeliveredStatus,
   isOrderTerminalStatus,
   isStringingCanceledStatus,
   isStringingCompletedStatus,
@@ -309,7 +312,7 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
   const quickViews = [
     { key: "all", label: "전체", href: isStringing ? null : ORDERS_HREF, selected: typeFilter === (isStringing ? "서비스" : "all") &&
       statusFilter === "all" && paymentFilter === "all" && shippingFilter === "all" && cancelFilter === "all" },
-    { key: "payment", label: "결제 확인 · 대기", selected: typeFilter === "all" &&
+    { key: "payment", label: "결제대기", selected: typeFilter === "all" &&
       statusFilter === "all" && paymentFilter === "결제대기" && shippingFilter === "all" && cancelFilter === "all" },
     { key: "cancel", label: "취소 요청", href: `${ORDERS_HREF}?preset=cancelRequests`, selected: typeFilter === "all" &&
       statusFilter === "all" && paymentFilter === "all" && shippingFilter === "all" && cancelFilter === "requested" },
@@ -876,6 +879,39 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
                     )
                   : paymentState.needsCheck;
 
+                const orderStatus = labelOrderStatus(order.paymentLifecycle?.businessStatus ?? order.status);
+                const isOrderFulfillmentComplete = !isApplication &&
+                  canConfirmOrderByStatus(orderStatus, order.shippingInfo);
+                const isShippingComplete = isOrderFulfillmentComplete ||
+                  (isLinkedProductOrder && linkedStatusLabel === "반송완료");
+                const paymentConfirmed = order.paymentLifecycle
+                  ? lifecyclePaymentState === "paid" || lifecyclePaymentState === "package_applied"
+                  : paymentState.kind === "paid" || paymentState.kind === "not_required";
+                const applicationStatus = isApplication ? statusLabel : linkedStatusLabel;
+                const isStringingWorkComplete = isStringingCompletedStatus(applicationStatus) || applicationStatus === "완료";
+
+                // 신청서의 매장 발송 정보(invoice)만 보고, 고객 자가 발송 운송장으로 반송 등록 여부를 추정하지 않는다.
+                const returnApplication = isApplication ? order : linkedApplication;
+                let missingTrackingAction: string | null = null;
+                if (paymentConfirmed && !requiresPaymentCheck && !urgentAction && !isTerminal && !isShippingComplete) {
+                  if ((isApplication || isLinkedProductOrder) && returnApplication && isStringingWorkComplete &&
+                    (isApplication || orderStatus !== "배송중")) {
+                    const stringingShipping = getAdminStringingShipping({
+                      ...returnApplication,
+                      linkedOrderPickupMethod: getOrderFulfillmentMethod(
+                        (isApplication ? anchorOrder : order)?.shippingInfo,
+                      ),
+                    });
+                    if (stringingShipping.method === "courier" && !stringingShipping.isVisitPickup &&
+                      !returnApplication.shippingInfo?.invoice?.trackingNumber?.trim()) {
+                      missingTrackingAction = "반송 운송장 등록 필요";
+                    }
+                  } else if (!isApplication && !isLinkedProductOrder && !needsStringingApplication &&
+                    orderStatus === "배송준비중" && trackingLabel === "미등록") {
+                    missingTrackingAction = "배송 운송장 등록 필요";
+                  }
+                }
+
                 let nextAction: string;
                 if (urgentAction) {
                   nextAction = urgentAction;
@@ -889,13 +925,16 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
                     : lifecyclePaymentState === "failed"
                       ? "결제 실패 확인"
                       : paymentState.actionLabel ?? "결제 상태 확인 필요";
-                } else if (!isApplication && isOrderDeliveredStatus(order.status)) {
+                } else if (isOrderFulfillmentComplete) {
                   nextAction = "구매확정/환불 요청 여부 모니터링";
                 } else if (needsStringingApplication) {
                   nextAction = "교체 신청서 접수 여부 확인";
+                } else if (missingTrackingAction) {
+                  nextAction = missingTrackingAction;
                 } else if (isApplication || isLinkedProductOrder) {
-                  const applicationStatus = isApplication ? statusLabel : linkedStatusLabel;
-                  if (isStringingCompletedStatus(applicationStatus) || applicationStatus === "완료") {
+                  if (isShippingComplete) {
+                    nextAction = "신청 상세에서 반송 완료 기록 확인";
+                  } else if (isStringingWorkComplete) {
                     nextAction = "신청 상세에서 배송·반송 또는 수령 상태 확인";
                   } else if (applicationStatus === "작업 중") {
                     nextAction = "신청 상세에서 교체 작업 완료 여부 확인";
@@ -903,8 +942,6 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
                     // 목록 응답의 운송장 정보로는 실제 입고나 방문 접수를 확정할 수 없다.
                     nextAction = "신청 상세에서 입고·방문 접수 및 작업 상태 확인";
                   }
-                } else if (trackingLabel === "미등록") {
-                  nextAction = "배송 정보 미등록";
                 } else if (paymentState.kind === "not_required") {
                   nextAction = "배송·수령 상태 확인";
                 } else {
@@ -918,7 +955,8 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
                   }).nextAction;
                 }
 
-                const canUpdateShipping = !readOnly && !isTerminal && !cancelProcessing && !needsCancelFinalization;
+                const canUpdateShipping = !readOnly && !isTerminal && !isShippingComplete &&
+                  !cancelProcessing && !needsCancelFinalization;
                 const showPaymentSync = !readOnly && !isTerminal && canSyncNicePayment(order);
                 const showRowActions = canUpdateShipping || showPaymentSync || Boolean(linkedDocumentHref);
 
@@ -1009,13 +1047,10 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
                         <p className={cn(
                           adminTypography.tableSecondary,
                           "[overflow-wrap:anywhere]",
-                          urgentAction && adminDataTable.dangerText,
+                          urgentAction ? adminDataTable.dangerText : missingTrackingAction && adminDataTable.attentionText,
                         )}>
                           {nextAction}
                         </p>
-                      )}
-                      {!isTerminal && !urgentAction && trackingLabel === "미등록" && nextAction !== "배송 정보 미등록" && (
-                        <p className={adminDataTable.attentionText}>운송장 미등록</p>
                       )}
                     </AdminListCell>
 
