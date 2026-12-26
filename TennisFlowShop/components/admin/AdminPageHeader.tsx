@@ -18,7 +18,7 @@ const headerStyles = {
   default: "mb-4 py-1",
   compact: "mb-3 py-0.5",
   detail: "mb-4 rounded-xl border border-border bg-card p-4",
-  form: "mb-4 rounded-xl border border-border bg-card px-4 py-3",
+  form: "mb-4 rounded-xl border border-border bg-card p-4",
 } as const;
 
 export default function AdminPageHeader({
@@ -47,14 +47,14 @@ export default function AdminPageHeader({
         <div className="min-w-0">
           <h1 className={adminTypography.pageTitle}>{title}</h1>
           {description && (
-            <p className={cn(adminTypography.body, "mt-1 text-foreground/85")}>{description}</p>
+            <p className={cn(adminTypography.body, "mt-1 text-muted-foreground")}>{description}</p>
           )}
 
           {(scope || helperText) && (
             <div
               className={cn("mt-1.5 flex flex-wrap items-center gap-1.5", adminTypography.caption)}
             >
-              {scope ? <span className="font-medium text-foreground/85 [overflow-wrap:anywhere]">{scope}</span> : null}
+              {scope ? <span className="font-medium text-foreground [overflow-wrap:anywhere]">{scope}</span> : null}
               {scope && helperText ? <span aria-hidden="true">·</span> : null}
               {helperText ? <span className="[overflow-wrap:anywhere]">{helperText}</span> : null}
             </div>

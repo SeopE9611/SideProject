@@ -1,20 +1,22 @@
 export const ADMIN_SIDEBAR_PREFERENCE = "admin.sidebar.collapsed";
 
-export function isAdminNavActive(pathname: string, href: string): boolean {
+export const ADMIN_STRINGING_HREF = "/admin/orders?preset=stringing";
+
+export function isAdminNavActive(pathname: string, href: string, preset?: string | null): boolean {
   const path = pathname || "";
 
   if (href === "/admin/dashboard") {
     return path === "/admin" || path === "/admin/dashboard" || path.startsWith("/admin/dashboard/");
   }
 
-  if (path === href) return true;
+  const isStringingList = path === "/admin/orders" && preset === "stringing";
 
-  if (
-    href === "/admin/orders" &&
-    /^\/admin\/applications\/stringing(?:\/|$)/.test(path)
-  ) {
-    return true;
+  if (href === ADMIN_STRINGING_HREF) {
+    return isStringingList || /^\/admin\/applications\/stringing(?:\/|$)/.test(path);
   }
+
+  if (href === "/admin/orders" && isStringingList) return false;
+  if (path === href) return true;
 
   const withSlash = href.endsWith("/") ? href : `${href}/`;
   const under = path.startsWith(withSlash);
