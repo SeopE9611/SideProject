@@ -86,11 +86,12 @@ import { bankLabelMap, stringColorLabel } from "@/lib/constants";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import { AdminFetchError, adminMutator } from "@/lib/admin/adminFetcher";
 import { formatGaugeLabel } from "@/lib/formatGaugeLabel";
-import { hasAnyRegisteredFulfillmentField, normalizeOrderShippingMethod } from "@/lib/order-shipping";
+import { normalizeOrderShippingMethod } from "@/lib/order-shipping";
+import { adminShippingConflictMessage, getAdminStringingShipping, isAdminStringingShippingClosed } from "@/app/features/stringing-applications/lib/admin-shipping";
 import { getStringingPaymentMethodDisplayLabel } from "@/lib/payments/stringing-payment-method-display";
 import { getCourierDisplayName } from "@/lib/shipping/courier-map";
 import { inferNextActionForOperationItem } from "@/lib/admin/next-action-guidance";
-import { isOrderRefundedStatus, isStringingCanceledStatus, isStringingCompletedStatus } from "@/lib/status/flow-status";
+import { isStringingCompletedStatus } from "@/lib/status/flow-status";
 import { getCommonApplicationStatusLabel, getCommonOrderStatusLabel, getCommonPaymentStatusLabel } from "@/lib/status-labels/base";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -260,6 +261,7 @@ function StringingDetailShell({ isAdmin, children }: { isAdmin: boolean; childre
 }
 
 interface ApplicationDetail {
+  collectionMethod?: string | null;
   portfolioDemoDataKind?: import("@/types/portfolio-demo").PortfolioDemoDataKind | null;
   id: string;
   userConfirmedAt?: string | null;
@@ -1475,9 +1477,7 @@ export default function StringingApplicationDetailClient({
     Boolean(shippingMethod) || Boolean(invoice?.trackingNumber) || Boolean(invoice?.shippedAt);
 
   const adminWorkStatus = getCommonApplicationStatusLabel(data.status) ?? data.status;
-  const isAdminApplicationClosed =
-    isCancelled || isStringingCanceledStatus(data.status) || isOrderRefundedStatus(data.status) ||
-    data.status === "반송완료" || Boolean(data.userConfirmedAt);
+  const isAdminApplicationClosed = isAdminStringingShippingClosed(data);
   const adminPaymentReview = Boolean(data.workPaymentCheckRequired || data.paymentLifecycle?.needsPaymentCheck);
   const isAdminCancelProcessing = [data.status, data.paymentLifecycle?.cancelRequestStatus].some(
     (status) => status === "취소처리중" || getCommonOrderStatusLabel(status) === "취소처리중" ||
@@ -1491,18 +1491,15 @@ export default function StringingApplicationDetailClient({
         ? "결제 결과 확인 필요"
         : "패키지 이용"
     : paymentStatusLabel;
-  const adminShippingMethod = shippingMethod ?? data.shippingInfo?.deliveryMethod;
-  const adminFulfillmentMethod = normalizeOrderShippingMethod(adminShippingMethod);
-  const hasRegisteredAdminShipping = hasAnyRegisteredFulfillmentField({
-    ...data.shippingInfo,
-    shippingMethod: adminShippingMethod,
-  });
-  const adminShippingActionLabel = adminFulfillmentMethod === "visit"
-    ? hasRegisteredAdminShipping ? "방문 수령 정보 수정" : "방문 수령 정보 등록"
-    : adminFulfillmentMethod === "courier" && !invoice?.trackingNumber?.trim()
-      ? "운송장 등록"
-      : hasRegisteredAdminShipping ? "배송 정보 수정" : "배송 정보 등록";
-  const canShowAdminShippingAction = !readOnly && !isLinkedApplication && !isAdminApplicationClosed;
+  const {
+    rawMethod: adminShippingMethod,
+    method: adminFulfillmentMethod,
+    isRegistered: hasRegisteredAdminShipping,
+    hasConflict: hasAdminShippingConflict,
+    actionLabel: adminShippingActionLabel,
+  } = getAdminStringingShipping({ ...data, linkedOrderPickupMethod });
+  const canShowAdminShippingAction =
+    !readOnly && !isLinkedApplication && !isAdminApplicationClosed && !hasAdminShippingConflict;
   const nextActionGuide: AdminNextActionGuide = (() => {
     if (isAdminCancelProcessing) {
       return {
@@ -3779,9 +3776,12 @@ export default function StringingApplicationDetailClient({
                       <p className="text-ui-body-sm font-semibold text-foreground">
                         완성 라켓 배송·수령 정보
                       </p>
+                      {hasAdminShippingConflict && (
+                        <p className="mt-2 text-sm text-warning">{adminShippingConflictMessage}</p>
+                      )}
                       {hasRegisteredAdminShipping || invoice?.shippedAt ? (
                         <div className="mt-2 space-y-1 text-ui-body-sm text-foreground">
-                          {adminFulfillmentMethod === "courier" && invoice?.trackingNumber ? (
+                          {(adminFulfillmentMethod === "courier" || hasAdminShippingConflict) && invoice?.trackingNumber ? (
                             <>
                               <p>택배사: {getCourierLabel(invoice.courier)}</p>
                               <p>
@@ -3822,7 +3822,7 @@ export default function StringingApplicationDetailClient({
                                   : "-"}
                               </p>
                               <p className="text-ui-label text-foreground/75">
-                                {isAdminApplicationClosed
+                                {isAdminApplicationClosed || hasAdminShippingConflict
                                   ? null
                                   : adminFulfillmentMethod === "visit"
                                     ? data.shippingInfo?.estimatedDate ? null : "방문 수령 예정일 미등록"
@@ -3837,7 +3837,11 @@ export default function StringingApplicationDetailClient({
                         </div>
                       ) : (
                         <AdminInlineEmpty className="mt-2">
-                          {isAdminApplicationClosed ? "등록된 배송·수령 기록 없음" : "완성 라켓 배송·수령 정보 미등록"}
+                          {isAdminApplicationClosed
+                            ? "등록된 배송·수령 기록 없음"
+                            : adminFulfillmentMethod === "visit"
+                              ? "방문 수령 정보 미등록"
+                              : "완성 라켓 배송·수령 정보 미등록"}
                         </AdminInlineEmpty>
                       )}
                     </div>
