@@ -25,6 +25,7 @@ export const coreContractFiles = [
   "admin-community-reports-status.contract.test.mjs",
   "admin-mutation-authz.contract.test.mjs",
   "admin-points-history.contract.test.mjs",
+  "admin-rental-list-work.contract.test.mjs",
   "apps-in-toss-toss-pay-contract.test.mjs",
   "apps-in-toss-activity.contract.test.mjs",
   "apps-in-toss-live-readiness.contract.test.mjs",
