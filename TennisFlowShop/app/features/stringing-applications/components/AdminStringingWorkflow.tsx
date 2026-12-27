@@ -1,0 +1,178 @@
+"use client";
+
+import { useRef, useState, type MouseEventHandler, type ReactNode } from "react";
+import Link from "next/link";
+import { Check, ChevronRight, LoaderCircle } from "lucide-react";
+import { requestApplicationStatusChange } from "./ApplicationStatusSelect";
+import { adminTypography } from "@/components/admin/admin-typography";
+import { Button } from "@/components/ui/button";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { APPLICATION_STATUSES, type ApplicationStatus } from "@/lib/application-status";
+import { showErrorToast, showSuccessToast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
+
+type WorkflowGuide = {
+  title: string;
+  description: string;
+  tone: string;
+  actionHref?: string;
+  actionLabel?: string;
+};
+
+export default function AdminStringingWorkflow({
+  applicationId, status, statusLabel, paymentBadge, canChange, workflowClosed, guide,
+  nextGuide, nextActionAllowed, fulfillmentLabel, onSectionLink, onSaved,
+}: {
+  applicationId: string;
+  status: string;
+  statusLabel: string;
+  paymentBadge: ReactNode;
+  canChange: boolean;
+  workflowClosed: boolean;
+  guide: WorkflowGuide;
+  nextGuide: WorkflowGuide;
+  nextActionAllowed: boolean;
+  fulfillmentLabel: string;
+  onSectionLink: MouseEventHandler<HTMLAnchorElement>;
+  onSaved: (status: ApplicationStatus) => Promise<boolean>;
+}) {
+  const active = APPLICATION_STATUSES.findIndex((step) => step === status);
+  const next = active >= 0 ? APPLICATION_STATUSES[active + 1] : undefined;
+  const [dialog, setDialog] = useState<{ mode: "next" | "correct"; before: string } | null>(null);
+  const [selected, setSelected] = useState<ApplicationStatus>();
+  const [pending, setPending] = useState(false);
+  const [reloadRequired, setReloadRequired] = useState(false);
+  const [error, setError] = useState<string>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const saving = useRef(false);
+  const canRunNext = !!next && canChange && nextActionAllowed && !reloadRequired;
+  const action = canRunNext ? nextGuide : guide;
+  const target = dialog?.mode === "next" ? next : selected;
+  const block = dialog && (!canChange || dialog.before !== status || (dialog.mode === "next" && !nextActionAllowed))
+    ? "신청 상태 또는 선행 조건이 변경되었습니다. 창을 닫고 최신 정보를 확인해 주세요."
+    : target === status ? "현재 상태와 동일합니다." : undefined;
+
+  const open = (mode: "next" | "correct", button: HTMLButtonElement) => {
+    trigger.current = button;
+    setSelected(APPLICATION_STATUSES.find((step) => step === status));
+    setError(undefined);
+    setDialog({ mode, before: status });
+  };
+
+  const save = async () => {
+    if (saving.current || reloadRequired || !dialog || !target || block) return;
+    saving.current = true;
+    setPending(true);
+    setError(undefined);
+    try {
+      const response = await requestApplicationStatusChange(applicationId, target);
+      if (!response.ok) {
+        const failure = await response.json().catch(() => null);
+        throw new Error(typeof failure?.error === "string" ? failure.error : "상태 변경을 저장하지 못했습니다.");
+      }
+      const refreshed = await onSaved(target).catch(() => false);
+      setDialog(null);
+      setReloadRequired(!refreshed);
+      if (refreshed) showSuccessToast(`'${target}' 상태로 변경했습니다.`);
+      else showErrorToast("저장은 완료했습니다. 최신 상태를 다시 조회해 주세요.");
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : "상태 변경 중 오류가 발생했습니다.";
+      setError(message);
+      showErrorToast(message);
+    } finally {
+      saving.current = false;
+      setPending(false);
+    }
+  };
+
+  return (
+    <div className="grid min-w-0 overflow-hidden rounded-xl border border-border bg-card admin-md:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]" aria-label="신청 업무 진행">
+      <section className="min-w-0 space-y-4 p-4 sm:p-6" aria-labelledby="admin-stringing-status">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="admin-stringing-status" ref={heading} tabIndex={-1} className={adminTypography.sectionTitle}>교체 작업 진행</h2>
+          {paymentBadge}
+        </div>
+        {!workflowClosed && active >= 0 && (
+          <ol className="relative grid grid-cols-4 pt-1" aria-label="교체 작업 진행 단계">
+            <li aria-hidden="true" className="pointer-events-none absolute inset-x-[12.5%] top-[18px] h-[3px] overflow-hidden rounded-full bg-border sm:top-[22px]">
+              <span className="block h-full bg-primary transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${active / 3 * 100}%` }} />
+            </li>
+            {APPLICATION_STATUSES.map((step, index) => {
+              const current = active === index;
+              const done = index < active || (current && step === "교체완료");
+              return (
+                <li key={step} aria-current={current ? "step" : undefined} className="relative z-10 min-w-0 px-0.5 text-center">
+                  <span aria-hidden="true" className={cn("mx-auto mb-2 grid size-8 place-items-center rounded-full border-2 bg-card text-xs font-semibold transition-[background-color,border-color,box-shadow] duration-300 motion-reduce:transition-none sm:size-10",
+                    done ? "border-primary bg-primary text-primary-foreground" : current ? "border-primary text-primary ring-4 ring-primary/15" : "border-border text-muted-foreground")}>
+                    {done ? <Check className="size-4" /> : index + 1}
+                  </span>
+                  <span className={cn("block break-keep text-xs [overflow-wrap:anywhere]", current ? "font-semibold text-primary" : "text-muted-foreground")}>{step}</span>
+                  <span className="mt-1 block text-[11px] text-muted-foreground">{done ? "완료" : current ? "현재" : "대기"}</span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+          <p aria-live="polite" className={adminTypography.caption}>
+            현재 상태 <strong key={status} className="ml-1.5 text-sm text-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:duration-300">{statusLabel}</strong>
+          </p>
+          {canChange && active >= 0 && !reloadRequired && (
+            <Button variant="ghost" size="sm" disabled={pending} onClick={(event) => open("correct", event.currentTarget)}>단계 직접 보정 <ChevronRight aria-hidden="true" /></Button>
+          )}
+        </div>
+        <p className={adminTypography.caption}>수령·배송 <strong className="ml-1.5 text-foreground">{fulfillmentLabel}</strong></p>
+      </section>
+      <section className={cn("flex min-w-0 flex-col justify-between gap-4 border-t border-border p-4 [overflow-wrap:anywhere] sm:p-6 admin-md:border-l admin-md:border-t-0",
+        action.tone === "urgent" ? "bg-destructive/10" : action.tone === "warning" || reloadRequired ? "bg-warning/10" : "bg-primary/10")} aria-labelledby="admin-stringing-next-title">
+        <div>
+          <p className={cn("text-xs font-semibold", action.tone === "urgent" ? "text-destructive" : action.tone === "warning" || reloadRequired ? "text-warning" : "text-primary")}>지금 할 일</p>
+          <h2 id="admin-stringing-next-title" className="mt-2 text-xl font-semibold leading-tight tracking-tight sm:text-2xl">{reloadRequired ? "최신 상태 확인" : action.title}</h2>
+          <p className={cn(adminTypography.caption, "mt-2")}>{reloadRequired ? "저장은 완료했습니다. 화면을 새로고침해 최신 상태를 확인해 주세요." : action.description}</p>
+        </div>
+        {!reloadRequired && (canRunNext ? (
+          <Button wrap="normal" className="min-h-11 w-full motion-reduce:transform-none motion-reduce:transition-none" disabled={pending} onClick={(event) => open("next", event.currentTarget)}>
+            {pending ? "처리 중…" : nextGuide.actionLabel} <ChevronRight aria-hidden="true" />
+          </Button>
+        ) : action.actionHref && action.actionLabel ? (
+          <Button asChild wrap="normal" className="min-h-11 w-full motion-reduce:transform-none motion-reduce:transition-none">
+            <Link href={action.actionHref} onClick={onSectionLink}>{action.actionLabel} <ChevronRight aria-hidden="true" /></Link>
+          </Button>
+        ) : null)}
+      </section>
+      <AlertDialog open={dialog !== null} onOpenChange={(open) => { if (!open && !saving.current) setDialog(null); }}>
+        <AlertDialogContent className="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-y-auto rounded-xl motion-reduce:animate-none" onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (trigger.current?.isConnected && !trigger.current.disabled) trigger.current.focus();
+          else heading.current?.focus();
+        }}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{dialog?.mode === "correct" ? "단계 직접 보정" : "작업 상태 변경"}</AlertDialogTitle>
+            <AlertDialogDescription>{dialog?.mode === "correct" ? "실제 작업 기록과 다를 때만 변경하세요." : nextGuide.description}</AlertDialogDescription>
+          </AlertDialogHeader>
+          {dialog?.mode === "correct" && (
+            <Select value={selected} disabled={pending} onValueChange={(value) => setSelected(APPLICATION_STATUSES.find((step) => step === value))}>
+              <SelectTrigger aria-label="보정할 작업 상태"><SelectValue placeholder="상태 선택" /></SelectTrigger>
+              <SelectContent>{APPLICATION_STATUSES.map((step) => <SelectItem key={step} value={step}>{step}</SelectItem>)}</SelectContent>
+            </Select>
+          )}
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 rounded-lg bg-muted/60 p-3">
+            <div><p className={adminTypography.caption}>현재 상태</p><p className={adminTypography.bodyStrong}>{dialog?.before}</p></div>
+            <span aria-hidden="true">→</span>
+            <div><p className={adminTypography.caption}>변경 후</p><p className={adminTypography.bodyStrong}>{target ?? "선택 필요"}</p></div>
+          </div>
+          {(error || block) && <p role="alert" className="text-sm text-destructive">{error || block}</p>}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={pending}>돌아가기</AlertDialogCancel>
+            <Button onClick={() => void save()} disabled={!target || !!block || pending || reloadRequired}>
+              {pending && <LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none" />}
+              {pending ? "처리 중…" : "처리 확정"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

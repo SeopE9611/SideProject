@@ -11,6 +11,8 @@ const client = read(
   "app/features/stringing-applications/components/StringingApplicationDetailClient.tsx",
 );
 
+const adminWorkflow = read("app/features/stringing-applications/components/AdminStringingWorkflow.tsx");
+
 test("마이페이지 교체서비스 상세는 연결 거래 상태와 결제 상태를 분리한다", () => {
   assert.match(handlers, /linkedOrderSummary/);
   assert.match(handlers, /linkedRentalSummary/);
@@ -47,22 +49,23 @@ test("마이페이지 교체서비스 상세는 연결 거래 상태와 결제 �
     /\{needsCustomerCardPaymentCheck && \(\s*<Badge variant=\{paymentStatusBadgeSpec\.variant\}>\{paymentStatusLabel\}<\/Badge>\s*\)\}/,
   );
 
-  const paymentCardHeader = client.match(/\/\* 결제 정보 \*\/[\s\S]*?<CardHeader\b([\s\S]*?)<\/CardHeader>/)?.[1] ?? "";
+  const paymentCardHeader = client.match(/const paymentCard = \([\s\S]*?<CardHeader\b([\s\S]*?)<\/CardHeader>/)?.[1] ?? "";
   assert.match(
     paymentCardHeader,
     /\{!isAdmin && \(\(\) => \{\s*const pay = getPaymentStatusBadgeSpec\(paymentStatusLabel\);\s*return \(\s*<Badge\b[^>]*aria-label=\{`결제 상태: \$\{paymentStatusLabel\}`\}[^>]*>\s*\{paymentStatusLabel\}\s*<\/Badge>/,
   );
 
   assert.match(client, /const adminWorkStatus = getCommonApplicationStatusLabel\(data\.status\) \?\? data\.status/);
-  const adminSummary = client.match(/<dl\b[^>]*>\s*<div>\s*<dt[^>]*>교체 작업 상태<\/dt>([\s\S]*?)<\/dl>/)?.[1] ?? "";
-  assert.match(
-    adminSummary,
-    /^\s*<dd[^>]*>\{adminWorkStatus\}<\/dd>\s*\{linkedOrderStatusLabel && <dd[^>]*>주문 · \{linkedOrderStatusLabel\}<\/dd>\}\s*\{linkedRentalStatusLabel && <dd[^>]*>대여 · \{linkedRentalStatusLabel\}<\/dd>\}\s*<\/div>/,
-  );
-  assert.match(
-    adminSummary,
-    /<dt[^>]*>결제 상태<\/dt>\s*<dd><Badge\b[^>]*tone=\{getPaymentStatusBadgeSpec\(adminPaymentStatusLabel\)\.tone\}[^>]*>\{adminPaymentStatusLabel\}<\/Badge><\/dd>\s*<dd[^>]*>\{linkedPaymentContextLabel\}<\/dd>\s*\{adminPaymentReview && \(\s*<dd><Link href="#admin-stringing-payment"/,
-  );
+  assert.match(client, /statusLabel=\{adminWorkStatus\}/);
+  assert.match(client, /paymentBadge=\{<Badge variant=\{getPaymentStatusBadgeSpec\(adminPaymentStatusLabel\)\.variant\}>\{adminPaymentStatusLabel\}/);
+  assert.match(client, /\["결제 문맥", paymentContextLabel\]/);
+  assert.match(client, /\["연결 주문 상태", linkedOrderStatusLabel\]/);
+  assert.match(client, /\["연결 대여 상태", linkedRentalStatusLabel\]/);
+  assert.match(client, /adminPaymentReview && <p className=\{adminTypography.warning\}>/);
+  assert.match(client, /href="#admin-stringing-payment" onClick=\{handleAdminSectionLink\}/);
+  assert.match(client, /const canChangeWork = !readOnly && isStandaloneApplication && !isAdminApplicationClosed &&\s*!needsAdminCancelReview && canWorkWithPayment/);
+  assert.match(adminWorkflow, /APPLICATION_STATUSES\.map/);
+  assert.match(adminWorkflow, /await requestApplicationStatusChange\(applicationId, target\)/);
   assert.match(client, /const adminPaymentReview = Boolean\(data\.workPaymentCheckRequired \|\| data\.paymentLifecycle\?\.needsPaymentCheck\)/);
   assert.match(
     client,
@@ -79,7 +82,7 @@ test("마이페이지 교체서비스 상세는 연결 거래 상태와 결제 �
   assert.doesNotMatch(client, /\?\? "무통장입금"/);
   assert.match(client, /금액 확인 중/);
   assert.match(client, /LinkedDocsCard/);
-  assert.match(client, /ApplicationStatusSelect/);
+  assert.match(client, /<AdminStringingWorkflow/);
   assert.match(client, /PaymentEditForm/);
 });
 
