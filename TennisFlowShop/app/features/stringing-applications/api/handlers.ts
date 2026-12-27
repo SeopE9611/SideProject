@@ -55,7 +55,7 @@ import {
 import { revertConsumption } from "@/lib/passes.service";
 import { cancelNicePaymentByTid, getNicePaymentByTid } from "@/lib/payments/nice/server";
 import { tossPaymentSessions } from "@/lib/payments/toss/session";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { calcStringingMountingFeeByProductId } from "@/lib/pricing";
 import { getEffectiveProductPrice, getProductPriceDisplayMeta } from "@/lib/product-pricing";
 import {
@@ -614,8 +614,55 @@ function stringingCancellationSnapshot(expected: Document): Document {
   return snapshot;
 }
 
+function stringingWorkflowSnapshot(app: Document): Document {
+  const snapshot = stringingCancellationSnapshot(app);
+  for (const key of [
+    "adminWorkflowVersion", "userId", "guestName", "guestPhone", "guestEmail", "contactEmail", "contactPhone",
+    "submittedAt", "collectionMethod", "shippingInfo", "paidAt", "paidAmount", "payment",
+    "packageInfo", "packageRedeemedAt",
+  ]) snapshot[key] = app[key] ?? null;
+  return snapshot;
+}
+
+export function getStringingWorkflowRevision(app: Document) {
+  return createHash("sha256")
+    .update(JSON.stringify([stringingWorkflowSnapshot(app), app.history?.length ?? 0]))
+    .digest("hex");
+}
+
+function stringingWorkflowWriteFilter(app: Document) {
+  const historyLength = Array.isArray(app.history) ? app.history.length : 0;
+  return {
+    ...stringingWorkflowSnapshot(app),
+    [`history.${historyLength}`]: { $exists: false },
+    ...(historyLength > 0 ? { [`history.${historyLength - 1}`]: { $exists: true } } : {}),
+  };
+}
+
+function getPendingStringingBankAmount(app: Document, now: Date): number | null {
+  const info = app.paymentInfo;
+  const hasOwner = app.userId != null ? ObjectId.isValid(String(app.userId))
+    : Boolean(nullableTrim(app.guestName) && (nullableTrim(app.guestPhone) || nullableTrim(app.guestEmail)));
+  if (!hasOwner || app.orderId || app.rentalId || nullableTrim(app.paymentSource) ||
+      !["검토 중", "접수완료", "작업 중"].includes(app.status) || app.userConfirmedAt ||
+      !["", "none", "rejected", "거절"].includes(normalizeStatusText(app.cancelRequest?.status)) ||
+      app.cancelRequest?.pgCancelClaim || app.packageApplied || app.packageInfo?.applied ||
+      app.packagePassId || app.packageRedeemedAt || app.nicePaymentAttempt || app.paymentNiceSync ||
+      app.servicePaid === true || app.paidAt != null || app.paidAmount != null || app.payment?.paidAt != null ||
+      normalizeStatusText(app.paymentMethod) !== "bank_transfer" ||
+      !["bank", "bank_transfer"].includes(normalizeStatusText(info?.provider)) ||
+      !["결제대기", "입금대기", "미결제", "pending"].includes(normalizeStatusText(app.paymentStatus)) ||
+      !["결제대기", "입금대기", "미결제", "pending"].includes(normalizeStatusText(info?.status)) ||
+      info?.tid || info?.paymentKey || info?.rawSummary || info?.niceSync || info?.approvedAt != null) return null;
+
+  const view = resolvePaymentLifecycle({ kind: "stringing", record: app }, now);
+  return view.paymentState === "transfer" && !view.refundStatus &&
+    view.amount !== null && view.amount > 0 && view.amount === app.totalPrice ? view.amount : null;
+}
+
 async function withStandaloneCancelTransaction<T>(
   db: Db, expected: Document, operation: (session: ClientSession) => Promise<T>,
+  filter = stringingCancellationSnapshot(expected),
 ): Promise<T> {
   if (!isStandaloneStringingApplication(expected) ||
       !["draft", "검토 중", "접수완료"].includes(String(expected.status)) ||
@@ -631,7 +678,7 @@ async function withStandaloneCancelTransaction<T>(
       // Claim the same application before touching resources. A concurrent
       // link, submission, cancellation or stock-marker write must conflict.
       const claimed = await db.collection("stringing_applications").updateOne(
-        stringingCancellationSnapshot(expected), { $set: { status: "취소" } }, { session },
+        filter, { $set: { status: "취소" } }, { session },
       );
       if (!claimed.matchedCount) throw new StringingCancelWriteError(NextResponse.json(
         { error: "신청서가 변경되었습니다. 최신 상태를 확인해주세요." }, { status: 409 },
@@ -1305,7 +1352,7 @@ async function restoreStringingColorStockIfNeeded(
 }
 
 // ================= GET (단일 신청서 조회) =================
-export async function handleGetStringingApplication(req: Request, id: string) {
+export async function handleGetStringingApplication(req: Request, id: string, isAdmin = false) {
   const client = await clientPromise;
   const db = await getDb();
 
@@ -1726,6 +1773,7 @@ export async function handleGetStringingApplication(req: Request, id: string) {
             };
 
     const niceCheckout = await getStringingNiceCheckoutView(db, app);
+    const now = new Date();
     return NextResponse.json({
       id: app._id.toString(),
       orderId: app.orderId?.toString() || null,
@@ -1761,9 +1809,13 @@ export async function handleGetStringingApplication(req: Request, id: string) {
       desiredDateTime: app.desiredDateTime,
       status: app.status,
       paymentStatus: app.paymentStatus,
+      ...(isAdmin ? {
+        workflowRevision: getStringingWorkflowRevision(app),
+        pendingBankAmount: getPendingStringingBankAmount(app, now),
+      } : {}),
       niceCheckout,
       paymentLifecycle: !order && !linkedRental
-        ? resolvePaymentLifecycle({ kind: "stringing", record: app, stringingCheckout: niceCheckout }, new Date())
+        ? resolvePaymentLifecycle({ kind: "stringing", record: app, stringingCheckout: niceCheckout }, now)
         : undefined,
       nicePaymentCheckAvailable: !!app.nicePaymentAttempt?.orderId && app.paymentInfo?.provider === "nicepay",
       workPaymentCheckRequired: needsStringingNicePaymentCheck(app),
@@ -2178,10 +2230,15 @@ export async function handleUpdateApplicationStatus(
   const { id } = context.params;
   if (!ObjectId.isValid(id)) return new NextResponse("Invalid ID", { status: 400 });
 
-  const body = await req.json().catch(() => null);
-  const { status, expectedStatus, requestId } = body ?? {};
+  const body: Record<string, unknown> | null = await req.json().catch(() => null);
+  const { action, status: requestedStatus, expectedStatus, expectedRevision, requestId,
+    expectedAmount, depositVerified } = body ?? {};
+  const bankConfirmation = action === "confirm_bank_transfer" && !legacyAdmin && requestedStatus === undefined;
+  const status = bankConfirmation ? expectedStatus : requestedStatus;
   const allowedStatuses: readonly string[] = legacyAdmin ? APPLICATION_STATUSES : [...APPLICATION_STATUSES, "draft", "취소"];
-  if (typeof status !== "string" || !allowedStatuses.includes(status) ||
+  if ((action !== undefined && !bankConfirmation) || typeof status !== "string" || !allowedStatuses.includes(status) ||
+      typeof expectedRevision !== "string" || !/^[a-f0-9]{64}$/.test(expectedRevision) ||
+      (bankConfirmation && (typeof expectedAmount !== "number" || !Number.isSafeInteger(expectedAmount) || expectedAmount <= 0 || depositVerified !== true || !requestId)) ||
       typeof expectedStatus !== "string" || !expectedStatus.trim() || expectedStatus.length > 100 ||
       (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId)))) {
     return NextResponse.json({ error: "이전 상태와 변경 요청을 확인할 수 없습니다. 화면을 새로고침해 주세요." }, { status: 400 });
@@ -2208,15 +2265,59 @@ export async function handleUpdateApplicationStatus(
   const noop = () => NextResponse.json({ success: true, noop: true });
   const receipt = (doc: Document) => requestId && Array.isArray(doc.history)
     ? doc.history.find((entry) => entry?.adminStatusChange?.requestId === requestId) : null;
-  const isReplay = (doc: Document, entry = receipt(doc)) => Boolean(entry && doc.status === status &&
-    entry.status === status && entry.adminStatusChange.expectedStatus === expectedStatus &&
-    entry.adminStatusChange.actorId === String(actorId));
+  const isReplay = (doc: Document, entry = receipt(doc)) => {
+    const saved = entry?.adminStatusChange;
+    return Boolean(saved && saved.expectedStatus === expectedStatus && saved.expectedRevision === expectedRevision &&
+      saved.actorId === String(actorId) && saved.action === action &&
+      (bankConfirmation ? saved.amount === expectedAmount && doc.paymentStatus === "결제완료"
+        : doc.status === status && entry.status === status));
+  };
   const previousReceipt = receipt(beforeAppDoc);
   if (previousReceipt) return isReplay(beforeAppDoc, previousReceipt) ? noop() : conflict();
-  if (beforeAppDoc.status !== expectedStatus) return conflict();
-  if (beforeAppDoc.status === status) return noop();
+  if (beforeAppDoc.status !== expectedStatus || getStringingWorkflowRevision(beforeAppDoc) !== expectedRevision) return conflict();
+  if (!bankConfirmation && beforeAppDoc.status === status) return noop();
 
   const now = new Date();
+  const filter = stringingWorkflowWriteFilter(beforeAppDoc);
+  const version = new ObjectId().toHexString();
+  const adminStatusChange = requestId ? {
+    requestId, expectedStatus, expectedRevision, actorId: String(actorId),
+    ...(bankConfirmation ? { action, amount: expectedAmount } : {}),
+  } : undefined;
+  if (bankConfirmation) {
+    const amount = getPendingStringingBankAmount(beforeAppDoc, now);
+    if (amount === null || amount !== expectedAmount) {
+      return NextResponse.json({ error: "입금 대기 상태, 신청 소유 정보 또는 저장 금액을 다시 확인해 주세요." }, { status: 409 });
+    }
+    const saved = await db.collection<{
+      history?: Array<HistoryRecord & { adminStatusChange?: typeof adminStatusChange }>;
+    }>("stringing_applications").updateOne(filter, {
+      $set: {
+        paymentStatus: "결제완료", servicePaid: true, paidAt: now,
+        "paymentInfo.status": "paid", "paymentInfo.total": amount,
+        updatedAt: now, adminWorkflowVersion: version,
+      },
+      $push: { history: {
+        status: beforeAppDoc.status, date: now, description: "관리자가 무통장입금 내역을 확인했습니다.",
+        adminStatusChange,
+      } },
+    });
+    if (!saved.matchedCount) {
+      const latest = await applications.findOne({ _id: applicationId });
+      return latest && isReplay(latest) ? noop() : conflict();
+    }
+    await appendAdminAudit(db, {
+      type: "stringing_application.update", actorId, targetId: applicationId,
+      message: "단독 교체서비스 무통장입금 확인",
+      diff: {
+        before: { paymentStatus: beforeAppDoc.paymentStatus },
+        after: { paymentStatus: "결제완료", amount, paidAt: now },
+        metadata: { changedKeys: ["paymentStatus", "paymentInfo", "servicePaid", "paidAt"] },
+      },
+    }, req);
+    return NextResponse.json({ success: true });
+  }
+
   const wasCanceled = isCancelApplicationStatus(beforeAppDoc.status);
   const willBeCanceled = isCancelApplicationStatus(status);
   const standaloneNice = isStandaloneNiceStringing(beforeAppDoc);
@@ -2235,8 +2336,11 @@ export async function handleUpdateApplicationStatus(
       ["requested", "요청", "approved", "승인", "approved_pending_pg_cancel", "approved_pending_finalization"].includes(normalizeStatusText(beforeAppDoc.cancelRequest?.status)))) {
     return NextResponse.json({ error: "취소·환불 또는 종료 상태에서는 작업 상태를 변경할 수 없습니다." }, { status: 409 });
   }
-  if (standaloneNice && status === "draft") {
-    return NextResponse.json({ error: "카드 신청서를 임시저장으로 되돌릴 수 없습니다." }, { status: 409 });
+  if (status === "draft" && (standaloneNice || beforeAppDoc.paidAt != null)) {
+    return NextResponse.json({ error: "카드 신청 또는 입금 확인된 신청은 임시저장으로 되돌릴 수 없습니다." }, { status: 409 });
+  }
+  if (willBeCanceled && beforeAppDoc.paidAt != null) {
+    return NextResponse.json({ error: "입금이 확인된 신청은 전용 취소 경로에서 처리해 주세요." }, { status: 409 });
   }
   if (isStandaloneNiceCancelLocked(beforeAppDoc) ||
       (willBeCanceled && (requiresStandaloneNiceCancellation(beforeAppDoc) || hasUntrackedStringingNicePayment(beforeAppDoc)))) {
@@ -2301,7 +2405,7 @@ export async function handleUpdateApplicationStatus(
       status,
       date: now,
       description,
-      ...(requestId && { adminStatusChange: { requestId, expectedStatus, actorId: String(actorId) } }),
+      ...(adminStatusChange && { adminStatusChange }),
     };
 
     // 상태 + 이력 함께 업데이트
@@ -2320,6 +2424,7 @@ export async function handleUpdateApplicationStatus(
       $set: {
         status,
         updatedAt: now,
+        adminWorkflowVersion: version,
         ...(variantRestore.setFields ?? {}),
         ...(gaugeRestore.setFields ?? {}),
         ...((colorRestore as any).setFields ?? {}),
@@ -2337,11 +2442,7 @@ export async function handleUpdateApplicationStatus(
       .updateOne(
         session
           ? { _id: new ObjectId(id) }
-          : {
-              ...stringingCancellationSnapshot(beforeAppDoc),
-              collectionMethod: beforeAppDoc.collectionMethod ?? null,
-              shippingInfo: beforeAppDoc.shippingInfo ?? null,
-            },
+          : filter,
         updateOps, { session },
       );
 
@@ -2358,7 +2459,7 @@ export async function handleUpdateApplicationStatus(
   let finalized;
   try {
     finalized = willBeCanceled && !requiresStandaloneNiceCancellation(beforeAppDoc)
-      ? await withStandaloneCancelTransaction(db, beforeAppDoc, finalize)
+      ? await withStandaloneCancelTransaction(db, beforeAppDoc, finalize, filter)
       : await finalize();
   } catch (error) {
     if (error instanceof StringingCancelWriteError) {
@@ -4118,7 +4219,7 @@ export async function handleGetApplicationList() {
     // 'stringing_applications' 컬렉션에서 신청서 목록 전체 조회
     const rawList = await db
       .collection("stringing_applications") // 정확한 컬렉션명 주의
-      .find({ userId })
+      .find({ userId }, { projection: { adminWorkflowVersion: 0, "history.adminStatusChange": 0 } })
       .sort({ createdAt: -1 }) // 최신순 정렬
       .toArray();
 

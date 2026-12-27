@@ -36,7 +36,7 @@ const clone = (v) => v instanceof ObjectId ? new ObjectId(v.toHexString())
   : v instanceof Date ? new Date(v) : Array.isArray(v) ? v.map(clone)
     : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clone(x)])) : v;
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const get = (o, p) => p.split(".").reduce((v, k) => Array.isArray(v) ? v.map((x) => x?.[k]) : v?.[k], o);
+const get = (o, p) => p.split(".").reduce((v, k) => Array.isArray(v) && !/^\d+$/.test(k) ? v.map((x) => x?.[k]) : v?.[k], o);
 function matches(doc, filter) {
   return Object.entries(filter).every(([key, value]) => {
     if (key === "$or") return value.some((f) => matches(doc, f));
@@ -259,7 +259,10 @@ function handlers(m) {
     "@/lib/admin/portfolio-demo-readonly.server": { getPortfolioDemoAdminMutationBlock: demoBlock(m) },
     "@/lib/status/flow-status": load("lib/status/flow-status.ts"),
     "@/lib/passes.service": passes,
-    "node:crypto": { randomUUID: () => "synthetic-cancel-token" },
+    "node:crypto": { createHash, randomUUID: () => "synthetic-cancel-token" },
+    "@/lib/audit": { appendAudit: async () => {} },
+    "@/lib/admin-alerts/sendAdminOperationalAlert": { sendAdminOperationalAlert: async () => {} },
+    "@/lib/admin-alerts/formatters": load("lib/admin-alerts/formatters.ts"),
     "@/lib/payments/toss/session": { tossPaymentSessions: (db) => db.collection("toss_payment_sessions") },
     "@/lib/admin/appendAdminAudit": { appendAdminAudit: async () => { m.effects++; } },
     "@/lib/risk/recordCancelRefundSignal": { buildCancelRefundSubject: () => ({}), recordCancelRefundSignal: async () => { m.effects++; } },
@@ -319,6 +322,9 @@ const statusRequest = (body, headers = {
   cookie: `${statusCsrf.ADMIN_CSRF_COOKIE_KEY}=synthetic`,
   [statusCsrf.ADMIN_CSRF_HEADER_KEY]: "synthetic",
 }) => new Request("http://localhost:3000/status", { method: "PATCH", headers, body: JSON.stringify(body) });
+const workflowPayload = (h, app, body) => ({
+  expectedRevision: h.getStringingWorkflowRevision(app), ...body,
+});
 const context = { params: { id: String(appId) } };
 const input = { applicationId: String(appId), name: "synthetic", phone: "000", stringTypes: ["custom"] };
 
@@ -362,10 +368,11 @@ test("insufficient balance consumes nothing in caller transaction", async () => 
 for (const name of ["handleStringingCancelApprove", "handleStringingAdminCancel", "handleApplicationCancelApprove", "handleUpdateApplicationStatus"]) {
   test(`${name}: resources, history and cancellation commit together`, async () => {
     const m = model(seed());
+    const h = handlers(m);
     const req = name === "handleUpdateApplicationStatus"
-      ? statusRequest({ status: "취소", expectedStatus: "검토 중" })
+      ? statusRequest(workflowPayload(h, m.data.stringing_applications[0], { status: "취소", expectedStatus: "검토 중" }))
       : request({ reason: "synthetic", status: "취소" });
-    const response = await handlers(m)[name](req, context);
+    const response = await h[name](req, context);
     assert.equal(response.status, 200, await response.text());
     assert.equal(m.data.stringing_applications[0].status, "취소");
     assert.equal(m.data.products[0].inventory.stock, 11);
@@ -574,7 +581,8 @@ test("stale generic status change cannot overwrite a committed independent cance
   m.hook = async ({ name, update }) => {
     if (name === "stringing_applications" && update?.$set?.status === "접수완료") { arrived(); await gate; }
   };
-  const stale = h.handleUpdateApplicationStatus(statusRequest({ status: "접수완료", expectedStatus: "검토 중" }), context);
+  const payload = workflowPayload(h, m.data.stringing_applications[0], { status: "접수완료", expectedStatus: "검토 중" });
+  const stale = h.handleUpdateApplicationStatus(statusRequest(payload), context);
   const first = await Promise.race([paused.then(() => null), stale]);
   assert.equal(first, null, first ? await first.text() : undefined);
   const canceled = await h.handleStringingAdminCancel(request({ reason: "synthetic" }), context);
@@ -846,7 +854,8 @@ function standaloneWork(payment = "package") {
 }
 async function assertStatusDenied(data, expected = 409, body = forward) {
   const m = model(data);
-  const response = await handlers(m).handleUpdateApplicationStatus(statusRequest(body), context);
+  const h = handlers(m);
+  const response = await h.handleUpdateApplicationStatus(statusRequest(workflowPayload(h, m.data.stringing_applications[0], body)), context);
   assert.equal(response.status, expected, await response.text());
   assert.deepEqual(m.data, data);
   assert.equal(m.effects, 0);
@@ -883,7 +892,8 @@ test("입금 확인 전에는 차단하고, 저장된 입금 완료와 정상 �
   await assertStatusDenied(wrongCount);
   for (const method of ["bank", "package", "card"]) {
     const data = standaloneWork(method), m = model(data);
-    const response = await handlers(m).handleUpdateApplicationStatus(statusRequest(forward), context);
+    const h = handlers(m);
+    const response = await h.handleUpdateApplicationStatus(statusRequest(workflowPayload(h, m.data.stringing_applications[0], forward)), context);
     assert.equal(response.status, 200, await response.text());
     assert.equal(m.data.stringing_applications[0].status, "접수완료");
     assert.equal(m.data.stringing_applications[0].paymentStatus, data.stringing_applications[0].paymentStatus);
@@ -900,9 +910,10 @@ test("방문·자가발송·픽업·퀵의 배송 정보는 작업 완료와 분
     const data = standaloneWork("bank");
     Object.assign(data.stringing_applications[0], { status: "작업 중", collectionMethod, shippingInfo });
     const m = model(data);
-    const response = await handlers(m).handleUpdateApplicationStatus(statusRequest({
+    const h = handlers(m);
+    const response = await h.handleUpdateApplicationStatus(statusRequest(workflowPayload(h, m.data.stringing_applications[0], {
       ...forward, status: "교체완료", expectedStatus: "작업 중",
-    }), context);
+    })), context);
     assert.equal(response.status, 200, await response.text());
     const after = m.data.stringing_applications[0];
     assert.equal(after.status, "교체완료");
@@ -920,16 +931,18 @@ test("이전 상태 필수, 타 요청 충돌, 동일 상태 및 동일 요청 �
   await assertStatusDenied(standaloneWork(), 400, { status: "접수완료" });
   const m = model(standaloneWork()), h = handlers(m);
   const update = (body) => h.handleUpdateApplicationStatus(statusRequest(body), context);
-  const responses = await Promise.all([update(forward), update({ ...forward, requestId: "synthetic-status-request-2" })]);
+  await assertStatusDenied(standaloneWork(), 400, { ...forward, expectedRevision: undefined });
+  const payload = workflowPayload(h, m.data.stringing_applications[0], forward);
+  const responses = await Promise.all([update(payload), update({ ...payload, requestId: "synthetic-status-request-2" })]);
   assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
   const latest = m.data.stringing_applications[0];
   const receiptId = latest.history[0].adminStatusChange.requestId;
   const stored = clone(m.data);
-  const replay = await update({ ...forward, requestId: receiptId });
+  const replay = await update({ ...payload, requestId: receiptId });
   assert.equal(replay.status, 200);
   assert.deepEqual(await replay.json(), { success: true, noop: true });
-  assert.equal((await update({ ...forward, expectedStatus: "접수완료", requestId: undefined })).status, 200);
-  assert.equal((await update({ ...forward, requestId: undefined })).status, 409);
+  assert.equal((await update(workflowPayload(h, latest, { ...forward, expectedStatus: "접수완료", requestId: undefined }))).status, 200);
+  assert.equal((await update({ ...payload, requestId: undefined })).status, 409);
   assert.deepEqual(m.data, stored);
   assert.equal(latest.history.length, 1);
   assert.equal(m.effects, 1);
@@ -957,16 +970,17 @@ test("레거시 상태 경로도 DB 쓰기 전에 같은 이전 상태·결제 �
   data.stringing_applications[0].paymentInfo.status = "결제대기";
   const m = model(data);
   let session = { user: { role: "admin", id: String(userId) } };
+  const h = handlers(m);
   const legacy = load("app/api/applications/[id]/status/route.ts", {
     "next/server": { NextResponse: Response },
     "@/lib/auth": { auth: async () => session },
     "@/lib/mongodb": { default: Promise.resolve(m.db.client) },
     "@/lib/admin/portfolio-demo-readonly.server": { getPortfolioDemoAdminMutationBlock: demoBlock(m) },
-    "@/app/features/stringing-applications/api/handlers": handlers(m),
+    "@/app/features/stringing-applications/api/handlers": h,
   });
   const submit = (body, headers) => legacy.PATCH(statusRequest(body, headers), { params: Promise.resolve(context.params) });
   assert.equal((await submit({ status: "접수완료" })).status, 400);
-  assert.equal((await submit(forward)).status, 409);
+  assert.equal((await submit(workflowPayload(h, m.data.stringing_applications[0], forward))).status, 409);
   assert.equal((await submit(forward, {})).status, 403);
   m.demo = true;
   assert.equal((await submit(forward)).status, 403);
@@ -975,6 +989,144 @@ test("레거시 상태 경로도 DB 쓰기 전에 같은 이전 상태·결제 �
   assert.equal((await submit(forward)).status, 401);
   assert.deepEqual(m.data, data);
   assert.equal(m.effects, 0);
+});
+
+const bankConfirmation = {
+  action: "confirm_bank_transfer", expectedStatus: "검토 중", expectedAmount: 12000,
+  depositVerified: true, requestId: "synthetic-deposit-request",
+};
+function pendingBank() {
+  const data = standaloneWork("bank");
+  Object.assign(data.stringing_applications[0], {
+    paymentStatus: "결제대기", servicePaid: false, packagePassId: null,
+    paymentInfo: { provider: "bank", method: "무통장입금", status: "결제대기" },
+  });
+  return data;
+}
+
+const eventsPath = "app/api/settlements/_lib/paymentEvents.ts";
+const { paymentEventsForDocument } = load(eventsPath, stubImports(eventsPath, {
+  "@/lib/date/payment-event-date": dateEvidence,
+  "./settlementPolicy": load("app/api/settlements/_lib/settlementPolicy.ts"),
+}));
+
+test("실제 단독 입금 신청 생성부터 입금 확정, 정산 및 작업 진행까지 이어진다", async () => {
+  const m = model(seed(false));
+  await submit(m)({
+    db: m.db, userId, input: { ...input, applicationId: undefined, paymentMethod: "bank_transfer", packageOptOut: true },
+  });
+  const app = m.data.stringing_applications.find((doc) => doc.status === "검토 중");
+  assert.ok(app);
+  const h = handlers(m), ctx = { params: { id: String(app._id) } };
+  const update = (payload) => h.handleUpdateApplicationStatus(statusRequest(payload), ctx);
+  const initial = (body) => workflowPayload(h, app, body);
+  assert.equal(paymentLifecycle.resolvePaymentLifecycle({ kind: "stringing", record: app }, new Date()).paymentState, "transfer");
+  assert.equal(paymentEventsForDocument("applications", app).length, 0);
+  assert.equal((await update(initial(forward))).status, 409);
+  const response = await update(initial({ ...bankConfirmation, expectedAmount: app.totalPrice }));
+  assert.equal(response.status, 200, await response.text());
+  assert.equal(app.status, "검토 중");
+  assert.equal(app.paymentInfo.approvedAt, undefined);
+  assert.equal(app.paymentInfo.total, app.totalPrice);
+  assert.equal(app.paymentInfo.status, "paid");
+  assert.equal(app.servicePaid, true);
+  assert.equal(paymentLifecycle.resolvePaymentLifecycle({ kind: "stringing", record: app }, new Date()).paymentState, "paid");
+  const rows = paymentEventsForDocument("applications", app);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].at.getTime(), app.paidAt.getTime());
+  assert.equal(rows[0].amount, app.totalPrice);
+  assert.equal((await update(initial(forward))).status, 200);
+  assert.equal((await update(initial({
+    status: "작업 중", expectedStatus: "접수완료", requestId: "synthetic-status-request-3",
+  }))).status, 200);
+  assert.equal(app.status, "작업 중");
+  assert.equal(paymentEventsForDocument("applications", app).length, 1);
+  assert.equal(m.pg, 0);
+});
+
+test("입금 확정은 명시 확인·서버 금액·소유 문맥·결제수단·종료·연결 제한을 검증한다", async () => {
+  for (const m of ["card", "package", "bank"]) await assertStatusDenied(standaloneWork(m), 409, bankConfirmation);
+  for (const fields of [
+    { cancelRequest: { status: "requested" } }, { paymentStatus: "환불완료" }, { status: "취소" },
+    { status: "교체완료" }, { userConfirmedAt: new Date() }, { orderId }, { rentalId: orderId },
+    { paymentSource: "rental:synthetic" }, { userId: null }, { paidAt: new Date() },
+  ]) {
+    const data = pendingBank();
+    Object.assign(data.stringing_applications[0], fields);
+    await assertStatusDenied(data, 409, { ...bankConfirmation, expectedStatus: data.stringing_applications[0].status });
+  }
+  await assertStatusDenied(pendingBank(), 400, { ...bankConfirmation, depositVerified: false });
+  await assertStatusDenied(pendingBank(), 400, { ...bankConfirmation, expectedRevision: undefined });
+  await assertStatusDenied(pendingBank(), 409, { ...bankConfirmation, expectedAmount: 11999 });
+  const m = model(pendingBank()), h = handlers(m);
+  const payload = workflowPayload(h, m.data.stringing_applications[0], bankConfirmation);
+  const update = (headers) => h.handleUpdateApplicationStatus(statusRequest(payload, headers), context);
+  assert.equal((await update({})).status, 403);
+  m.demo = true;
+  assert.equal((await update()).status, 403);
+  m.demo = false;
+  m.data.users[0].role = "user";
+  assert.equal((await update()).status, 403);
+  assert.equal(m.data.stringing_applications[0].paidAt, undefined);
+});
+
+test("동시 입금 확정은 한 건만 기록하고 동일 요청은 재전송 성공으로 응답한다", async () => {
+  const m = model(pendingBank()), h = handlers(m);
+  const payload = workflowPayload(h, m.data.stringing_applications[0], bankConfirmation);
+  const update = (body) => h.handleUpdateApplicationStatus(statusRequest(body), context);
+  const [first, competing, repeated] = await Promise.all([
+    update(payload), update({ ...payload, requestId: "synthetic-other-deposit" }), update(payload),
+  ]);
+  assert.equal(first.status, 200);
+  assert.equal(competing.status, 409);
+  assert.equal(repeated.status, 200);
+  assert.deepEqual(await repeated.json(), { success: true, noop: true });
+  assert.equal(m.data.stringing_applications[0].history.length, 1);
+  assert.equal(m.effects, 1);
+});
+
+test("입금 확인과 고객 취소 요청 사이에서 먼저 저장된 결제·취소 계약을 보호한다", async () => {
+  for (const winner of ["bank", "cancel"]) {
+    const m = model(pendingBank()), h = handlers(m);
+    const app = m.data.stringing_applications[0];
+    const payload = workflowPayload(h, app, bankConfirmation);
+    const bank = () => h.handleUpdateApplicationStatus(statusRequest(payload), context);
+    const cancel = () => h.handleStringingCancelRequest(request({ reasonCode: "OTHER" }), context);
+    let release, arrived;
+    const paused = new Promise((resolve) => { arrived = resolve; });
+    const gate = new Promise((resolve) => { release = resolve; });
+    m.hook = async ({ name, update }) => {
+      if (name !== "stringing_applications") return;
+      const lose = winner === "bank" ? update?.$set?.cancelRequest?.status === "requested"
+        : update?.$set?.paymentStatus === "결제완료";
+      if (lose) { arrived(); await gate; }
+    };
+    const loser = winner === "bank" ? cancel() : bank();
+    const first = await Promise.race([paused.then(() => null), loser]);
+    assert.equal(first, null, first ? await first.text() : undefined);
+    const saved = await (winner === "bank" ? bank() : cancel());
+    release();
+    assert.equal(saved.status, 200, await saved.text());
+    assert.equal((await loser).status, 409);
+    assert.equal(app.history.length, 1);
+    assert.equal(app.paymentStatus, winner === "bank" ? "결제완료" : "결제대기");
+    assert.equal(app.cancelRequest.status, winner === "cancel" ? "requested" : "none");
+  }
+});
+
+test("A→B→A 복귀 후에는 이전 확인창의 전이를 거부한다", async () => {
+  const m = model(standaloneWork()), h = handlers(m);
+  const app = m.data.stringing_applications[0];
+  const initial = workflowPayload(h, app, forward);
+  const update = (body) => h.handleUpdateApplicationStatus(statusRequest(body), context);
+  assert.equal((await update(initial)).status, 200);
+  assert.equal((await update(workflowPayload(h, app, {
+    status: "검토 중", expectedStatus: "접수완료", requestId: "synthetic-status-return",
+  }))).status, 200);
+  assert.equal(app.status, initial.expectedStatus);
+  assert.equal((await update({ ...initial, requestId: "synthetic-old-dialog" })).status, 409);
+  assert.equal((await update(initial)).status, 409);
+  assert.equal(app.history.length, 2);
 });
 
 test("NICE 방문 슬롯은 증거가 있는 보류 만료만 해제하고 다중 슬롯 정원을 유지한다", async () => {
@@ -1011,7 +1163,9 @@ test("미결제 NICE 신청은 관리자 작업 전이·PATCH 우회를 차단�
   Object.assign(m.data.stringing_applications[0], nicePending, { status: "검토 중" });
   const route = handlers(m);
   for (const status of ["접수완료", "작업 중", "교체완료", "draft"]) {
-    assert.equal((await route.handleUpdateApplicationStatus(statusRequest({ status, expectedStatus: "검토 중" }), context)).status, 409);
+    assert.equal((await route.handleUpdateApplicationStatus(statusRequest(workflowPayload(route, m.data.stringing_applications[0], {
+      status, expectedStatus: "검토 중",
+    })), context)).status, 409);
   }
   assert.equal((await route.handlePatchStringingApplication(patchRequest({
     status: "교체완료", servicePaid: true,

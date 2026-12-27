@@ -18,6 +18,7 @@ import { badgeToneVariant, getApplicationStatusTone } from "@/lib/badge-style";
 interface Props {
   applicationId: string;
   currentStatus: string;
+  workflowRevision: string;
   onUpdated?: () => void | Promise<void>; // 상태 변경 후 SWR 갱신 트리거
   disabled?: boolean;
   workPaymentCheckRequired?: boolean;
@@ -27,18 +28,20 @@ export function requestApplicationStatusChange(
   applicationId: string,
   status: string,
   expectedStatus: string,
+  expectedRevision: string,
   requestId = crypto.randomUUID(),
 ) {
   return adminMutator<{ success: boolean; noop?: boolean }>(`/api/applications/stringing/${applicationId}/status`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status, expectedStatus, requestId }),
+    body: JSON.stringify({ status, expectedStatus, expectedRevision, requestId }),
   });
 }
 
 export function ApplicationStatusSelect({
   applicationId,
   currentStatus,
+  workflowRevision,
   onUpdated,
   disabled = false,
   workPaymentCheckRequired = false,
@@ -47,7 +50,7 @@ export function ApplicationStatusSelect({
   const [selectedStatus, setSelectedStatus] = useState(currentStatus);
   const router = useRouter();
   const isCancelled = selectedStatus === "취소";
-  const isDisabled = disabled || isPending || isCancelled;
+  const isDisabled = disabled || isPending || isCancelled || !workflowRevision;
 
   // 상태 동기화
   useEffect(() => {
@@ -58,7 +61,7 @@ export function ApplicationStatusSelect({
     if (isDisabled || newStatus === currentStatus) return;
     startTransition(async () => {
       try {
-        const result = await requestApplicationStatusChange(applicationId, newStatus, currentStatus);
+        const result = await requestApplicationStatusChange(applicationId, newStatus, currentStatus, workflowRevision);
         setSelectedStatus(newStatus);
         showSuccessToast(result.noop ? "이미 적용된 상태입니다." : "상태가 성공적으로 변경되었습니다.");
       } catch (err) {
