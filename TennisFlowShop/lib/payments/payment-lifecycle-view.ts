@@ -291,7 +291,9 @@ export function resolvePaymentLifecycle(input: PaymentLifecycleInput, now: Date)
     businessStatus: text(record.status), reason: "missing_parent", independent: false };
 }
 
-export function resolveOrderPaymentLifecycle(record: Document, now: Date): PaymentLifecycleView {
+export function resolveOrderPaymentLifecycle(
+  record: Document, now: Date, session?: TossPaymentSession,
+): PaymentLifecycleView {
   const racket = Array.isArray(record.items) && record.items.some((item) => item?.kind === "racket" || item?.kind === "used_racket");
   const kind = record.shippingInfo?.withStringService || record.stringingApplicationId
     ? racket ? "racket_stringing_order" : "product_stringing_order"
@@ -302,5 +304,5 @@ export function resolveOrderPaymentLifecycle(record: Document, now: Date): Payme
     return { ...view, paymentState: "not_applicable", needsPaymentCheck: false, adminCategory: null,
       evidence: { approval: "not_applicable", internalApplication: "not_applicable" } };
   }
-  return resolvePaymentLifecycle({ kind, record }, now);
+  return resolvePaymentLifecycle({ kind, record, session }, now);
 }

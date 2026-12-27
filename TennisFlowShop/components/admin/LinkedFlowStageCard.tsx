@@ -18,11 +18,10 @@ import {
   inferLinkedFlowStage,
   LINKED_FLOW_STAGE_LIST,
   type LinkedFlowStage,
-  mapOrderStatusToPaymentStatus,
   mapStageToApplicationStatus,
   mapStageToOrderStatus,
 } from "@/lib/admin/linked-flow-stage";
-import { isOrderConfirmedStatus } from "@/lib/status/flow-status";
+import { isOrderConfirmedStatus, isOrderDeliveredStatus } from "@/lib/status/flow-status";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -36,10 +35,14 @@ type StageResponse = {
 
 interface Props {
   orderId: string;
+  applicationId: string;
+  revision: string | null;
   orderStatus: string;
   applicationStatus: string;
   paymentStatus: string;
   paymentVerified: boolean;
+  canConfirmBankTransfer: boolean;
+  paymentWaiting: boolean;
   shippingReady: boolean;
   shippingInfo: { shippingMethod?: string; deliveryMethod?: string };
   isVisitPickup: boolean;
@@ -59,7 +62,8 @@ const actionLabels: Record<LinkedFlowStage, string> = {
 };
 
 export default function LinkedFlowStageCard({
-  orderId, orderStatus, applicationStatus, paymentStatus, paymentVerified, shippingReady,
+  orderId, applicationId, revision, orderStatus, applicationStatus, paymentStatus,
+  paymentVerified, canConfirmBankTransfer, paymentWaiting, shippingReady,
   shippingInfo, isVisitPickup, readOnly, blockedReason, fallbackAction, onSectionLink, onSaved,
 }: Props) {
   // 배송 등록이 주문을 먼저 배송중으로 바꾼 경우에도 저장된 신청서에서 실제 작업 단계를 읽는다.
@@ -70,11 +74,13 @@ export default function LinkedFlowStageCard({
       ? "결제완료" : orderStatus;
   const currentStage = inferLinkedFlowStage(stageOrderStatus, applicationStatus);
   const currentIndex = currentStage ? LINKED_FLOW_STAGE_LIST.indexOf(currentStage) : -1;
-  const nextStage = currentIndex >= 0 ? LINKED_FLOW_STAGE_LIST[currentIndex + 1] : undefined;
+  const needsHandoffPreparation = currentStage === "인도준비" && orderStatus !== "배송중";
+  const nextStage = needsHandoffPreparation ? "인도준비"
+    : currentIndex >= 0 ? LINKED_FLOW_STAGE_LIST[currentIndex + 1] : undefined;
   const stageLabel = (stage: LinkedFlowStage) => stage === "인도준비" && !isVisitPickup
     ? "반송 준비" : getLinkedFlowStageLabelForDisplay(stage, shippingInfo);
   const currentLabel = currentStage ? stageLabel(currentStage) : "단계 확인 필요";
-  const [dialog, setDialog] = useState<"next" | "correction" | null>(null);
+  const [dialog, setDialog] = useState<"next" | "correction" | "bank" | null>(null);
   const [selectedStage, setSelectedStage] = useState<LinkedFlowStage | undefined>();
   const [previewSnapshot, setPreviewSnapshot] = useState<string | null>(null);
   const [isPending, setIsPending] = useState(false);
@@ -83,17 +89,21 @@ export default function LinkedFlowStageCard({
   const saving = useRef(false);
   const focusReturn = useRef<HTMLButtonElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const snapshot = JSON.stringify([orderStatus, applicationStatus, paymentStatus, paymentVerified, shippingReady, isVisitPickup]);
+  const snapshot = JSON.stringify([revision, orderStatus, applicationStatus, paymentStatus, paymentVerified, shippingReady, isVisitPickup]);
 
   const getTargetBlock = (stage: LinkedFlowStage) => {
     if (blockedReason) return blockedReason;
     if (reloadRequired) return "최신 상태를 확인하려면 페이지를 새로고침하세요.";
     if (stage === "결제대기") {
-      return paymentStatus === "결제대기" ? null : "결제 상태는 결제 정보에서 먼저 확인하세요.";
+      return paymentWaiting ? null : "결제 상태는 결제 정보에서 먼저 확인하세요.";
     }
     if (!paymentVerified) return "결제 근거를 확인한 뒤 교체 작업을 처리하세요.";
     if ((stage === "인도준비" || stage === "인도완료") && !shippingReady) {
       return isVisitPickup ? "방문 수령 정보를 먼저 등록하세요." : "반송 정보를 먼저 등록하세요.";
+    }
+    if (stage === "인도완료" && !isOrderDeliveredStatus(orderStatus) &&
+      (orderStatus !== "배송중" || applicationStatus !== "교체완료")) {
+      return "교체 작업 완료와 인도 준비를 먼저 처리해 주세요.";
     }
     return null;
   };
@@ -102,13 +112,13 @@ export default function LinkedFlowStageCard({
     ? "신청서 접수 상태를 먼저 확인하세요."
     : nextStage ? getTargetBlock(nextStage) : null;
   const canRunNext = !readOnly && !!nextStage && !nextBlock;
-  const target = dialog === "next" ? nextStage : selectedStage;
+  const target = dialog === "next" ? nextStage : dialog === "correction" ? selectedStage : undefined;
   const targetBlock = dialog && previewSnapshot !== snapshot
     ? "주문 또는 신청서가 변경되었습니다. 창을 닫고 최신 상태를 다시 확인하세요."
-    : dialog === "next" ? nextBlock : target ? getTargetBlock(target) : null;
-  const targetPayment = target ? mapOrderStatusToPaymentStatus(mapStageToOrderStatus(target)) : null;
+    : dialog === "bank" ? blockedReason || (!canConfirmBankTransfer ? "입금 확인 대상이 아닙니다." : null)
+      : dialog === "next" ? nextBlock : target ? getTargetBlock(target) : null;
   const noChange = target && mapStageToOrderStatus(target) === orderStatus &&
-    mapStageToApplicationStatus(target) === applicationStatus && targetPayment === paymentStatus;
+    mapStageToApplicationStatus(target) === applicationStatus;
   const targetPreview = target ? buildLinkedFlowStagePreview({
     stage: target,
     orderPreviousStatus: orderStatus,
@@ -124,7 +134,7 @@ export default function LinkedFlowStageCard({
       ? isVisitPickup ? "고객이 실제로 라켓을 수령했는지 확인하세요." : "택배가 실제로 배송 완료되었는지 확인하세요."
       : "신청 내용을 확인한 뒤 접수를 처리하세요.";
 
-  const openDialog = (mode: "next" | "correction", button: HTMLButtonElement) => {
+  const openDialog = (mode: "next" | "correction" | "bank", button: HTMLButtonElement) => {
     focusReturn.current = button;
     setSelectedStage(currentStage ?? undefined);
     setPreviewSnapshot(snapshot);
@@ -133,7 +143,7 @@ export default function LinkedFlowStageCard({
   };
 
   const handleSave = async () => {
-    if (saving.current || readOnly || !target || targetBlock || noChange) return;
+    if (saving.current || readOnly || !revision || (dialog !== "bank" && !target) || targetBlock || noChange) return;
     saving.current = true;
     setIsPending(true);
     setError(null);
@@ -144,14 +154,18 @@ export default function LinkedFlowStageCard({
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ stage: target }),
+          body: JSON.stringify({
+            ...(dialog === "bank" ? { action: "confirm_bank_transfer" } : { stage: target }),
+            applicationId,
+            expectedRevision: revision,
+          }),
         },
       );
       if (!result?.success) throw new Error(result?.message || "연결 진행 단계 변경에 실패했습니다.");
       setDialog(null);
       showSuccessToast(result.message || (result.noop
         ? "변경 사항이 없습니다."
-        : `'${getLinkedFlowStageLabelForDisplay(target, shippingInfo)}' 단계로 처리했습니다.`));
+        : target ? `'${getLinkedFlowStageLabelForDisplay(target, shippingInfo)}' 단계로 처리했습니다.` : "입금 확인을 완료했습니다."));
       try {
         await onSaved(result);
       } catch {
@@ -214,7 +228,13 @@ export default function LinkedFlowStageCard({
       </ol>
 
       <div id="admin-order-action">
-        {canRunNext ? (
+        {!readOnly && !blockedReason && !reloadRequired && canConfirmBankTransfer ? (
+          <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
+            <p className={cn(adminTypography.body, "min-w-0 flex-1 basis-48")}>실제 입금 내역을 확인한 뒤 처리하세요.</p>
+            <Button disabled={isPending} className="ml-auto motion-reduce:transform-none motion-reduce:transition-none"
+              onClick={(event) => openDialog("bank", event.currentTarget)}>입금 확인</Button>
+          </div>
+        ) : canRunNext ? (
           <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
             <div className="min-w-0 flex-1 basis-48">
               <h3 className={adminTypography.panelTitle}>현재 처리할 업무</h3>
@@ -222,7 +242,7 @@ export default function LinkedFlowStageCard({
             </div>
             <Button wrap="normal" disabled={isPending} className="ml-auto motion-reduce:transform-none motion-reduce:transition-none"
               onClick={(event) => openDialog("next", event.currentTarget)}>
-              {actionLabels[nextStage]} <ChevronRight aria-hidden="true" />
+              {needsHandoffPreparation ? "인도 준비 처리" : actionLabels[nextStage]} <ChevronRight aria-hidden="true" />
             </Button>
           </div>
         ) : !readOnly && reloadRequired ? (
@@ -266,9 +286,10 @@ export default function LinkedFlowStageCard({
           }}
         >
           <AlertDialogHeader>
-            <AlertDialogTitle>{dialog === "correction" ? "단계 직접 보정" : "교체 작업 단계 변경"}</AlertDialogTitle>
+            <AlertDialogTitle>{dialog === "bank" ? "무통장입금 확인" : dialog === "correction" ? "단계 직접 보정" : "교체 작업 단계 변경"}</AlertDialogTitle>
             <AlertDialogDescription>
-              {dialog === "correction"
+              {dialog === "bank" ? "입금 내역을 대조한 뒤 결제 확인을 확정하세요."
+                : dialog === "correction"
                 ? "실제 결제·작업 기록과 상태가 다를 때만 보정하세요. 결제를 되돌리는 처리는 결제 정보에서 확인하세요."
                 : nextDescription}
             </AlertDialogDescription>
@@ -287,15 +308,13 @@ export default function LinkedFlowStageCard({
             <ul className={cn(adminTypography.body, "space-y-1 rounded-md bg-muted p-3")}>
               <li>진행 단계: {currentLabel} → {stageLabel(target)}</li>
               {targetPreview.slice(1).map((line) => <li key={line}>{line}</li>)}
-              {targetPayment && targetPayment !== paymentStatus && (
-                <li>결제 상태: {paymentStatus} → {targetPayment}</li>
-              )}
             </ul>
           )}
+          {dialog === "bank" && <p className={adminTypography.body}>결제 상태: {paymentStatus} → 결제완료</p>}
           {(error || targetBlock) && <p role="alert" className="text-sm text-destructive">{error || targetBlock}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={isPending}>돌아가기</AlertDialogCancel>
-            <Button className="motion-reduce:transform-none motion-reduce:transition-none" onClick={() => void handleSave()} disabled={isPending || !target || !!targetBlock || !!noChange}>
+            <Button className="motion-reduce:transform-none motion-reduce:transition-none" onClick={() => void handleSave()} disabled={isPending || !revision || (dialog !== "bank" && !target) || !!targetBlock || !!noChange}>
               {isPending && <LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none" />}
               {isPending ? "처리 중…" : "처리 확정"}
             </Button>

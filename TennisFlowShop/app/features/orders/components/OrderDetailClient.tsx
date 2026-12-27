@@ -49,7 +49,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   isApplicationClosedForLinkedAutomation,
-  isApplicationEligibleForLinkedStage,
   isOrderBlockedForLinkedAutomation,
 } from "@/lib/admin/linked-flow-stage";
 import { inferNextActionForOperationGroup } from "@/lib/admin/next-action-guidance";
@@ -131,6 +130,13 @@ const getOrderHistoryKey = (orderId?: string) => (pageIndex: number, prev: any) 
 // 타입 정의 (서버에서 내려받는 주문 정보 형태)
 interface OrderDetail {
   linkedStringingDisplay?: OrderStringingDisplay;
+  linkedStageGuard?: {
+    revision: string;
+    paymentVerified: boolean;
+    canConfirmBankTransfer: boolean;
+    paymentWaiting: boolean;
+    shippingReady: boolean;
+  } | null;
   portfolioDemoDataKind?: import("@/types/portfolio-demo").PortfolioDemoDataKind | null;
   _id: string;
   stringingApplicationId?: string;
@@ -1217,17 +1223,13 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
   const showLinkedWorkflow = latestLinkedApplication &&
     (linkedStringingDisplay.kind === "active" || linkedStringingDisplay.kind === "pending") &&
     !hasProgressException && !hasNiceUnsettledAmountShortage;
-  const activeStageApplications = (orderDetail.stringingApplications ?? []).filter(isApplicationEligibleForLinkedStage);
   const stageBlockedReason = linkedStageBlockedReason ||
-    (!latestLinkedApplication || activeStageApplications.length !== 1 ||
-      activeStageApplications[0]?.id !== latestLinkedApplication.id
+    (!orderDetail.linkedStageGuard || !latestLinkedApplication
       ? "연결 신청서의 대상이 확실하지 않습니다. 신청서 목록을 확인하세요."
       : normalizeAdminCancelRequestStatus(latestLinkedApplication.cancelRequestStatus) === "requested"
         ? "신청서의 취소 요청을 먼저 확인하세요."
         : null);
-  const paymentVerifiedForLinkedStage = lifecycle?.paymentState === "paid" && !showPaymentReview && !hasPaymentAmountMismatch &&
-    (lifecycle.evidence.approval === "verified" || lifecycle.reason === "settled" &&
-      lifecycle.evidence.approval === "not_applicable");
+  const stageGuard = orderDetail.linkedStageGuard;
   const nextActionPanel = (
     <section aria-labelledby="admin-order-next-title" className={cn(
       showLinkedWorkflow ? "border-t border-border" : adminSurface.nextAction,
@@ -1299,11 +1301,15 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
           <LinkedFlowStageCard
             key={latestLinkedApplication.id}
             orderId={orderId}
+            applicationId={latestLinkedApplication.id}
+            revision={stageGuard?.revision ?? null}
             orderStatus={localStatus}
             applicationStatus={latestLinkedApplication.status}
             paymentStatus={orderDetail.paymentStatus}
-            paymentVerified={paymentVerifiedForLinkedStage}
-            shippingReady={hasShippingInfoRegistered}
+            paymentVerified={stageGuard?.paymentVerified === true && !showPaymentReview && !hasPaymentAmountMismatch}
+            canConfirmBankTransfer={stageGuard?.canConfirmBankTransfer === true && !hasPaymentAmountMismatch}
+            paymentWaiting={stageGuard?.paymentWaiting === true}
+            shippingReady={stageGuard?.shippingReady === true}
             shippingInfo={orderDetail.shippingInfo}
             isVisitPickup={isVisitPickup}
             readOnly={readOnly}

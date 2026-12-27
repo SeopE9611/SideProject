@@ -13,6 +13,7 @@ export const coreContractFiles = [
   "nice-reconciliation-ui.core.test.mjs",
   "nice-reconciliation-recovery.core.test.mjs",
   "payment-lifecycle-view.core.test.mjs",
+  "linked-order-stage.core.test.mjs",
   "order-idempotency-recovery.core.test.mjs",
   "payment-event-reporting.core.test.mjs",
   "toss-payment-lookup.core.test.mjs",
