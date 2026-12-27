@@ -283,6 +283,8 @@ interface ApplicationDetail {
   niceCheckout?: StringingNiceCheckoutView | null;
   paymentLifecycle?: PaymentLifecycleView;
   workPaymentCheckRequired?: boolean;
+  workflowRevision?: string;
+  pendingBankAmount?: number | null;
   niceStringingPaymentLabel?: string | null;
   paymentSource?: string | null;
   linkedPayment?: {
@@ -2686,15 +2688,17 @@ export default function StringingApplicationDetailClient({
       </header>
       {readOnly && <p className={adminTypography.caption}>Portfolio Demo 조회 전용</p>}
       <AdminStringingWorkflow applicationId={data.id} status={data.status} statusLabel={adminWorkStatus}
+        workflowRevision={data.workflowRevision} pendingBankAmount={readOnly ? null : data.pendingBankAmount}
         paymentBadge={<Badge variant={getPaymentStatusBadgeSpec(adminPaymentStatusLabel).variant}>{adminPaymentStatusLabel}</Badge>}
         guide={defaultGuide} nextGuide={nextWorkGuide} canChange={canChangeWork}
         fulfillmentLabel={isLinkedApplication ? "부모 거래에서 확인" : isAdminApplicationClosed ? "기록 조회"
           : hasAdminShippingConflict ? "정보 충돌 · 확인 필요" : hasUsableShippingRecord ? "정보 등록됨" : "정보 미등록"}
         nextActionAllowed={!hasAdminShippingConflict} workflowClosed={isAdminApplicationClosed || refundRecorded || hasCompletedLinkedFulfillment}
         onSectionLink={handleAdminSectionLink}
-        onSaved={async (target) => {
+        onSaved={async (target, bankConfirmed) => {
           const latest = await mutate();
-          if (latest?.status !== target) return false;
+          if (!latest || (target && latest.status !== target) ||
+            (bankConfirmed && latest.paymentLifecycle?.paymentState !== "paid")) return false;
           await historyMutateRef.current?.();
           router.refresh();
           return true;

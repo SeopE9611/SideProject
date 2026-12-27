@@ -65,7 +65,7 @@ test("마이페이지 교체서비스 상세는 연결 거래 상태와 결제 �
   assert.match(client, /href="#admin-stringing-payment" onClick=\{handleAdminSectionLink\}/);
   assert.match(client, /const canChangeWork = !readOnly && isStandaloneApplication && !isAdminApplicationClosed &&\s*!needsAdminCancelReview && canWorkWithPayment/);
   assert.match(adminWorkflow, /APPLICATION_STATUSES\.map/);
-  assert.match(adminWorkflow, /await requestApplicationStatusChange\(applicationId, target\)/);
+  assert.match(adminWorkflow, /await requestApplicationStatusChange\(applicationId, target, dialog\.before, dialog\.revision, dialog\.requestId\)/);
   assert.match(client, /const adminPaymentReview = Boolean\(data\.workPaymentCheckRequired \|\| data\.paymentLifecycle\?\.needsPaymentCheck\)/);
   assert.match(
     client,
@@ -84,6 +84,18 @@ test("마이페이지 교체서비스 상세는 연결 거래 상태와 결제 �
   assert.match(client, /LinkedDocsCard/);
   assert.match(client, /<AdminStringingWorkflow/);
   assert.match(client, /PaymentEditForm/);
+});
+
+test("관리자 입금 확인은 작업 탭과 확인창의 버전 및 포커스 복귀를 유지한다", () => {
+  assert.match(client, /workflowRevision=\{data\.workflowRevision\} pendingBankAmount=\{readOnly \? null : data\.pendingBankAmount\}/);
+  assert.match(client, /bankConfirmed && latest\.paymentLifecycle\?\.paymentState !== "paid"/);
+  assert.match(adminWorkflow, /action: "confirm_bank_transfer", expectedStatus: dialog\.before, expectedRevision: dialog\.revision/);
+  assert.match(adminWorkflow, /expectedAmount: dialog\.amount, depositVerified/);
+  assert.match(adminWorkflow, /checked=\{depositVerified\}/);
+  assert.match(adminWorkflow, /onCloseAutoFocus=\{[\s\S]*?trigger\.current\.focus\(\)/);
+  for (const tab of ["work", "payment", "history"]) {
+    assert.ok(client.includes(`<TabsContent value="${tab}"`));
+  }
 });
 
 test("마이페이지 교체서비스 상세는 연결 참조와 단독 신청을 분리한다", () => {

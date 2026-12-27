@@ -8,6 +8,7 @@ import { adminTypography } from "@/components/admin/admin-typography";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { adminMutator, AdminFetchError } from "@/lib/admin/adminFetcher";
 import { APPLICATION_STATUSES, type ApplicationStatus } from "@/lib/application-status";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -22,7 +23,7 @@ type WorkflowGuide = {
 
 export default function AdminStringingWorkflow({
   applicationId, status, statusLabel, paymentBadge, canChange, workflowClosed, guide,
-  nextGuide, nextActionAllowed, fulfillmentLabel, onSectionLink, onSaved,
+  nextGuide, nextActionAllowed, fulfillmentLabel, onSectionLink, onSaved, workflowRevision, pendingBankAmount,
 }: {
   applicationId: string;
   status: string;
@@ -35,52 +36,88 @@ export default function AdminStringingWorkflow({
   nextActionAllowed: boolean;
   fulfillmentLabel: string;
   onSectionLink: MouseEventHandler<HTMLAnchorElement>;
-  onSaved: (status: ApplicationStatus) => Promise<boolean>;
+  onSaved: (status?: ApplicationStatus, bankConfirmed?: boolean) => Promise<boolean>;
+  workflowRevision?: string;
+  pendingBankAmount?: number | null;
 }) {
   const active = APPLICATION_STATUSES.findIndex((step) => step === status);
   const next = active >= 0 ? APPLICATION_STATUSES[active + 1] : undefined;
-  const [dialog, setDialog] = useState<{ mode: "next" | "correct"; before: string } | null>(null);
+  const [dialog, setDialog] = useState<{
+    mode: "next" | "correct" | "bank";
+    before: string;
+    revision: string;
+    requestId: string;
+    amount?: number;
+  } | null>(null);
+  const [depositVerified, setDepositVerified] = useState(false);
   const [selected, setSelected] = useState<ApplicationStatus>();
   const [pending, setPending] = useState(false);
-  const [reloadRequired, setReloadRequired] = useState(false);
+  const [reloadMessage, setReloadMessage] = useState<string>();
+  const reloadRequired = Boolean(reloadMessage);
   const [error, setError] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const saving = useRef(false);
-  const canRunNext = !!next && canChange && nextActionAllowed && !reloadRequired;
-  const action = canRunNext ? nextGuide : guide;
+  const canRunNext = !!workflowRevision && !!next && canChange && nextActionAllowed && !reloadRequired;
+  const canConfirmBank = !!workflowRevision && pendingBankAmount != null && !reloadRequired;
+  const action = canConfirmBank
+    ? { tone: "warning", title: "무통장입금 확인", description: "신청 금액과 실제 입금 내역을 대조해 주세요.", actionLabel: "입금 확인" }
+    : canRunNext ? nextGuide : guide;
+  const isBank = dialog?.mode === "bank";
   const target = dialog?.mode === "next" ? next : selected;
-  const block = dialog && (!canChange || dialog.before !== status || (dialog.mode === "next" && !nextActionAllowed))
+  const block = dialog && (dialog.before !== status || dialog.revision !== workflowRevision ||
+    (isBank ? !canConfirmBank || dialog.amount !== pendingBankAmount : !canChange || (target !== "검토 중" && !nextActionAllowed)))
     ? "신청 상태 또는 선행 조건이 변경되었습니다. 창을 닫고 최신 정보를 확인해 주세요."
-    : target === status ? "현재 상태와 동일합니다." : undefined;
+    : !isBank && target === status ? "현재 상태와 동일합니다." : undefined;
 
-  const open = (mode: "next" | "correct", button: HTMLButtonElement) => {
+  const open = (mode: "next" | "correct" | "bank", button: HTMLButtonElement) => {
+    if (saving.current || !workflowRevision) return;
     trigger.current = button;
     setSelected(APPLICATION_STATUSES.find((step) => step === status));
     setError(undefined);
-    setDialog({ mode, before: status });
+    setDepositVerified(false);
+    setDialog({ mode, before: status, revision: workflowRevision, requestId: crypto.randomUUID(),
+      ...(mode === "bank" ? { amount: pendingBankAmount ?? undefined } : {}),
+    });
   };
 
   const save = async () => {
-    if (saving.current || reloadRequired || !dialog || !target || block) return;
+    if (saving.current || reloadRequired || !dialog || block || (isBank ? !depositVerified : !target)) return;
     saving.current = true;
     setPending(true);
     setError(undefined);
     try {
-      const response = await requestApplicationStatusChange(applicationId, target);
-      if (!response.ok) {
-        const failure = await response.json().catch(() => null);
-        throw new Error(typeof failure?.error === "string" ? failure.error : "상태 변경을 저장하지 못했습니다.");
-      }
-      const refreshed = await onSaved(target).catch(() => false);
+      const result = isBank
+        ? await adminMutator<{ success: boolean; noop?: boolean }>(`/api/applications/stringing/${applicationId}/status`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "confirm_bank_transfer", expectedStatus: dialog.before, expectedRevision: dialog.revision,
+              requestId: dialog.requestId, expectedAmount: dialog.amount, depositVerified,
+            }),
+          })
+        : target && await requestApplicationStatusChange(applicationId, target, dialog.before, dialog.revision, dialog.requestId);
+      if (!result?.success) throw new Error("저장 결과를 확인할 수 없습니다.");
+      const refreshed = await onSaved(isBank ? undefined : target, isBank).catch(() => false);
       setDialog(null);
-      setReloadRequired(!refreshed);
-      if (refreshed) showSuccessToast(`'${target}' 상태로 변경했습니다.`);
-      else showErrorToast("저장은 완료했습니다. 최신 상태를 다시 조회해 주세요.");
+      if (refreshed) {
+        showSuccessToast(result.noop ? "이미 처리된 요청입니다." : isBank ? "입금 확인을 완료했습니다." : `'${target}' 상태로 변경했습니다.`);
+      } else {
+        const message = "저장은 완료했습니다. 화면을 새로고침해 최신 상태를 확인해 주세요.";
+        setReloadMessage(message);
+        showErrorToast(message);
+      }
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "상태 변경 중 오류가 발생했습니다.";
-      setError(message);
       showErrorToast(message);
+      if (failure instanceof AdminFetchError && failure.status === 409) {
+        if (!await onSaved().catch(() => false)) {
+          setReloadMessage("최신 신청 상태를 조회하지 못했습니다. 화면을 새로고침해 주세요.");
+        }
+        setDialog(null);
+      } else {
+        setError(message);
+      }
     } finally {
       saving.current = false;
       setPending(false);
@@ -119,7 +156,7 @@ export default function AdminStringingWorkflow({
           <p aria-live="polite" className={adminTypography.caption}>
             현재 상태 <strong key={status} className="ml-1.5 text-sm text-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:duration-300">{statusLabel}</strong>
           </p>
-          {canChange && active >= 0 && !reloadRequired && (
+          {workflowRevision && canChange && active >= 0 && !reloadRequired && (
             <Button variant="ghost" size="sm" disabled={pending} onClick={(event) => open("correct", event.currentTarget)}>단계 직접 보정 <ChevronRight aria-hidden="true" /></Button>
           )}
         </div>
@@ -130,9 +167,13 @@ export default function AdminStringingWorkflow({
         <div>
           <p className={cn("text-xs font-semibold", action.tone === "urgent" ? "text-destructive" : action.tone === "warning" || reloadRequired ? "text-warning" : "text-primary")}>지금 할 일</p>
           <h2 id="admin-stringing-next-title" className="mt-2 text-xl font-semibold leading-tight tracking-tight sm:text-2xl">{reloadRequired ? "최신 상태 확인" : action.title}</h2>
-          <p className={cn(adminTypography.caption, "mt-2")}>{reloadRequired ? "저장은 완료했습니다. 화면을 새로고침해 최신 상태를 확인해 주세요." : action.description}</p>
+          <p className={cn(adminTypography.caption, "mt-2")}>{reloadMessage ?? action.description}</p>
         </div>
-        {!reloadRequired && (canRunNext ? (
+        {!reloadRequired && (canConfirmBank ? (
+          <Button wrap="normal" className="min-h-11 w-full motion-reduce:transform-none motion-reduce:transition-none" disabled={pending} onClick={(event) => open("bank", event.currentTarget)}>
+            입금 확인 <ChevronRight aria-hidden="true" />
+          </Button>
+        ) : canRunNext ? (
           <Button wrap="normal" className="min-h-11 w-full motion-reduce:transform-none motion-reduce:transition-none" disabled={pending} onClick={(event) => open("next", event.currentTarget)}>
             {pending ? "처리 중…" : nextGuide.actionLabel} <ChevronRight aria-hidden="true" />
           </Button>
@@ -149,26 +190,44 @@ export default function AdminStringingWorkflow({
           else heading.current?.focus();
         }}>
           <AlertDialogHeader>
-            <AlertDialogTitle>{dialog?.mode === "correct" ? "단계 직접 보정" : "작업 상태 변경"}</AlertDialogTitle>
-            <AlertDialogDescription>{dialog?.mode === "correct" ? "실제 작업 기록과 다를 때만 변경하세요." : nextGuide.description}</AlertDialogDescription>
+            <AlertDialogTitle>{isBank ? "무통장입금 확인" : dialog?.mode === "correct" ? "단계 직접 보정" : "작업 상태 변경"}</AlertDialogTitle>
+            <AlertDialogDescription>{isBank ? "은행 거래 내역에서 이 신청의 입금 금액을 확인해 주세요." : dialog?.mode === "correct" ? "실제 작업 기록과 다를 때만 변경하세요." : nextGuide.description}</AlertDialogDescription>
           </AlertDialogHeader>
           {dialog?.mode === "correct" && (
-            <Select value={selected} disabled={pending} onValueChange={(value) => setSelected(APPLICATION_STATUSES.find((step) => step === value))}>
+            <Select value={selected} disabled={pending} onValueChange={(value) => {
+              setSelected(APPLICATION_STATUSES.find((step) => step === value));
+              setDialog({ ...dialog, requestId: crypto.randomUUID() });
+              setError(undefined);
+            }}>
               <SelectTrigger aria-label="보정할 작업 상태"><SelectValue placeholder="상태 선택" /></SelectTrigger>
               <SelectContent>{APPLICATION_STATUSES.map((step) => <SelectItem key={step} value={step}>{step}</SelectItem>)}</SelectContent>
             </Select>
           )}
-          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 rounded-lg bg-muted/60 p-3">
-            <div><p className={adminTypography.caption}>현재 상태</p><p className={adminTypography.bodyStrong}>{dialog?.before}</p></div>
-            <span aria-hidden="true">→</span>
-            <div><p className={adminTypography.caption}>변경 후</p><p className={adminTypography.bodyStrong}>{target ?? "선택 필요"}</p></div>
-          </div>
+          {isBank ? (
+            <div className="space-y-3 rounded-lg bg-muted/60 p-3">
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+                <dt>신청번호</dt><dd className="break-all">{applicationId}</dd>
+                <dt>결제수단</dt><dd>무통장입금</dd>
+                <dt>저장된 결제 금액</dt><dd className="font-semibold tabular-nums">{dialog?.amount?.toLocaleString("ko-KR")}원</dd>
+              </dl>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={depositVerified} disabled={pending} onChange={(event) => setDepositVerified(event.target.checked)} />
+                <span>이 신청의 실제 입금 내역과 금액이 일치함을 확인했습니다.</span>
+              </label>
+            </div>
+          ) : (
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 rounded-lg bg-muted/60 p-3">
+              <div><p className={adminTypography.caption}>현재 상태</p><p className={adminTypography.bodyStrong}>{dialog?.before}</p></div>
+              <span aria-hidden="true">→</span>
+              <div><p className={adminTypography.caption}>변경 후</p><p className={adminTypography.bodyStrong}>{target ?? "선택 필요"}</p></div>
+            </div>
+          )}
           {(error || block) && <p role="alert" className="text-sm text-destructive">{error || block}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={pending}>돌아가기</AlertDialogCancel>
-            <Button onClick={() => void save()} disabled={!target || !!block || pending || reloadRequired}>
+            <Button onClick={() => void save()} disabled={(isBank ? !depositVerified : !target) || !!block || pending || reloadRequired}>
               {pending && <LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none" />}
-              {pending ? "처리 중…" : "처리 확정"}
+              {pending ? "처리 중…" : isBank ? "입금 확정" : "처리 확정"}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

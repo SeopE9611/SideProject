@@ -14,7 +14,7 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
   });
   if (!auth.ok) return auth.response;
 
-  return handleGetStringingApplication(req, id);
+  return handleGetStringingApplication(req, id, auth.isAdmin);
 }
 
 export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
