@@ -1,3 +1,4 @@
+import type { TossPaymentSession } from "@/lib/payments/toss/session";
 import type { Document } from "mongodb";
 
 import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
@@ -8,9 +9,11 @@ export function resolveAdminRentalWork(
   doc: Document,
   now: Date,
   stringingStatus: string | null,
-  { linkConflict = false, linkedApplication = false } = {},
+  { linkConflict = false, linkedApplication = false, session, lookupFailed }: {
+    linkConflict?: boolean; linkedApplication?: boolean; session?: TossPaymentSession; lookupFailed?: boolean;
+  } = {},
 ) {
-  const lifecycle = resolvePaymentLifecycle({ kind: "rental", record: doc }, now);
+  const lifecycle = resolvePaymentLifecycle({ kind: "rental", record: doc, session, lookupFailed }, now);
   const state = lifecycle.paymentState;
   const status = String(doc.status ?? "").trim().toLowerCase();
   const canceled = ["canceled", "cancelled", "취소", "환불완료"].includes(status) ||

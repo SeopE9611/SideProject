@@ -4,8 +4,7 @@ import { ObjectId } from "mongodb";
 import clientPromise from "@/lib/mongodb";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import { writeRentalHistory } from "@/app/features/rentals/utils/history";
-import { getLinkedRentalStringingStatus } from "@/lib/admin/rental-stringing-flow.server";
-import { hasRentalStringingService, isRentalStringingComplete } from "@/lib/rental-stringing-flow";
+import { assertRentalHandover, hasRentalOutboundTracking, RentalHandoverError, rentalAwaitingHandover } from "@/lib/admin/rental-handover.server";
 
 export async function POST(_: Request, { params }: { params: Promise<{ id: string }> }) {
   const accessToken = (await cookies()).get("accessToken")?.value;
@@ -26,16 +25,6 @@ export async function POST(_: Request, { params }: { params: Promise<{ id: strin
     return NextResponse.json({ message: "Bad Request" }, { status: 400 });
   }
 
-  const db = (await clientPromise).db();
-  const _id = new ObjectId(id);
-  const rental: any = await db.collection("rental_orders").findOne({
-    _id,
-    userId: new ObjectId(userId),
-  });
-  if (!rental) {
-    return NextResponse.json({ message: "Not Found" }, { status: 404 });
-  }
-
   const notReady = () =>
     NextResponse.json(
       {
@@ -46,62 +35,67 @@ export async function POST(_: Request, { params }: { params: Promise<{ id: strin
       { status: 409 },
     );
 
-  if (
-    String(rental.status ?? "").toLowerCase() !== "paid" ||
-    !String(rental?.shipping?.outbound?.trackingNumber ?? "").trim()
-  ) {
-    return notReady();
-  }
-
-  const stringingStatus = await getLinkedRentalStringingStatus(db, rental, id);
-  if (
-    (hasRentalStringingService(rental) || stringingStatus !== null) &&
-    !isRentalStringingComplete(stringingStatus)
-  ) {
-    return notReady();
-  }
-
-  const outAt = new Date().toISOString();
-  const rawDays = Number(rental?.days ?? 7);
-  const days = rawDays === 7 || rawDays === 15 || rawDays === 30 ? rawDays : 7;
-  const due = new Date(outAt);
-  due.setDate(due.getDate() + days);
-  const dueAt = due.toISOString();
-
-  const updated = await db
-    .collection("rental_orders")
-    .updateOne(
-      { _id, userId: new ObjectId(userId), status: "paid" },
-      { $set: { status: "out", outAt, dueAt, updatedAt: new Date() } },
-    );
-  if (updated.matchedCount === 0) return notReady();
-
-  if (rental.racketId) {
-    const racketId = String(rental.racketId);
-    if (ObjectId.isValid(racketId)) {
-      const rid = new ObjectId(racketId);
-      const racket = await db
-        .collection("used_rackets")
-        .findOne({ _id: rid }, { projection: { quantity: 1, status: 1 } });
-      const quantity = Number(racket?.quantity ?? 1);
-      if (!Number.isFinite(quantity) || quantity <= 1) {
-        await db
-          .collection("used_rackets")
-          .updateOne(
-            { _id: rid, status: { $in: ["available", "rented"] } },
-            { $set: { status: "rented", updatedAt: new Date() } },
-          );
+  const client = await clientPromise;
+  const db = client.db();
+  const _id = new ObjectId(id);
+  const owner = { _id, userId: new ObjectId(userId) };
+  const session = client.startSession();
+  try {
+    const result = await session.withTransaction(async () => {
+      const rentals = db.collection("rental_orders");
+      const rental = await rentals.findOne(owner, { session });
+      if (!rental) return null;
+      if (!hasRentalOutboundTracking(rental)) {
+        throw new RentalHandoverError("OUTBOUND_TRACKING_REQUIRED", 409, "출고 운송장을 확인해 주세요.");
       }
-    }
+      await assertRentalHandover(db, rental, session, "out");
+
+      const now = new Date();
+      const outAt = now.toISOString();
+      const rawDays = Number(rental.days ?? 7);
+      const days = rawDays === 7 || rawDays === 15 || rawDays === 30 ? rawDays : 7;
+      const due = new Date(outAt);
+      due.setDate(due.getDate() + days);
+      const dueAt = due.toISOString();
+      const updated = await rentals.updateOne(
+        { ...owner, ...rentalAwaitingHandover, "shipping.outbound": rental.shipping.outbound },
+        { $set: { status: "out", outAt, dueAt, updatedAt: now } },
+        { session },
+      );
+      if (!updated.matchedCount) {
+        throw new RentalHandoverError("INVALID_STATE", 409, "대여 상태가 변경되었습니다.");
+      }
+
+      const racketId = String(rental.racketId ?? "");
+      if (ObjectId.isValid(racketId)) {
+        const rid = new ObjectId(racketId);
+        const rackets = db.collection("used_rackets");
+        const racket = await rackets.findOne({ _id: rid }, { projection: { quantity: 1 }, session });
+        const quantity = Number(racket?.quantity ?? 1);
+        if (!Number.isFinite(quantity) || quantity <= 1) {
+          await rackets.updateOne(
+            { _id: rid, status: { $in: ["available", "rented"] } },
+            { $set: { status: "rented", updatedAt: now } },
+            { session },
+          );
+        }
+      }
+
+      await writeRentalHistory(db, _id, {
+        action: "out",
+        from: "paid",
+        to: "out",
+        actor: { role: "user", id: userId },
+        snapshot: { reason: "customer-receive-confirmation" },
+      }, session);
+      return { ok: true, id, status: "out", outAt, dueAt };
+    });
+    if (!result) return NextResponse.json({ message: "Not Found" }, { status: 404 });
+    return NextResponse.json(result);
+  } catch (error) {
+    if (error instanceof RentalHandoverError) return notReady();
+    throw error;
+  } finally {
+    await session.endSession();
   }
-
-  await writeRentalHistory(db, _id, {
-    action: "out",
-    from: "paid",
-    to: "out",
-    actor: { role: "user", id: userId },
-    snapshot: { reason: "customer-receive-confirmation" },
-  });
-
-  return NextResponse.json({ ok: true, id, status: "out", outAt, dueAt });
 }

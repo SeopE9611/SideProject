@@ -5,28 +5,9 @@ import { requireAdmin } from '@/lib/admin.guard';
 import { verifyAdminCsrf } from '@/lib/admin/verifyAdminCsrf';
 import { canTransitIdempotent } from '@/app/features/rentals/utils/status';
 import { appendAdminAudit } from '@/lib/admin/appendAdminAudit';
-import { getLinkedRentalStringingStatus } from '@/lib/admin/rental-stringing-flow.server';
-import { hasRentalStringingService, isRentalStringingComplete } from '@/lib/rental-stringing-flow';
+import { assertRentalHandover, RentalHandoverError, rentalAwaitingHandover } from '@/lib/admin/rental-handover.server';
 
 export const dynamic = 'force-dynamic';
-
-class RentalOutError extends Error {
-  constructor(
-    readonly code: string,
-    readonly status: number,
-    readonly message: string = code,
-  ) {
-    super(message);
-  }
-}
-
-const cancelRequestAllowsOut = {
-  $or: [
-    { cancelRequest: { $exists: false } },
-    { cancelRequest: null },
-    { 'cancelRequest.status': 'rejected' },
-  ],
-};
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const guard = await requireAdmin(req);
@@ -45,44 +26,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   try {
     const result = await session.withTransaction(async () => {
       const rentals = db.collection('rental_orders');
-      const order: any = await rentals.findOne({ _id }, { session });
-      if (!order) throw new RentalOutError('NOT_FOUND', 404);
+      const order = await rentals.findOne({ _id }, { session });
+      if (!order) throw new RentalHandoverError('NOT_FOUND', 404, 'NOT_FOUND');
 
       const currentStatus = order.status ?? 'paid';
       if (['out', 'returned'].includes(currentStatus)) {
         return { transitioned: false as const, outAt: null, dueAt: null, isVisitPickup: false };
       }
       if (!canTransitIdempotent(currentStatus, 'out') || currentStatus !== 'paid') {
-        throw new RentalOutError('INVALID_STATE', 409, '대여 시작 불가 상태');
+        throw new RentalHandoverError('INVALID_STATE', 409, '대여 시작 불가 상태');
       }
 
-      const cancelStatus = order.cancelRequest?.status;
-      if (order.cancelRequest != null && cancelStatus !== 'rejected') {
-        throw new RentalOutError('RENTAL_CANCEL_REQUEST_ACTIVE', 409);
-      }
-
-      const isVisitPickup = String(order?.servicePickupMethod ?? '').trim() === 'SHOP_VISIT';
-      const hasOutboundTracking = Boolean(
-        String(order?.shipping?.outbound?.trackingNumber ?? '').trim(),
-      );
-      if (!isVisitPickup && !hasOutboundTracking) {
-        throw new RentalOutError(
-          'OUTBOUND_TRACKING_REQUIRED',
-          409,
-          '택배 배송 건은 출고 운송장 등록 후 수령 확인 / 대여 시작을 진행할 수 있습니다.',
-        );
-      }
-
-      const stringingStatus = await getLinkedRentalStringingStatus(db, order, id);
-      if (hasRentalStringingService(order) || stringingStatus !== null) {
-        if (!isRentalStringingComplete(stringingStatus)) {
-          throw new RentalOutError(
-            'STRINGING_NOT_COMPLETED',
-            409,
-            '교체서비스가 완료된 뒤 출고 또는 대여 시작을 진행할 수 있습니다.',
-          );
-        }
-      }
+      await assertRentalHandover(db, order, session, 'out');
+      const isVisitPickup = String(order.servicePickupMethod ?? '').trim() === 'SHOP_VISIT';
 
       const transitionAt = new Date();
       const outAt = transitionAt.toISOString();
@@ -93,12 +49,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       const dueAt = due.toISOString();
 
       const updated = await rentals.updateOne(
-        { _id, status: 'paid', ...cancelRequestAllowsOut },
+        {
+          _id, ...rentalAwaitingHandover,
+          servicePickupMethod: order.servicePickupMethod ?? null,
+          'shipping.outbound': order.shipping?.outbound ?? null,
+        },
         { $set: { status: 'out', outAt, dueAt, updatedAt: transitionAt } },
         { session },
       );
       if (updated.matchedCount === 0) {
-        throw new RentalOutError('RENTAL_OUT_STATE_CONFLICT', 409);
+        throw new RentalHandoverError('RENTAL_OUT_STATE_CONFLICT', 409, '대여 상태가 변경되었습니다. 최신 상태를 확인해 주세요.');
       }
 
       await db.collection('rental_history').insertOne(
@@ -129,7 +89,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               { session },
             );
           if (racketUpdated.matchedCount === 0) {
-            throw new RentalOutError('RENTAL_RACKET_NOT_FOUND', 409);
+            throw new RentalHandoverError('RENTAL_RACKET_NOT_FOUND', 409, '대여 라켓 정보를 확인해 주세요.');
           }
         }
       }
@@ -137,7 +97,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       return { transitioned: true as const, outAt, dueAt, isVisitPickup };
     });
 
-    if (!result) throw new RentalOutError('RENTAL_OUT_FAILED', 409);
+    if (!result) throw new RentalHandoverError('RENTAL_OUT_FAILED', 409, '대여 시작 상태를 확인해 주세요.');
     if (!result.transitioned) return NextResponse.json({ ok: true, id });
 
     await appendAdminAudit(
@@ -154,7 +114,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     return NextResponse.json({ ok: true, id });
   } catch (error) {
-    if (error instanceof RentalOutError) {
+    if (error instanceof RentalHandoverError) {
       return NextResponse.json(
         { ok: false, code: error.code, message: error.message },
         { status: error.status },
