@@ -18,7 +18,6 @@ import AdminCompactField from "@/components/admin/AdminCompactField";
 import AdminConfirmDialog from "@/components/admin/AdminConfirmDialog";
 import AdminInlineEmpty from "@/components/admin/AdminInlineEmpty";
 import AdminInternalNotesCard from "@/components/admin/AdminInternalNotesCard";
-import AdminPageHeader from "@/components/admin/AdminPageHeader";
 import { PortfolioDemoDataBadge } from "@/components/admin/PortfolioDemoDataBadge";
 import AdminPageShell from "@/components/admin/AdminPageShell";
 import { LinkedDocItem } from "@/components/admin/LinkedDocsCard";
@@ -114,7 +113,7 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import useSWRInfinite from "swr/infinite";
 
@@ -447,7 +446,7 @@ type OrderDetailTab = keyof typeof orderTabLabels;
 function getOrderDetailTabForHash(hash: string): OrderDetailTab | null {
   if (["#admin-order-history", "#admin-order-notes"].includes(hash)) return "history";
   if (["#admin-order-payment", "#admin-order-cancel", "#admin-order-cancel-controls", "#admin-order-cancel-title"].includes(hash)) return "payment";
-  if (["#admin-order-items", "#admin-order-linked", "#admin-order-shipping", "#admin-order-customer", "#admin-order-status-controls"].includes(hash)) return "work";
+  if (["#admin-order-action", "#admin-order-items", "#admin-order-linked", "#admin-order-shipping", "#admin-order-customer", "#admin-order-status-controls"].includes(hash)) return "work";
   return null;
 }
 
@@ -467,7 +466,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
   const [editingItems, setEditingItems] = useState(false);
   const [editingRequest, setEditingRequest] = useState(false);
   const [isSyncingNice, setIsSyncingNice] = useState(false);
-  const [historyTab, setHistoryTab] = useState("history");
+  const orderStatusMutationLock = useRef(false);
   const [detailTab, setDetailTab] = useState<OrderDetailTab>("work");
   const [sectionNavigation, setSectionNavigation] = useState<{ hash: string; focus: boolean } | null>(null);
 
@@ -485,7 +484,6 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
     if (!sectionNavigation) return;
     const tab = getOrderDetailTabForHash(sectionNavigation.hash);
     if (tab) setDetailTab(tab);
-    if (tab === "history") setHistoryTab(sectionNavigation.hash === "#admin-order-notes" ? "notes" : "history");
   }, [sectionNavigation]);
 
   // 주문 전체 데이터를 SWR로 가져옴
@@ -504,6 +502,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
     const frame = window.requestAnimationFrame(() => {
       const target = document.getElementById(sectionNavigation.hash.slice(1));
       if (!target || !target.getClientRects().length) return;
+      if (target instanceof HTMLDetailsElement) target.open = true;
       if (sectionNavigation.focus) {
         target.tabIndex = -1;
         target.focus({ preventScroll: true });
@@ -514,7 +513,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
       setSectionNavigation(null);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [hasOrderDetail, detailTab, historyTab, sectionNavigation]);
+  }, [hasOrderDetail, detailTab, sectionNavigation]);
 
   // 처리 이력 데이터를 SWRInfinite로 가져옴. (키: `/api/orders/${orderId}/history?…`)
   const {
@@ -703,7 +702,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
         ? "교체서비스 포함"
         : isLinkedStringingOrder
           ? "교체서비스 신청 확인"
-          : "일반 주문";
+          : "일반 상품 주문";
 
   // 관리자 상세에서 “수령/배송(사용자가 체크아웃에서 선택한 값)”을 한눈에 보기 위한 배지
   // - 목록(/admin/orders)에서 쓰는 규칙과 동일한 기준으로 표시한다.
@@ -1229,19 +1228,9 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
     ? lifecycle.paymentState === "paid"
     : adminPaymentState.kind === "paid");
   const paymentComplete = paymentConfirmed || (!showPaymentReview && adminPaymentState.kind === "not_required");
-  const amountLabel = paymentConfirmed && !hasProgressException && (!isLinkedStringingOrder || !hasPaymentAmountMismatch)
+  const amountLabel = paymentConfirmed && !hasProgressException && !hasPaymentAmountMismatch
     ? "결제 금액" : "주문 총액";
   const fulfillmentComplete = isOrderDeliveredStatus(localStatus) || isOrderConfirmedStatus(localStatus);
-  const fulfillmentStarted = fulfillmentComplete || localStatus === "배송중" ||
-    getCommonOrderStatusLabel(localStatus) === "배송중";
-  const progressSteps = [
-    { label: adminPaymentState.kind === "not_required" ? "결제 불필요" : "결제 확인", done: paymentComplete },
-    { label: isVisitPickup ? "수령 준비" : "발송 준비", done: paymentComplete && fulfillmentStarted },
-    ...(!isVisitPickup ? [{ label: "배송 진행", done: paymentComplete && fulfillmentComplete }] : []),
-    { label: isVisitPickup ? "수령 완료" : "배송 완료", done: paymentComplete && fulfillmentComplete },
-  ];
-  const currentProgressIndex = fulfillmentComplete && paymentComplete
-    ? -1 : progressSteps.findIndex(({ done }) => !done);
   const nextActionHref = nextActionGuide.actionHref ??
     (fulfillmentComplete ? "#admin-order-history" : needsStringingApplication ? "#admin-order-linked" : "#admin-order-shipping");
 
@@ -1264,27 +1253,88 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
         ? "신청서의 취소 요청을 먼저 확인하세요."
         : null);
   const stageGuard = orderDetail.linkedStageGuard;
-  const nextActionPanel = (
-    <section aria-labelledby="admin-order-next-title" className={cn(
-      adminSurface.nextAction,
-      "flex flex-wrap items-center gap-3 p-4",
-      nextActionGuide.tone === "urgent" && "border-destructive/30 bg-destructive/5",
-      nextActionGuide.tone === "warning" && "border-warning/30 bg-warning/5",
-    )}>
-      <div className="min-w-0 flex-1 basis-64 [overflow-wrap:anywhere]">
-        <h2 id="admin-order-next-title" className={adminTypography.sectionTitle}>{nextActionGuide.title}</h2>
-        <p className={cn(adminTypography.caption, "mt-1")}>{nextActionGuide.description}</p>
-        {hasNiceUnsettledAmountShortage && (
-          <p className={cn(adminTypography.warning, "mt-2")}>NICE 미정산금액 부족으로 자동 카드취소가 거절되었습니다.</p>
-        )}
-      </div>
-      <Button asChild size="sm" wrap="normal" className="ml-auto">
-        <Link href={nextActionHref} onClick={handleSectionLink}>
-          {nextActionGuide.actionLabel ?? (fulfillmentComplete ? "처리 이력 보기" : needsStringingApplication ? "교체 작업 정보 보기" : "배송·수령 정보 보기")}
-        </Link>
-      </Button>
-    </section>
+  const isShippingStatus = (status: string) =>
+    status?.trim() === "배송중" || getCommonOrderStatusLabel(status) === "배송중";
+  const shippingStatus = isShippingStatus(localStatus);
+  const lastDispatch = orderDetail.history?.slice().reverse().find(
+    (entry) => isShippingStatus(entry.status),
+  ) ?? allHistory.find((entry) => isShippingStatus(entry.status));
+  const carrierConfirmedDispatch = trackingData?.success && trackingData.supported &&
+    ["배송중", "배송완료"].includes(trackingData.displayStatus);
+  const autoDispatch = !isVisitPickup && shippingStatus && !carrierConfirmedDispatch && lastDispatch?.description ===
+    "최초 배송정보 등록이 확인되어 주문 상태가 자동으로 배송중으로 전환되었습니다.";
+  const isBankConfirmation = adminPaymentState.kind === "bank_pending" &&
+    String(orderDetail.paymentMethod ?? "").replace(/\s+/g, "") === "무통장입금" &&
+    !isNicePayment && (!lifecycle || lifecycle.paymentState === "transfer" || lifecycle.paymentState === "waiting");
+  const generalSteps = isVisitPickup
+    ? ["주문 접수", "결제 확인", "수령 대기", "수령 완료"]
+    : ["주문 접수", "결제 확인", "발송 준비", "배송 중", "배송 완료"];
+  const progressIndex = !paymentComplete || hasPaymentAmountMismatch ? 1
+    : fulfillmentComplete ? generalSteps.length - 1 : !isVisitPickup && shippingStatus && !autoDispatch ? 3 : 2;
+  const isGeneralPaymentReview = showPaymentReview || hasPaymentAmountMismatch || !paymentComplete;
+  const shippingActionHref = `/admin/orders/${orderId}/shipping-update`;
+
+  type GeneralAction = { title: string; description: string; label: string; href: string;
+    status?: string; tone?: "urgent" | "warning"; register?: boolean };
+  let generalAction: GeneralAction = {
+    title: "배송·수령 정보 확인", description: "등록된 배송·수령 정보를 확인해 주세요.",
+    label: "배송·수령 정보 보기", href: "#admin-order-shipping",
+  };
+  if (isCancelProcessing || needsCancelFinalization || hasUnresolvedReversal) {
+    generalAction = { title: "결제·취소 결과 확인", description: "PG 결과와 주문 후처리 상태를 확인해 주세요.",
+      label: "결제·취소 정보 보기", href: needsCancelFinalization ? "#admin-order-cancel-controls" : "#admin-order-payment", tone: "urgent" };
+  } else if (isCancelRequested) {
+    generalAction = { title: "취소 요청 검토", description: "취소 사유와 환불 조건을 확인해 주세요.",
+      label: "취소 요청 확인", href: cancelInfo ? "#admin-order-cancel" : "#admin-order-cancel-controls", tone: "urgent" };
+  } else if (isOrderFulfillmentClosed) {
+    generalAction = { title: "주문 처리 종료", description: "완료된 주문의 처리 기록을 조회할 수 있습니다.",
+      label: "처리 이력 보기", href: "#admin-order-history" };
+  } else if (isBankConfirmation && !hasPaymentAmountMismatch) {
+    generalAction = { title: "무통장입금 확인", description: "실제 입금 내역과 주문 금액을 대조해 주세요.",
+      label: "입금 확인", href: "#admin-order-payment", status: "결제완료" };
+  } else if (isGeneralPaymentReview) {
+    generalAction = { title: "결제 근거 확인", description: "결제 승인과 주문 반영 근거를 대조해 주세요.",
+      label: "결제 정보 확인", href: "#admin-order-payment", tone: "warning" };
+  } else if (fulfillmentComplete) {
+    generalAction = { title: "완료 기록 및 후속 요청 확인", description: "구매확정 및 후속 요청을 확인해 주세요.",
+      label: "처리 이력 보기", href: "#admin-order-history" };
+  } else if (!hasShippingInfoRegistered) {
+    const registration = isVisitPickup ? "방문 수령 정보 등록" : shippingMethodLabel === "택배 배송" ? "운송장 등록" : "배송 정보 등록";
+    generalAction = { title: registration, description: isVisitPickup
+      ? "예상 수령일을 등록한 뒤 실제 방문 수령을 확인해 주세요."
+      : "택배 주문은 택배사와 운송장 번호를 등록해 주세요.",
+      label: registration, href: "#admin-order-shipping", register: true };
+  } else if (isVisitPickup) {
+    generalAction = { title: "방문 수령 확인", description: "고객에게 상품을 실제로 인도한 뒤 완료를 처리해 주세요.",
+      label: "수령 완료 처리", href: "#admin-order-shipping", status: "배송완료" };
+  } else if (autoDispatch) {
+    generalAction = { title: "실제 발송 여부 확인", description: "배송정보 등록으로 주문 상태가 자동 전환되었습니다. 택배사 인계 여부를 확인해 주세요.",
+      label: "운송장·배송 정보 확인", href: "#admin-order-shipping" };
+  } else if (shippingStatus) {
+    generalAction = { title: "배송 완료 확인", description: "고객에게 배송된 것을 확인한 뒤 완료를 처리해 주세요.",
+      label: "배송 완료 처리", href: "#admin-order-shipping", status: "배송완료" };
+  } else {
+    generalAction = { title: "실제 발송 확인", description: "운송장이 등록되었습니다. 상품을 실제로 발송한 뒤 진행해 주세요.",
+      label: "발송 처리", href: "#admin-order-shipping", status: "배송중" };
+  }
+  const generalReadLabel = generalAction.href === "#admin-order-payment" && generalAction.status
+    ? "결제 정보 보기"
+    : generalAction.href === "#admin-order-shipping" && (generalAction.status || generalAction.register)
+      ? "배송·수령 정보 보기" : generalAction.label;
+  const generalActionLink = (
+    <Button asChild wrap="normal" className="w-full min-h-11 motion-reduce:transition-none motion-reduce:transform-none">
+      <Link href={generalAction.register && !readOnly ? shippingActionHref : generalAction.href} onClick={handleSectionLink}>
+        {readOnly || generalAction.status ? generalReadLabel : generalAction.label}
+        <ChevronRight aria-hidden="true" />
+      </Link>
+    </Button>
   );
+  const generalStatusBlocked = hasProgressException || hasPaymentAmountMismatch ||
+    (isGeneralPaymentReview && !isBankConfirmation);
+  const generalStatusProps = {
+    orderId, currentStatus: localStatus, paymentStatus: orderDetail.paymentStatus,
+    shippingInfo: orderDetail.shippingInfo, readOnly, blocked: generalStatusBlocked, mutationLock: orderStatusMutationLock,
+  };
 
   const paymentBadge = lifecycle
     ? <PaymentLifecycleBadge view={lifecycle} />
@@ -1324,7 +1374,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
   );
   const paymentRows = [
     ["상품 금액", formatCurrency(productSubtotal)],
-    ...(rawServiceFee != null ? [["교체서비스", formatCurrency(serviceFee)]] : []),
+    ...((isLinkedStringingOrder && rawServiceFee != null) || serviceFee > 0 ? [["교체서비스", formatCurrency(serviceFee)]] : []),
     ...(rawShippingFee != null ? [["배송비", formatCurrency(shippingFee)]] : []),
     ...(pointsUsed > 0 ? [["포인트 사용", `-${formatCurrency(pointsUsed)}`]] : []),
   ];
@@ -1599,7 +1649,8 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
               ? "고객 발송·반송 정보"
               : getOrderDeliveryInfoTitle(orderDetail.shippingInfo)}
           </CardTitle>
-          {!readOnly && !isOrderFulfillmentClosed && !isShippingManagedByApplication && (
+          {!readOnly && !isOrderFulfillmentClosed && !isShippingManagedByApplication &&
+            (isLinkedStringingOrder || (!generalStatusBlocked && !generalAction.register)) && (
             <div className="flex justify-end">
               <Button
                 type="button"
@@ -1792,18 +1843,11 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
           )}
         </CardContent>
         {!isLinkedStringingOrder && (
-          <div className="border-t border-border px-5 py-4">
-            <p className={cn(adminTypography.panelTitle, "mb-2")}>주문 진행 상태</p>
-            <div id="admin-order-status-controls" className="max-w-[280px]">
-              <OrderStatusSelect
-                orderId={orderId!}
-                currentStatus={localStatus}
-                paymentStatus={orderDetail.paymentStatus}
-                shippingInfo={orderDetail.shippingInfo}
-                readOnly={readOnly}
-              />
-            </div>
-          </div>
+          <details id="admin-order-status-controls" open={isEditMode || undefined}
+            className="border-t border-border px-5 py-3">
+            <summary className="cursor-pointer text-sm font-medium text-muted-foreground">주문 진행 상태</summary>
+            <div className="mt-3"><OrderStatusSelect {...generalStatusProps} /></div>
+          </details>
         )}
     {/* 방문 수령 주문은 배송 요청사항 카드를 숨김 */}
     {showDeliveryOnlyFields && (isEditMode || editingRequest || orderDetail.shippingInfo.deliveryRequest) && (
@@ -2016,7 +2060,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
 
       {orderDetail.paymentLifecycle && (
         <details
-          open={showPaymentReview || undefined}
+          open={showPaymentReview || (!isLinkedStringingOrder && (hasPaymentAmountMismatch || hasCancellationReview)) || undefined}
           className="mx-5 mt-3 rounded-md border border-border"
         >
           <summary className="cursor-pointer rounded-md px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
@@ -2073,7 +2117,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                 </div>
               )}
 
-              <details open={showPaymentReview || undefined} className="group rounded-lg border border-border/60 bg-background/70 p-1">
+              <details open={showPaymentReview || (!isLinkedStringingOrder && (hasPaymentAmountMismatch || hasCancellationReview)) || undefined} className="group rounded-lg border border-border/60 bg-background/70 p-1">
                 <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 rounded-md px-3 py-2 text-ui-body-sm font-medium text-foreground transition-colors hover:bg-muted/30 [&::-webkit-details-marker]:hidden">
                   입금/PG 상세 정보
                   <span className="text-ui-label font-medium text-muted-foreground group-open:hidden">
@@ -2373,8 +2417,9 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
       <Button asChild variant="ghost" size="sm" className="-ml-2">
         <Link href="/admin/orders"><ArrowLeft aria-hidden="true" /> 주문 목록</Link>
       </Button>
-      {isLinkedStringingOrder ? (
-        <header className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] items-start gap-x-3 gap-y-1 pb-2">
+      <header className={cn("grid items-start gap-x-3 gap-y-2 pb-2",
+        isLinkedStringingOrder ? "grid-cols-[minmax(0,1fr)_minmax(0,auto)] gap-y-1"
+          : "sm:grid-cols-[minmax(0,1fr)_minmax(0,auto)]")}>
           <div className="min-w-0">
             <h1 className="break-keep text-[22px] font-semibold leading-tight tracking-tight [overflow-wrap:anywhere] sm:text-3xl">
               주문 #{shortOrderId} · {orderDetail.customer.name || "고객명 미등록"}
@@ -2383,30 +2428,15 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
               {orderTypeLabel} · {shippingMethodLabel} · 주문일시 {formatDateTime(orderDetail.date)}
             </p>
           </div>
-          <div className="min-w-0 max-w-[9rem] text-right sm:max-w-none">
+          <div className={cn("min-w-0 sm:text-right",
+            isLinkedStringingOrder && "max-w-[9rem] text-right sm:max-w-none")}>
             <p className={adminTypography.caption}>{amountLabel}</p>
             <p className="font-semibold leading-tight tracking-tight tabular-nums [overflow-wrap:anywhere] text-xl sm:text-3xl">
               {formatCurrency(orderDetail.total)}
             </p>
           </div>
-          <div className="col-span-2 min-w-0">{headerActions}</div>
-        </header>
-      ) : (
-        <AdminPageHeader
-          className="mb-0 items-end"
-          title={`주문 #${shortOrderId} · ${orderDetail.customer.name || "고객명 미등록"}`}
-          description={`주문일시 ${formatDateTime(orderDetail.date)} · ${orderTypeLabel} · ${shippingMethodLabel}`}
-          actions={
-            <div className="min-w-0 space-y-2 text-right">
-              <div>
-                <p className={adminTypography.caption}>{amountLabel}</p>
-                <p className={cn(adminTypography.kpiValue, "[overflow-wrap:anywhere]")}>{formatCurrency(orderDetail.total)}</p>
-              </div>
-              {headerActions}
-            </div>
-          }
-        />
-      )}
+          <div className={cn("min-w-0 sm:col-span-2", isLinkedStringingOrder && "col-span-2")}>{headerActions}</div>
+      </header>
       {readOnly && <p className={adminTypography.caption}>Portfolio Demo 조회 전용</p>}
 
       {showLinkedWorkflow ? (
@@ -2455,49 +2485,59 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
           {v3ActionPanel}
         </div>
       ) : (
-        <div className="space-y-3">
-          <section className={cn(adminSurface.card, "space-y-3 p-4")} aria-label="주문 진행 단계">
+        <div className={linkedOrderWorkflowGrid} aria-label="주문 진행과 다음 업무">
+          <section className="min-w-0 space-y-4 p-4 sm:p-6" aria-labelledby="admin-order-progress-heading">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className={adminTypography.bodyStrong}>{displayOrderStatusLabel}</p>
-              {orderDetail.paymentLifecycle ? (
-                <PaymentLifecycleBadge view={orderDetail.paymentLifecycle} />
-              ) : (
-                <Badge variant={getPaymentStatusBadgeSpec(paymentBadgeStatus).variant}>{paymentStatusDisplayLabel}</Badge>
-              )}
+              <h2 id="admin-order-progress-heading" tabIndex={-1} className={adminTypography.sectionTitle}>주문 진행</h2>
+              {paymentBadge}
             </div>
-            {hasProgressException ? (
-              (hasCancellationReview || showPaymentReview) && (
-                <p className={adminTypography.caption}>취소·환불 또는 PG 처리 상태를 먼저 확인하세요.</p>
-              )
-            ) : (
-              <ol className="flex flex-wrap gap-2">
-                {progressSteps.map(({ label, done }, index) => {
-                  const current = index === currentProgressIndex;
+            {!hasProgressException && (
+              <ol className={cn("relative isolate grid gap-y-2 pt-1 text-center text-xs",
+                isVisitPickup ? "grid-cols-4" : "grid-cols-5")} aria-label="진행 단계">
+                <li aria-hidden="true" className="absolute top-5 -z-10 h-0.5 bg-border"
+                  style={{ insetInline: `${50 / generalSteps.length}%` }}>
+                  <span className="block h-full bg-primary motion-safe:transition-[width] motion-safe:duration-300"
+                    style={{ width: `${progressIndex / (generalSteps.length - 1) * 100}%` }} />
+                </li>
+                {generalSteps.map((label, index) => {
+                  const current = index === progressIndex;
+                  const done = index < progressIndex || (current && fulfillmentComplete && paymentComplete);
                   return (
-                    <li key={label} aria-current={current ? "step" : undefined}
-                      className={cn("flex min-w-0 flex-1 basis-24 items-center gap-2 rounded-lg border px-2.5 py-2",
-                        done ? "border-success/25 bg-success/5" : current ? "border-primary/40 bg-primary/10" : "border-border bg-muted/30",
-                      )}>
-                      <span className={cn("grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold",
-                        done ? "bg-success/10 text-success" : current ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
-                      )} aria-hidden="true">
+                    <li key={label} aria-current={current && !done ? "step" : undefined} className="min-w-0 px-0.5">
+                      <span aria-hidden="true" className={cn("mx-auto mb-2 grid size-8 place-items-center rounded-full border-2 bg-card font-semibold motion-safe:transition-colors",
+                        done ? "border-primary bg-primary text-primary-foreground"
+                          : current ? "border-primary text-primary ring-4 ring-primary/15" : "border-border text-muted-foreground")}>
                         {done ? <Check className="size-4" /> : index + 1}
                       </span>
-                      <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">
-                        {label}
-                        <span className={cn(adminTypography.caption, "block")}>{done ? "완료" : current ? "현재 단계" : "미확인"}</span>
-                      </span>
+                      <span className={cn("block break-keep [overflow-wrap:anywhere]", current ? "font-semibold text-primary" : "text-foreground")}>{label}</span>
+                      <span className="mt-1 block text-muted-foreground">{done ? "완료" : current ? "현재" : "대기"}</span>
                     </li>
                   );
                 })}
               </ol>
             )}
+            <p className={cn(adminTypography.caption, "border-t border-border pt-3")} aria-live="polite">
+              현재 상태 <strong key={localStatus} className="ml-1.5 text-sm text-foreground motion-safe:animate-in motion-safe:fade-in">
+                {autoDispatch ? "운송장 등록 · 실제 발송 확인 필요" : displayOrderStatusLabel}
+              </strong>
+            </p>
           </section>
-          <div id="admin-order-action">{nextActionPanel}</div>
+          <LinkedOrderWorkflowAction title={generalAction.title} tone={generalAction.tone} description={
+            <>
+              <p>{generalAction.description}</p>
+              {hasNiceUnsettledAmountShortage && (
+                <p className={adminTypography.warning}>NICE 미정산금액 부족으로 자동 카드취소가 거절되었습니다.</p>
+              )}
+            </>
+          }>
+            {!readOnly && generalAction.status ? (
+              <OrderStatusSelect {...generalStatusProps}
+                primaryAction={{ status: generalAction.status, label: generalAction.label, fallback: generalActionLink }} />
+            ) : generalActionLink}
+          </LinkedOrderWorkflowAction>
         </div>
       )}
 
-      {isLinkedStringingOrder ? (
         <Tabs value={detailTab} onValueChange={(value) => setDetailTab(value as OrderDetailTab)} className="min-w-0 pt-1">
           <TabsList aria-label="주문 상세 정보" className="flex h-auto w-full justify-start gap-4 rounded-none border-b border-border bg-transparent p-0 sm:gap-6">
             {(Object.keys(orderTabLabels) as OrderDetailTab[]).map((tab) => (
@@ -2507,9 +2547,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
           <TabsContent value="work" forceMount className={v3TabContent}>
             <div className={v3ContentGrid}>
               <div className="grid min-w-0 gap-4">
-                {linkedWork}
-                {shippingSection}
-                {orderItems}
+                {isLinkedStringingOrder ? <>{linkedWork}{shippingSection}{orderItems}</> : <>{orderItems}{shippingSection}</>}
                 {stockRecords}
               </div>
               <div className="grid min-w-0 gap-4">
@@ -2557,62 +2595,6 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
             </div>
           </TabsContent>
         </Tabs>
-      ) : (
-        <>
-          <details className="text-sm">
-            <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring">섹션 이동</summary>
-            <nav aria-label="주문 상세 섹션" className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
-              {[
-                ["action", "다음 작업"],
-                ["items", "상품"],
-                ["shipping", "배송·수령"],
-                ["customer", "고객 정보"],
-                ["payment", "결제"],
-                ...(cancelInfo ? [["cancel", "취소 요청"]] : []),
-                ["cancel-controls", "취소·환불"],
-                ["history", "처리 이력"],
-                ["notes", "내부 메모"],
-              ].map(([target, label]) => (
-                <a key={target} href={`#admin-order-${target}`} className="rounded-sm underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={handleSectionLink}>
-                  {label}
-                </a>
-              ))}
-            </nav>
-          </details>
-          <div className="grid min-w-0 items-start gap-4 admin-md:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
-            <div className="grid min-w-0 gap-4">
-              <div className="grid min-w-0 gap-3">{orderItems}{stockRecords}</div>
-              {shippingSection}
-            </div>
-            <div className="grid min-w-0 gap-4">
-              {customerSection}
-              {paymentSection}
-              {cancelSection}
-            </div>
-          </div>
-          <Tabs value={historyTab} onValueChange={setHistoryTab} className={cn(adminSurface.card, "relative min-w-0")}>
-            <span id="admin-order-history" className="absolute top-0" />
-            <span id="admin-order-notes" className="absolute top-0" />
-            <TabsList aria-label="처리 이력과 내부 메모"
-              className="flex h-auto w-full justify-start gap-4 rounded-none border-b border-border bg-transparent px-4 py-0">
-              <TabsTrigger value="history" className="min-h-11 rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-primary data-[state=active]:shadow-none">처리 이력</TabsTrigger>
-              <TabsTrigger value="notes" className="min-h-11 rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-primary data-[state=active]:shadow-none">내부 메모</TabsTrigger>
-            </TabsList>
-            <TabsContent value="history" forceMount className="m-0 p-4 data-[state=inactive]:hidden">
-              <OrderHistory orderId={orderId} shippingMethod={orderDetail.shippingInfo} embedded />
-            </TabsContent>
-            <TabsContent value="notes" forceMount className="m-0 [overflow-wrap:anywhere] data-[state=inactive]:hidden">
-              <AdminInternalNotesCard
-                targetType="order"
-                targetId={orderDetail._id}
-                className="rounded-none border-0 [&>div:first-child>h3]:sr-only"
-                readOnly={readOnly}
-              />
-            </TabsContent>
-          </Tabs>
-        </>
-      )}
     </AdminPageShell>
   );
 }
