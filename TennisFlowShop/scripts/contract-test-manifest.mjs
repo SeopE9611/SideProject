@@ -14,6 +14,7 @@ export const coreContractFiles = [
   "nice-reconciliation-recovery.core.test.mjs",
   "payment-lifecycle-view.core.test.mjs",
   "linked-order-stage.core.test.mjs",
+  "admin-order-fulfillment.core.test.mjs",
   "order-idempotency-recovery.core.test.mjs",
   "payment-event-reporting.core.test.mjs",
   "toss-payment-lookup.core.test.mjs",

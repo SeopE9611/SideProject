@@ -34,6 +34,7 @@ interface ShippingFormProps {
   initialCourier?: string;
   initialTrackingNumber?: string;
   initialOrderStatus?: string;
+  fulfillmentRevision?: string;
   orderId?: string;
   onSuccess?: () => void;
   isVisitPickupOrder?: boolean;
@@ -49,6 +50,7 @@ export default function ShippingForm({
   initialCourier,
   initialTrackingNumber,
   initialOrderStatus = "",
+  fulfillmentRevision,
   orderId,
   onSuccess,
   isVisitPickupOrder = false,
@@ -209,6 +211,7 @@ export default function ShippingForm({
         },
         credentials: "include",
         body: JSON.stringify({
+          expectedRevision: fulfillmentRevision,
           expectedShipping: {
             status: initialOrderStatus,
             shippingMethod: initialRegisteredShippingMethod ?? "",

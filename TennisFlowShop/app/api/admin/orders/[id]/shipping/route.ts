@@ -1,3 +1,5 @@
+import { getOrderFulfillmentRevision, orderFulfillmentSnapshot, writeVerifiedOrderFulfillment } from "@/lib/admin/order-fulfillment.server";
+import { isOrderCancellationInFlight } from "@/lib/orders/cancel-write-guard";
 import { NextResponse } from "next/server";
 import { ObjectId } from "mongodb";
 import clientPromise from "@/lib/mongodb";
@@ -13,7 +15,7 @@ import { appendAdminAudit } from "@/lib/admin/appendAdminAudit";
 import { normalizeOrderStatus, normalizePaymentStatus } from "@/lib/admin-ops-normalize";
 import { findCourierCatalogItem, normalizeCourierCode } from "@/lib/shipping/courier-map";
 import { normalizeTrackingNumber } from "@/lib/shipping/tracking-number";
-import { isOrderTerminalStatus } from "@/lib/status/flow-status";
+import { isOrderRefundedStatus, isOrderTerminalStatus } from "@/lib/status/flow-status";
 
 const shippingMethodMap: Record<string, string> = {
   courier: "택배 배송",
@@ -28,6 +30,7 @@ const BodySchema = z
     estimatedDate: z.string().min(1),
     courier: z.any().optional(),
     trackingNumber: z.any().optional(),
+    expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     expectedShipping: z.object({ shippingMethod: z.string(), estimatedDate: z.string(), courier: z.string(), trackingNumber: z.string(), status: z.string() }).optional(),
   })
   .passthrough();
@@ -54,25 +57,19 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     const parsed = BodySchema.safeParse(body);
     if (!parsed.success) return NextResponse.json({ message: "INVALID_BODY" }, { status: 400 });
 
-    const db = (await clientPromise).db();
+    const client = await clientPromise;
+    const db = client.db();
     const orderId = new ObjectId(id);
     const { shippingMethod, estimatedDate, courier, trackingNumber } = parsed.data;
     const normalizedMethod = normalizeOrderShippingMethod(shippingMethod);
 
     const order: any = await db.collection("orders").findOne({ _id: orderId });
     if (!order) return NextResponse.json({ error: "주문을 찾을 수 없습니다." }, { status: 404 });
-    if (
-      isOrderTerminalStatus(order.status) ||
-      order.status === "취소처리중" ||
-      ["requested", "approved_pending_pg_cancel", "approved_pending_finalization"].includes(
-        String(order.cancelRequest?.status ?? ""),
-      ) ||
-      ["processing", "needs_reconciliation"].includes(
-        String(order.cancelRequest?.pgCancelClaim?.status ?? ""),
-      )
-    ) {
+    if (isOrderTerminalStatus(order.status) || isOrderCancellationInFlight(order) ||
+        order.cancelRequest?.status === "요청" ||
+        [order.paymentStatus, order.paymentInfo?.status].some(isOrderRefundedStatus)) {
       return NextResponse.json(
-        { ok: false, message: "취소된 주문은 배송 정보를 수정할 수 없습니다." },
+        { ok: false, message: "취소 또는 종료된 주문은 배송 정보를 수정할 수 없습니다." },
         { status: 403 },
       );
     }
@@ -87,17 +84,6 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     const previousEstimatedDate = prevShippingInfo.estimatedDate instanceof Date
       ? prevShippingInfo.estimatedDate.toISOString()
       : String(prevShippingInfo.estimatedDate ?? "");
-    if (
-      expected && (
-        normalizeOrderStatus(expected.status) !== normalizeOrderStatus(order.status) ||
-        expected.shippingMethod !== String(prevShippingInfo.shippingMethod ?? "") ||
-        expected.estimatedDate !== previousEstimatedDate ||
-        expected.courier !== String(prevShippingInfo.invoice?.courier ?? "") ||
-        expected.trackingNumber !== String(prevShippingInfo.invoice?.trackingNumber ?? "")
-      )
-    ) {
-      return NextResponse.json({ ok: false, message: "다른 작업으로 배송 정보가 변경되었습니다. 최신 정보를 확인해주세요." }, { status: 409 });
-    }
     const isRegistered = hasAnyRegisteredFulfillmentField(prevShippingInfo);
 
     const isOriginalVisitPickup = isVisitPickupOrder(order?.shippingInfo);
@@ -168,6 +154,26 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     const nextEstimatedDate = String(estimatedDate ?? "").trim();
     const nextCourier = normalizedCourier;
     const nextTracking = isCourier ? normalizeTrackingNumber(trackingNumber) : "";
+    const sameShipping = nextMethod === prevShippingInfo.shippingMethod &&
+      est.getTime() === new Date(previousEstimatedDate).getTime() &&
+      nextCourier === (prevShippingInfo.invoice?.courier ?? "") &&
+      nextTracking === (prevShippingInfo.invoice?.trackingNumber ?? "");
+    if (sameShipping) return NextResponse.json({ ok: true, noop: true });
+
+    if (parsed.data.expectedRevision !== getOrderFulfillmentRevision(order)) {
+      return NextResponse.json({ ok: false, message: "배송 정보가 변경되었거나 변경 기준이 없습니다. 최신 정보를 확인해주세요." }, { status: 409 });
+    }
+    if (
+      expected && (
+        normalizeOrderStatus(expected.status) !== normalizeOrderStatus(order.status) ||
+        expected.shippingMethod !== String(prevShippingInfo.shippingMethod ?? "") ||
+        expected.estimatedDate !== previousEstimatedDate ||
+        expected.courier !== String(prevShippingInfo.invoice?.courier ?? "") ||
+        expected.trackingNumber !== String(prevShippingInfo.invoice?.trackingNumber ?? "")
+      )
+    ) {
+      return NextResponse.json({ ok: false, message: "다른 작업으로 배송 정보가 변경되었습니다. 최신 정보를 확인해주세요." }, { status: 409 });
+    }
     const isFirstShippingRegistration =
       !isRegistered && Boolean(nextMethod || nextEstimatedDate || nextCourier || nextTracking);
 
@@ -243,22 +249,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       updateDoc.$unset = { "shippingInfo.invoice": "" };
     }
 
-    const result = await db.collection("orders").updateOne(
-      {
-        _id: orderId,
-        status: order.status ?? null,
-        paymentStatus: order.paymentStatus ?? null,
-        "paymentInfo.status": order.paymentInfo?.status ?? null,
-        "cancelRequest.status": order.cancelRequest?.status ?? null,
-        "cancelRequest.pgCancelClaim.status": order.cancelRequest?.pgCancelClaim?.status ?? null,
-        "shippingInfo.shippingMethod": prevShippingInfo.shippingMethod ?? null,
-        "shippingInfo.deliveryMethod": prevShippingInfo.deliveryMethod ?? null,
-        "shippingInfo.estimatedDate": prevShippingInfo.estimatedDate ?? null,
-        "shippingInfo.invoice": prevShippingInfo.invoice ?? null,
-      },
-      updateDoc,
-    );
-    if (result.matchedCount === 0) {
+    setOps.updatedAt = new Date();
+    const result = shouldAutoTransitToShipping
+      ? await writeVerifiedOrderFulfillment(client, db, order, updateDoc)
+      : (await db.collection("orders").updateOne(orderFulfillmentSnapshot(order), updateDoc)).matchedCount
+        ? "saved" : "conflict";
+    if (result === "payment") {
+      return NextResponse.json({ ok: false, message: "확인된 결제 근거가 없어 자동 배송 전환을 진행할 수 없습니다. 결제 정보를 확인해주세요." }, { status: 409 });
+    }
+    if (result === "conflict") {
       return NextResponse.json({ ok: false, message: "다른 작업으로 주문 또는 배송 정보가 변경되었습니다. 최신 정보를 확인해주세요." }, { status: 409 });
     }
 

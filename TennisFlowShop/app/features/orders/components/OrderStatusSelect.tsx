@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { AdminFetchError, adminMutator } from "@/lib/admin/adminFetcher";
 import AdminConfirmDialog from "@/components/admin/AdminConfirmDialog";
 import { Button } from "@/components/ui/button";
 
@@ -46,6 +47,7 @@ interface Props {
   orderId: string; // 대상 주문 ID
   currentStatus: string; // 서버에서 내려준 현재 상태(초깃값)
   paymentStatus: string;
+  fulfillmentRevision?: string;
   shippingInfo?: {
     shippingMethod?: string;
     deliveryMethod?: string;
@@ -67,13 +69,14 @@ export default function OrderStatusSelect({
   orderId,
   currentStatus,
   paymentStatus,
+  fulfillmentRevision,
   shippingInfo,
   readOnly = false,
   primaryAction,
   blocked = false,
   mutationLock,
 }: Props) {
-  const [pending, setPending] = useState<{ from: string; to: string } | null>(null);
+  const [pending, setPending] = useState<{ from: string; to: string; revision?: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const localMutationLock = useRef(false);
   const savingRef = mutationLock ?? localMutationLock;
@@ -121,7 +124,7 @@ export default function OrderStatusSelect({
   const requestChange = (status: string, button: HTMLElement | null) => {
     if (savingRef.current || !canChange(status)) return;
     trigger.current = button;
-    setPending({ from: current, to: status });
+    setPending({ from: current, to: status, revision: fulfillmentRevision });
   };
 
   // 셀렉트 변경 핸들러
@@ -134,7 +137,6 @@ export default function OrderStatusSelect({
     savingRef.current = true;
     setSaving(true);
     const prevStatus = current;
-    let conflictDetected = false;
     try {
       // 동일 값이면 네트워크 호출 불필요 -> 바로 리턴
       if (nextStatus === prevStatus) return;
@@ -151,23 +153,11 @@ export default function OrderStatusSelect({
         }
       }
 
-      // PATCH 호출(쿠키 인증 포함)
-      const res = await fetch(`/api/orders/${orderId}`, {
+      const result = await adminMutator<{ ok: boolean; noop?: boolean }>(`/api/orders/${orderId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        credentials: "include", // access/refresh 쿠키를 서버가 읽을 수 있게
-        body: JSON.stringify({ status: nextStatus, expectedStatus: prevStatus }),
+        body: JSON.stringify({ status: nextStatus, expectedStatus: prevStatus, expectedRevision: pending.revision }),
       });
-      if (res.status === 409) {
-        conflictDetected = true;
-        showErrorToast("다른 작업으로 주문 정보가 변경되었습니다. 최신 상태를 확인하고 다시 시도해주세요.");
-        await Promise.all([mutateStatus(), mutateOrderDetail(), mutateHistory()]);
-        return;
-      }
-      if (!res.ok) {
-        const errorMessage = await res.text().catch(() => "서버 오류");
-        throw new Error(errorMessage || "서버 오류");
-      }
 
       // 성공 후, 연관 캐시 순서대로 재검증
       await mutateStatus();
@@ -176,16 +166,18 @@ export default function OrderStatusSelect({
       await mutate((key) => typeof key === "string" && key.startsWith("/api/orders"));
 
       const displayStatus = getOrderStatusLabelForDisplay(nextStatus, shippingInfo);
-      showSuccessToast(`주문 상태가 '${displayStatus}'(으)로 변경되었습니다.`);
+      if (!result.noop) showSuccessToast(`주문 상태가 '${displayStatus}'(으)로 변경되었습니다.`);
     } catch (err: unknown) {
-      console.error(err);
-      if (conflictDetected) {
-        showErrorToast("최신 주문 정보를 불러오지 못했습니다. 화면을 새로고침해 확인해주세요.");
+      if (err instanceof AdminFetchError && err.status === 409) {
+        showErrorToast(typeof err.payload === "string" ? err.payload : err.message);
+        await Promise.allSettled([mutateStatus(), mutateOrderDetail(), mutateHistory()]);
         return;
       }
+      console.error(err);
       await mutateStatus({ status: prevStatus }, false);
 
-      const errorMessage = err instanceof Error ? err.message.trim() : "서버 오류";
+      const errorMessage = err instanceof AdminFetchError && typeof err.payload === "string"
+        ? err.payload : err instanceof Error ? err.message.trim() : "서버 오류";
 
       if (SHIPPING_GUARD_MESSAGES.has(errorMessage)) {
         showErrorToast(errorMessage);

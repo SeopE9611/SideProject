@@ -143,6 +143,7 @@ interface OrderDetail {
   } | null;
   portfolioDemoDataKind?: import("@/types/portfolio-demo").PortfolioDemoDataKind | null;
   _id: string;
+  fulfillmentRevision?: string;
   stringingApplicationId?: string;
   isStringServiceApplied?: boolean;
   status: string;
@@ -1334,6 +1335,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
   const generalStatusProps = {
     orderId, currentStatus: localStatus, paymentStatus: orderDetail.paymentStatus,
     shippingInfo: orderDetail.shippingInfo, readOnly, blocked: generalStatusBlocked, mutationLock: orderStatusMutationLock,
+    fulfillmentRevision: orderDetail.fulfillmentRevision,
   };
 
   const paymentBadge = lifecycle

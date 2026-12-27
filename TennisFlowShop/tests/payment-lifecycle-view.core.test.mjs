@@ -255,7 +255,7 @@ test("목록과 주문 상세는 공용 서버 표시 모델을 사용하고 원
   const order = readFileSync(new URL("../app/api/orders/[id]/route.ts", import.meta.url), "utf8");
   const policy = readFileSync(new URL("../lib/admin/linked-order-stage-policy.ts", import.meta.url), "utf8");
   assert.match(activity, /paymentLifecycle: resolveOrderPaymentLifecycle\(/);
-  assert.match(order, /paymentLifecycle: stagePayment\?\.view \?\? resolveOrderPaymentLifecycle\(/);
+  assert.match(order, /paymentLifecycle: stagePayment\?\.view \?\? generalPaymentView \?\? resolveOrderPaymentLifecycle\(/);
   assert.match(policy, /resolveOrderPaymentLifecycle\(order, now, paymentSession/);
   assert.doesNotMatch(order, /\bpaymentSession\b/);
 });

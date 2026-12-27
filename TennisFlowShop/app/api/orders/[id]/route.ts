@@ -1,3 +1,6 @@
+import { getOrderFulfillmentRevision, orderFulfillmentSnapshot, readOrderFulfillmentPayment, writeVerifiedOrderFulfillment } from "@/lib/admin/order-fulfillment.server";
+import { isOrderCancellationInFlight } from "@/lib/orders/cancel-write-guard";
+import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
 import { resolveOrderPaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { getLinkedOrderStageRevision, getLinkedOrderStageShipping, getUniqueLinkedOrderStageApplication, readLinkedOrderStagePayment } from "@/lib/admin/linked-order-stage-policy";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
@@ -779,6 +782,17 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     });
     const stageApp = isAdmin ? getUniqueLinkedOrderStageApplication(order, displayApps) : null;
     const stagePayment = stageApp ? await readLinkedOrderStagePayment(db, order, new Date()) : null;
+    const generalPayment = isAdmin && linkedStringingDisplay.kind === "none"
+      ? await readOrderFulfillmentPayment(db, order)
+      : null;
+    const generalPaymentView = generalPayment?.paymentNeedsReview && !generalPayment.view.needsPaymentCheck &&
+      generalPayment.view.paymentState === "paid"
+      ? {
+          ...generalPayment.view, paymentState: "checking" as const, reason: "session_mismatch" as const,
+          needsPaymentCheck: true, adminCategory: "review" as const,
+          evidence: { approval: "unconfirmed" as const, internalApplication: "unconfirmed" as const },
+        }
+      : generalPayment?.view;
     const linkedStageGuard = stageApp && stagePayment ? {
       revision: getLinkedOrderStageRevision(order, stageApp, stagePayment),
       paymentVerified: stagePayment.verified,
@@ -800,8 +814,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       : null;
     return NextResponse.json({
       ...safeOrder,
-      paymentLifecycle: stagePayment?.view ?? resolveOrderPaymentLifecycle(order, new Date()),
-      ...(isAdmin && { linkedStageGuard }),
+      paymentLifecycle: stagePayment?.view ?? generalPaymentView ?? resolveOrderPaymentLifecycle(order, new Date()),
+      ...(isAdmin && { linkedStageGuard, fulfillmentRevision: getOrderFulfillmentRevision(order) }),
       portfolioDemoDataKind,
       customer,
       items: enrichedItems,
@@ -873,7 +887,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return NextResponse.json({ ok: false, message: "INVALID_BODY" }, { status: 400 });
     }
-    const { status, payment, deliveryRequest, customer, expectedStatus } = body;
+    const { status, payment, deliveryRequest, customer, expectedStatus, expectedRevision } = body;
 
     if (!ObjectId.isValid(id)) {
       return new NextResponse("유효하지 않은 주문 ID입니다.", { status: 400 });
@@ -939,7 +953,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
     const requestedFields = Object.keys(body);
     const ownerAllowedFields = new Set(["customer", "deliveryRequest"]);
-    const adminAllowedFields = new Set(["customer", "deliveryRequest", "status", "payment", "expectedStatus"]);
+    const adminAllowedFields = new Set(["customer", "deliveryRequest", "status", "payment", "expectedStatus", "expectedRevision"]);
     const allowedFields = isAdmin ? adminAllowedFields : ownerAllowedFields;
 
     if (requestedFields.length === 0 || requestedFields.some((field) => !allowedFields.has(field))) {
@@ -962,6 +976,14 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       (!attemptsOrderStatusPatch || typeof expectedStatus !== "string")
     ) {
       return new NextResponse("기대 주문 상태 값이 올바르지 않습니다.", { status: 400 });
+    }
+    if (attemptsOrderStatusPatch) {
+      const csrf = verifyAdminCsrf(request);
+      if (!csrf.ok) return csrf.res;
+    }
+    if (expectedRevision !== undefined &&
+        (!attemptsOrderStatusPatch || typeof expectedRevision !== "string" || !/^[a-f0-9]{64}$/.test(expectedRevision))) {
+      return new NextResponse("주문 변경 기준이 올바르지 않습니다.", { status: 400 });
     }
     const attemptsPaymentStatusChange =
       Object.prototype.hasOwnProperty.call(body, "paymentStatus") ||
@@ -1175,23 +1197,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     };
 
     const __prevStatus = String(existing.status); // 기존 문서의 상태
-    if (expectedStatus !== undefined && normalizeOrderStatus(expectedStatus) !== normalizeOrderStatus(existing.status)) {
-      return new NextResponse("다른 작업으로 주문 상태가 변경되었습니다. 최신 정보를 확인해주세요.", {
-        status: 409,
-      });
-    }
-    if (
-      ["취소처리중"].includes(__prevStatus) ||
-      ["requested", "approved_pending_pg_cancel", "approved_pending_finalization"].includes(
-        String(existing.cancelRequest?.status ?? ""),
-      ) ||
-      ["processing", "needs_reconciliation"].includes(
-        String(existing.cancelRequest?.pgCancelClaim?.status ?? ""),
-      )
-    ) {
-      return new NextResponse("취소 처리 중인 주문입니다. 최신 정보를 확인해주세요.", {
-        status: 409,
-      });
+    if (isOrderCancellationInFlight(existing) || existing.cancelRequest?.status === "요청") {
+      return new NextResponse("취소 처리 중인 주문입니다. 최신 정보를 확인해주세요.", { status: 409 });
     }
     // status 유효성(현재 프로젝트에서 사용하는 상태만 허용)
     if (typeof status !== "string" || status.trim().length === 0) {
@@ -1218,13 +1225,16 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (!ALLOWED_STATUS.has(nextStatus)) {
       return new NextResponse("허용되지 않은 상태 값입니다.", { status: 400 });
     }
-    if (["상품준비중", "배송중", "배송완료"].includes(nextStatus)) {
-      if (resolveOrderPaymentStatus(existing) !== "결제완료") {
-        return new NextResponse("결제가 완료된 주문만 상품 준비·배송 단계로 변경할 수 있습니다.", {
-          status: 409,
-        });
-      }
+    // 같은 상태에 대한 재전송은 이력과 후속 작업을 다시 생성하지 않는다.
+    if (nextStatus === __prevStatus &&
+        (nextStatus !== "결제완료" || resolveOrderPaymentStatus(existing) === "결제완료")) {
+      return NextResponse.json({ ok: true, noop: true });
     }
+    if (expectedRevision !== getOrderFulfillmentRevision(existing) ||
+        (expectedStatus !== undefined && normalizeOrderStatus(expectedStatus) !== normalizeOrderStatus(existing.status))) {
+      return new NextResponse("다른 작업으로 주문이 변경되었거나 변경 기준이 없습니다. 최신 상태를 확인해주세요.", { status: 409 });
+    }
+    const requiresVerifiedPayment = ["상품준비중", "배송중", "배송완료"].includes(nextStatus);
     if (nextStatus === "배송중" || nextStatus === "배송완료") {
       const guard = canEnterShippingPhase((existing as any)?.shippingInfo);
       if (!guard.ok) {
@@ -1239,7 +1249,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
     // 주문 운영 상태와 결제 상태는 분리한다.
     // 무통장입금의 관리자 입금 확인만 이 경로에서 결제완료 전환을 허용한다.
-    const updateFields: Record<string, any> = { status: nextStatus };
+    const updateFields: Record<string, unknown> = { status: nextStatus, updatedAt: new Date() };
 
     let newPaymentStatus: string | undefined = undefined;
     const currentPaymentStatus = resolveOrderPaymentStatus(existing);
@@ -1258,10 +1268,13 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
           { status: 409 },
         );
       }
+      const payment = await readOrderFulfillmentPayment(db, existing);
+      if (!payment.canConfirmBankTransfer) {
+        return new NextResponse("입금 대기 상태와 저장된 결제 금액을 확인해주세요.", { status: 409 });
+      }
       newPaymentStatus = "결제완료";
-    }
-    if (newPaymentStatus) {
       updateFields.paymentStatus = newPaymentStatus;
+      updateFields["paymentInfo.status"] = "paid";
     }
 
     // 히스토리 메시지(방문수령은 화면/기록 문구만 수령 맥락으로 치환)
@@ -1285,32 +1298,16 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       description,
     };
 
-    // 상태 업데이트
-    const result = await orders.updateOne(
-      {
-        _id,
-        status: existing.status ?? null,
-        paymentStatus: existing.paymentStatus ?? null,
-        "paymentInfo.status": existing.paymentInfo?.status ?? null,
-        "paymentInfo.tid": existing.paymentInfo?.tid ?? null,
-        "paymentInfo.provider": existing.paymentInfo?.provider ?? null,
-        "paymentInfo.method": existing.paymentInfo?.method ?? null,
-        "cancelRequest.status": existing.cancelRequest?.status ?? null,
-        "cancelRequest.pgCancelClaim.status": existing.cancelRequest?.pgCancelClaim?.status ?? null,
-        "shippingInfo.shippingMethod": existing.shippingInfo?.shippingMethod ?? null,
-        "shippingInfo.estimatedDate": existing.shippingInfo?.estimatedDate ?? null,
-        "shippingInfo.invoice": existing.shippingInfo?.invoice ?? null,
-      },
-      {
-        $set: updateFields,
-        $push: { history: historyEntry },
-      } as any,
-    );
-
-    if (result.matchedCount === 0) {
-      return new NextResponse("주문 정보가 변경되었습니다. 최신 정보를 확인한 후 다시 시도해주세요.", {
-        status: 409,
-      });
+    const update = { $set: updateFields, $push: { history: historyEntry } };
+    const result = requiresVerifiedPayment
+      ? await writeVerifiedOrderFulfillment(client, db, existing, update as any)
+      : (await orders.updateOne(orderFulfillmentSnapshot(existing), update as any)).matchedCount
+        ? "saved" : "conflict";
+    if (result === "payment") {
+      return new NextResponse("확인된 결제 승인·입금 근거가 없습니다. 결제 정보를 먼저 확인해주세요.", { status: 409 });
+    }
+    if (result === "conflict") {
+      return new NextResponse("주문 정보가 변경되었습니다. 최신 정보를 확인한 후 다시 시도해주세요.", { status: 409 });
     }
 
     if (

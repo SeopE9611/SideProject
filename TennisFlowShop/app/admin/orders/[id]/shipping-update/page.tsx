@@ -149,6 +149,7 @@ export default async function ShippingUpdatePage({ params }: { params: Promise<{
           initialTrackingNumber={order.shippingInfo?.invoice?.trackingNumber ?? ""}
           isVisitPickupOrder={isVisitPickup}
           initialOrderStatus={String(order.status ?? "")}
+          fulfillmentRevision={order.fulfillmentRevision}
         />
     </AdminPageShell>
   );
