@@ -692,6 +692,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
           nullableTrim(line?.color),
         tensionMain: nullableTrim(line?.tensionMain),
         tensionCross: nullableTrim(line?.tensionCross),
+        ...(isAdmin && { mountingFee: line?.mountingFee == null ? null : toFiniteNonNegativeNumber(line.mountingFee) }),
         note: nullableTrim(line?.note),
       }));
       const orderHasRacket =
