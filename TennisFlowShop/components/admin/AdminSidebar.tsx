@@ -97,7 +97,7 @@ export function AdminSidebarMenu({ badgeCounts, currentHref, collapsed = false, 
           return (
             <div key={section.label} className={cn(index > 0 && "mt-1")}>
               {index === 1 && !collapsed && (
-                <p className="mb-2 mt-[18px] px-2.5 text-[11px] font-bold tracking-wide text-[var(--admin-nav-label)]">기타 관리</p>
+                <p className="mb-2 mt-[18px] px-2.5 text-[11px] font-bold tracking-wide text-[var(--admin-nav-label)]">매장 관리</p>
               )}
               {section.collapsible && !collapsed ? (
                 <details className="group">
@@ -172,12 +172,12 @@ export default function AdminSidebar({ initialCollapsed, badgeCounts = {}, curre
             href="/admin/dashboard"
             className="mr-auto flex items-center gap-1.5 rounded-lg text-[15px] admin-lg:gap-2.5 font-extrabold tracking-tight admin-lg:text-[17px] text-[var(--admin-nav-heading)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-brand)]"
           >
-            <span
+            {/* <span
               className="grid size-[34px] shrink-0 place-items-center rounded-[10px] bg-[var(--admin-brand)] text-[21px] font-black text-[var(--admin-brand-ink)]"
               aria-hidden="true"
             >
               D
-            </span>
+            </span> */}
             도깨비테니스
           </Link>
         )}
