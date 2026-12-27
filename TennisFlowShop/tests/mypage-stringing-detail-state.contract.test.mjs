@@ -65,7 +65,7 @@ test("마이페이지 교체서비스 상세는 연결 거래 상태와 결제 �
   assert.match(client, /href="#admin-stringing-payment" onClick=\{handleAdminSectionLink\}/);
   assert.match(client, /const canChangeWork = !readOnly && isStandaloneApplication && !isAdminApplicationClosed &&\s*!needsAdminCancelReview && canWorkWithPayment/);
   assert.match(adminWorkflow, /APPLICATION_STATUSES\.map/);
-  assert.match(adminWorkflow, /await requestApplicationStatusChange\(applicationId, target\)/);
+  assert.match(adminWorkflow, /await requestApplicationStatusChange\(applicationId, target, dialog\.before, dialog\.requestId\)/);
   assert.match(client, /const adminPaymentReview = Boolean\(data\.workPaymentCheckRequired \|\| data\.paymentLifecycle\?\.needsPaymentCheck\)/);
   assert.match(
     client,

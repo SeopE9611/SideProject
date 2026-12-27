@@ -1,3 +1,8 @@
+import { adminShippingConflictMessage, getAdminStringingShipping, isAdminStringingShippingClosed } from "@/app/features/stringing-applications/lib/admin-shipping";
+import { APPLICATION_STATUSES } from "@/lib/application-status";
+import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
+import { resolveRequiredPassCountFromInput } from "@/app/features/stringing-applications/lib/package-pricing";
+import { matchesStringingNiceSession } from "@/lib/payments/nice/stringing-attempt";
 import { isMemberIntentMutation } from "@/app/features/stringing-applications/api/member-submission-intent";
 import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { getStringingNiceCheckoutView } from "@/lib/payments/nice/stringing-checkout-view";
@@ -67,7 +72,7 @@ import {
   isValidTrackingNumberLength,
   normalizeTrackingNumber,
 } from "@/lib/shipping/tracking-number";
-import { isStringingCanceledStatus, isStringingCompletedStatus } from "@/lib/status/flow-status";
+import { isOrderCanceledStatus, isOrderRefundedStatus, isStringingCanceledStatus, isStringingCompletedStatus, normalizeStatusText } from "@/lib/status/flow-status";
 import { ServicePassConsumption } from "@/lib/types/pass";
 import { HistoryItem, HistoryRecord } from "@/lib/types/stringing-application-db";
 import { ObjectId, type ClientSession, type Db, type Document } from "mongodb";
@@ -604,7 +609,7 @@ function stringingCancellationSnapshot(expected: Document): Document {
   for (const key of [
     "status", "orderId", "rentalId", "paymentSource", "paymentMethod", "cancelRequest", "userConfirmedAt",
     "paymentStatus", "paymentInfo", "totalPrice", "servicePaid", "packageApplied", "packagePassId", "nicePaymentAttempt",
-    "meta", "stockDeduction", "stockRestore", "stringDetails", "stringItems", "updatedAt",
+    "meta", "stockDeduction", "stockRestore", "stringDetails", "stringItems", "updatedAt", "paymentNiceSync",
   ]) snapshot[key] = expected[key] ?? null;
   return snapshot;
 }
@@ -2112,79 +2117,151 @@ function isCancelApplicationStatus(status: unknown): boolean {
   return String(status ?? "").trim() === "취소";
 }
 
+async function hasStringingWorkPaymentEvidence(db: Db, app: Document, now: Date) {
+  const provider = normalizeStatusText(app.paymentInfo?.provider);
+  const online = isStandaloneNiceStringing(app) || provider === "tosspayments";
+  const pgOrderId = nullableTrim(app.paymentInfo?.rawSummary?.orderId);
+  const session = online && pgOrderId ? await tossPaymentSessions(db).findOne({
+    flowType: "stringing_application",
+    applicationId: String(app._id),
+    ...(provider === "tosspayments"
+      ? { provider: "toss", tossOrderId: pgOrderId }
+      : { provider: "nicepay", niceOrderId: pgOrderId }),
+  }) : null;
+  if (online && (!session || session.status !== "approved" ||
+      (app.nicePaymentAttempt && !matchesStringingNiceSession(app.nicePaymentAttempt, session)))) {
+    return false;
+  }
+
+  const view = resolvePaymentLifecycle({ kind: "stringing", record: app, session: session ?? undefined }, now);
+  if (view.needsPaymentCheck || view.refundStatus) return false;
+  if (view.paymentState === "package_applied") {
+    if (app.packageApplied !== true || !app.packagePassId || !ObjectId.isValid(String(app.packagePassId)) || !app.userId) return false;
+    const passId = new ObjectId(String(app.packagePassId));
+    const expectedCount = resolveRequiredPassCountFromInput({
+      lines: getApplicationLines(app.stringDetails),
+      stringTypes: app.stringDetails?.stringTypes,
+    });
+    if (!expectedCount) return false;
+    const [pass, charges] = await Promise.all([
+      db.collection("service_passes").findOne({ _id: passId }),
+      db.collection<ServicePassConsumption>("service_pass_consumptions")
+        .find({ applicationId: app._id, reverted: { $ne: true } }).toArray(),
+    ]);
+    return Boolean(pass && String(pass.userId) === String(app.userId) && pass.status !== "cancelled" &&
+      Number.isSafeInteger(pass.usedCount) && pass.usedCount >= expectedCount &&
+      charges.length === 1 && String(charges[0].passId) === String(passId) && (charges[0].count ?? 1) === expectedCount &&
+      Array.isArray(pass.redemptions) && pass.redemptions.some((entry) =>
+        String(entry.applicationId) === String(app._id) && !entry.reverted));
+  }
+
+  return view.paymentState === "paid" && view.evidence.internalApplication === "verified" &&
+    view.amount !== null && view.amount > 0 && view.amount === app.totalPrice &&
+    (online ? view.evidence.approval === "verified" && app.servicePaid === true
+      : view.reason === "settled" && view.evidence.approval === "not_applicable");
+}
+
 export async function handleUpdateApplicationStatus(
   req: Request,
   context: { params: { id: string } },
+  legacyAdmin?: { db: Db; userId: string },
 ) {
-  const adminAuth = await requireAdminUserFromAccessToken();
+  const adminAuth = legacyAdmin ? { ok: true as const, ...legacyAdmin } : await requireAdminUserFromAccessToken();
   if (!adminAuth.ok) return adminAuth.response;
 
   const demoMutationBlock = getPortfolioDemoAdminMutationBlock(req);
   if (demoMutationBlock) return demoMutationBlock;
 
-  // URL 파라미터로부터 신청 ID 추출
+  const csrf = verifyAdminCsrf(req);
+  if (!csrf.ok) return csrf.res;
+
   const { id } = context.params;
-  if (!ObjectId.isValid(id)) return new NextResponse("Invalid ID", { status: 400 }); // MongoDB ObjectId 형식 검증
+  if (!ObjectId.isValid(id)) return new NextResponse("Invalid ID", { status: 400 });
 
-  // 요청 본문에서 status 값 추출
-  const { status: statusStr } = await req.json(); //   변수명 명확화
-  if (!statusStr || typeof statusStr !== "string") {
-    return NextResponse.json({ error: "상태값 누락 또는 형식 오류" }, { status: 400 });
+  const body = await req.json().catch(() => null);
+  const { status, expectedStatus, requestId } = body ?? {};
+  const allowedStatuses: readonly string[] = legacyAdmin ? APPLICATION_STATUSES : [...APPLICATION_STATUSES, "draft", "취소"];
+  if (typeof status !== "string" || !allowedStatuses.includes(status) ||
+      typeof expectedStatus !== "string" || !expectedStatus.trim() || expectedStatus.length > 100 ||
+      (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId)))) {
+    return NextResponse.json({ error: "이전 상태와 변경 요청을 확인할 수 없습니다. 화면을 새로고침해 주세요." }, { status: 400 });
   }
 
-  //   상태 유니온 타입 보장
-  const STATUS_VALUES = ["draft", "검토 중", "접수완료", "작업 중", "교체완료", "취소"] as const; //
-  type AppStatus = (typeof STATUS_VALUES)[number]; //
-  const toAppStatus = (s: string): AppStatus | null =>
-    (STATUS_VALUES as readonly string[]).includes(s) ? (s as AppStatus) : null; //
-  const status = toAppStatus(statusStr); //
-  if (!status) {
-    //
-    return NextResponse.json({ error: "허용되지 않는 상태값입니다." }, { status: 400 });
-  } //
-
-  // MongoDB 연결
   const db = adminAuth.db;
-  const actorId = ObjectId.isValid(adminAuth.userId)
-    ? new ObjectId(adminAuth.userId)
-    : adminAuth.userId;
-  const beforeAppDoc = await db
-    .collection("stringing_applications")
-    .findOne({ _id: new ObjectId(id) });
-  if (!beforeAppDoc) {
-    return NextResponse.json({ error: "신청서를 찾을 수 없습니다." }, { status: 404 });
+  const actorId = ObjectId.isValid(adminAuth.userId) ? new ObjectId(adminAuth.userId) : adminAuth.userId;
+  const applicationId = new ObjectId(id);
+  const applications = db.collection("stringing_applications");
+  const beforeAppDoc = await applications.findOne({ _id: applicationId });
+  if (!beforeAppDoc) return NextResponse.json({ error: "신청서를 찾을 수 없습니다." }, { status: 404 });
+
+  const linkedSource = normalizeStatusText(beforeAppDoc.paymentSource);
+  if (beforeAppDoc.orderId || beforeAppDoc.rentalId || /^(order|rental):/.test(linkedSource)) {
+    return NextResponse.json({
+      error: "주문/대여와 연결된 신청서는 부모 거래의 진행 단계에서 변경해 주세요.",
+    }, { status: 409 });
   }
-  const linkedPaymentSource = String(beforeAppDoc.paymentSource ?? "").trim();
-  if (
-    beforeAppDoc.orderId ||
-    beforeAppDoc.rentalId ||
-    linkedPaymentSource.startsWith("order:") ||
-    linkedPaymentSource.startsWith("rental:")
-  ) {
-    return NextResponse.json(
-      {
-        error:
-          "주문/대여와 연결된 신청서는 신청서 상세에서 단독으로 상태를 변경할 수 없습니다. 연결된 주문/대여 상세의 통합 진행 단계에서 처리해주세요.",
-      },
-      { status: 409 },
-    );
-  }
+
+  const conflict = () => NextResponse.json({
+    error: "신청서가 변경되었습니다. 최신 상태를 확인해 주세요.",
+    code: "STRINGING_STATUS_CONFLICT",
+  }, { status: 409 });
+  const noop = () => NextResponse.json({ success: true, noop: true });
+  const receipt = (doc: Document) => requestId && Array.isArray(doc.history)
+    ? doc.history.find((entry) => entry?.adminStatusChange?.requestId === requestId) : null;
+  const isReplay = (doc: Document, entry = receipt(doc)) => Boolean(entry && doc.status === status &&
+    entry.status === status && entry.adminStatusChange.expectedStatus === expectedStatus &&
+    entry.adminStatusChange.actorId === String(actorId));
+  const previousReceipt = receipt(beforeAppDoc);
+  if (previousReceipt) return isReplay(beforeAppDoc, previousReceipt) ? noop() : conflict();
+  if (beforeAppDoc.status !== expectedStatus) return conflict();
+  if (beforeAppDoc.status === status) return noop();
 
   const now = new Date();
-  const wasCanceled = isCancelApplicationStatus(beforeAppDoc?.status);
+  const wasCanceled = isCancelApplicationStatus(beforeAppDoc.status);
   const willBeCanceled = isCancelApplicationStatus(status);
   const standaloneNice = isStandaloneNiceStringing(beforeAppDoc);
-  if (standaloneNice && !willBeCanceled && (wasCanceled || status === "draft")) {
-    return NextResponse.json({ error: "취소된 카드 신청서를 다시 열거나 임시저장으로 되돌릴 수 없습니다." }, { status: 409 });
+  const paymentReversed = [
+    beforeAppDoc.paymentStatus, beforeAppDoc.paymentInfo?.status,
+    beforeAppDoc.paymentInfo?.niceSync?.pgStatus, beforeAppDoc.paymentNiceSync?.pgStatus,
+  ].some((value) => isOrderRefundedStatus(value) || isOrderCanceledStatus(value) ||
+    ["부분취소", "partialcanceled", "partialcancelled", "partial_canceled", "partial_cancelled"].includes(normalizeStatusText(value)));
+  const shippingClosed = isAdminStringingShippingClosed({
+    status: beforeAppDoc.status,
+    userConfirmedAt: beforeAppDoc.userConfirmedAt,
+  });
+  if (!willBeCanceled && (shippingClosed || isOrderCanceledStatus(beforeAppDoc.status) ||
+      ["완료", "done", "completed", "취소처리중", "cancel_processing", "cancelprocessing"].includes(normalizeStatusText(beforeAppDoc.status)) ||
+      paymentReversed ||
+      ["requested", "요청", "approved", "승인", "approved_pending_pg_cancel", "approved_pending_finalization"].includes(normalizeStatusText(beforeAppDoc.cancelRequest?.status)))) {
+    return NextResponse.json({ error: "취소·환불 또는 종료 상태에서는 작업 상태를 변경할 수 없습니다." }, { status: 409 });
   }
-  if (isStringingWorkStatus(status) && needsStringingNicePaymentCheck(beforeAppDoc)) {
-    return NextResponse.json({ error: STRINGING_PAYMENT_REQUIRED_MESSAGE, code: "STRINGING_PAYMENT_CHECK_REQUIRED" }, { status: 409 });
+  if (standaloneNice && status === "draft") {
+    return NextResponse.json({ error: "카드 신청서를 임시저장으로 되돌릴 수 없습니다." }, { status: 409 });
   }
   if (isStandaloneNiceCancelLocked(beforeAppDoc) ||
       (willBeCanceled && (requiresStandaloneNiceCancellation(beforeAppDoc) || hasUntrackedStringingNicePayment(beforeAppDoc)))) {
     return standaloneNiceCancelConflict("NICEPAY 취소 진행·재조정은 전용 관리자 취소 API에서 처리해주세요.");
   }
-
+  if (isStringingWorkStatus(status)) {
+    const shipping = getAdminStringingShipping({
+      collectionMethod: beforeAppDoc.collectionMethod,
+      shippingInfo: beforeAppDoc.shippingInfo,
+    });
+    if (shipping.hasConflict) {
+      return NextResponse.json({ error: adminShippingConflictMessage }, { status: 409 });
+    }
+    try {
+      if (needsStringingNicePaymentCheck(beforeAppDoc) || !await hasStringingWorkPaymentEvidence(db, beforeAppDoc, now)) {
+        return NextResponse.json({
+          error: standaloneNice ? STRINGING_PAYMENT_REQUIRED_MESSAGE : "입금 또는 패키지 사용 근거를 확인한 뒤 작업을 진행해 주세요.",
+          code: "STRINGING_PAYMENT_CHECK_REQUIRED",
+        }, { status: 409 });
+      }
+    } catch (error) {
+      console.error("[handleUpdateApplicationStatus] payment evidence unavailable", error);
+      return NextResponse.json({ error: "결제 근거를 조회할 수 없습니다. 잠시 후 다시 확인해 주세요." }, { status: 503 });
+    }
+  }
 
   const finalize = async (session?: ClientSession) => {
     let gaugeRestore: any = {
@@ -2224,6 +2301,7 @@ export async function handleUpdateApplicationStatus(
       status,
       date: now,
       description,
+      ...(requestId && { adminStatusChange: { requestId, expectedStatus, actorId: String(actorId) } }),
     };
 
     // 상태 + 이력 함께 업데이트
@@ -2241,6 +2319,7 @@ export async function handleUpdateApplicationStatus(
     const updateOps: any = {
       $set: {
         status,
+        updatedAt: now,
         ...(variantRestore.setFields ?? {}),
         ...(gaugeRestore.setFields ?? {}),
         ...((colorRestore as any).setFields ?? {}),
@@ -2258,16 +2337,19 @@ export async function handleUpdateApplicationStatus(
       .updateOne(
         session
           ? { _id: new ObjectId(id) }
-          : stringingCancellationSnapshot(beforeAppDoc),
+          : {
+              ...stringingCancellationSnapshot(beforeAppDoc),
+              collectionMethod: beforeAppDoc.collectionMethod ?? null,
+              shippingInfo: beforeAppDoc.shippingInfo ?? null,
+            },
         updateOps, { session },
       );
 
     // 신청서를 찾지 못했을 경우
     if (result.matchedCount === 0) {
       if (session) throw new Error("STRINGING_CANCEL_SAVE_FAILED");
-      if (await db.collection("stringing_applications").findOne({ _id: new ObjectId(id) })) {
-        return NextResponse.json({ error: "신청서가 변경되었습니다. 최신 상태를 확인해주세요." }, { status: 409 });
-      }
+      const latest = await applications.findOne({ _id: applicationId });
+      if (latest) return isReplay(latest) ? noop() : conflict();
       return NextResponse.json({ error: "신청서를 찾을 수 없습니다." }, { status: 404 });
     }
 
@@ -2279,7 +2361,13 @@ export async function handleUpdateApplicationStatus(
       ? await withStandaloneCancelTransaction(db, beforeAppDoc, finalize)
       : await finalize();
   } catch (error) {
-    if (error instanceof StringingCancelWriteError) return error.response;
+    if (error instanceof StringingCancelWriteError) {
+      if (error.response.status === 409 && requestId) {
+        const latest = await applications.findOne({ _id: applicationId });
+        if (latest && isReplay(latest)) return noop();
+      }
+      return error.response;
+    }
     console.error("[handleUpdateApplicationStatus] cancellation transaction failed", error);
     return NextResponse.json({ error: "신청서 취소 저장에 실패했습니다." }, { status: 500 });
   }
@@ -3482,7 +3570,11 @@ export async function handleGetApplicationHistory(
   const paginated = allLogs.slice(skip, skip + limit);
 
   return NextResponse.json({
-    history: paginated,
+    history: paginated.map((entry: HistoryItem) => ({
+      status: entry.status,
+      date: entry.date,
+      description: entry.description,
+    })),
     total: allLogs.length,
   });
 }

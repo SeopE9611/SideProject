@@ -8,6 +8,7 @@ import { adminTypography } from "@/components/admin/admin-typography";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { AdminFetchError } from "@/lib/admin/adminFetcher";
 import { APPLICATION_STATUSES, type ApplicationStatus } from "@/lib/application-status";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -35,14 +36,15 @@ export default function AdminStringingWorkflow({
   nextActionAllowed: boolean;
   fulfillmentLabel: string;
   onSectionLink: MouseEventHandler<HTMLAnchorElement>;
-  onSaved: (status: ApplicationStatus) => Promise<boolean>;
+  onSaved: (status?: ApplicationStatus) => Promise<boolean>;
 }) {
   const active = APPLICATION_STATUSES.findIndex((step) => step === status);
   const next = active >= 0 ? APPLICATION_STATUSES[active + 1] : undefined;
-  const [dialog, setDialog] = useState<{ mode: "next" | "correct"; before: string } | null>(null);
+  const [dialog, setDialog] = useState<{ mode: "next" | "correct"; before: string; requestId: string } | null>(null);
   const [selected, setSelected] = useState<ApplicationStatus>();
   const [pending, setPending] = useState(false);
-  const [reloadRequired, setReloadRequired] = useState(false);
+  const [reloadMessage, setReloadMessage] = useState<string>();
+  const reloadRequired = Boolean(reloadMessage);
   const [error, setError] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -50,15 +52,16 @@ export default function AdminStringingWorkflow({
   const canRunNext = !!next && canChange && nextActionAllowed && !reloadRequired;
   const action = canRunNext ? nextGuide : guide;
   const target = dialog?.mode === "next" ? next : selected;
-  const block = dialog && (!canChange || dialog.before !== status || (dialog.mode === "next" && !nextActionAllowed))
+  const block = dialog && (!canChange || dialog.before !== status || (target !== "검토 중" && !nextActionAllowed))
     ? "신청 상태 또는 선행 조건이 변경되었습니다. 창을 닫고 최신 정보를 확인해 주세요."
     : target === status ? "현재 상태와 동일합니다." : undefined;
 
   const open = (mode: "next" | "correct", button: HTMLButtonElement) => {
+    if (saving.current) return;
     trigger.current = button;
     setSelected(APPLICATION_STATUSES.find((step) => step === status));
     setError(undefined);
-    setDialog({ mode, before: status });
+    setDialog({ mode, before: status, requestId: crypto.randomUUID() });
   };
 
   const save = async () => {
@@ -67,20 +70,27 @@ export default function AdminStringingWorkflow({
     setPending(true);
     setError(undefined);
     try {
-      const response = await requestApplicationStatusChange(applicationId, target);
-      if (!response.ok) {
-        const failure = await response.json().catch(() => null);
-        throw new Error(typeof failure?.error === "string" ? failure.error : "상태 변경을 저장하지 못했습니다.");
-      }
+      const result = await requestApplicationStatusChange(applicationId, target, dialog.before, dialog.requestId);
       const refreshed = await onSaved(target).catch(() => false);
       setDialog(null);
-      setReloadRequired(!refreshed);
-      if (refreshed) showSuccessToast(`'${target}' 상태로 변경했습니다.`);
-      else showErrorToast("저장은 완료했습니다. 최신 상태를 다시 조회해 주세요.");
+      if (refreshed) {
+        showSuccessToast(result.noop ? "이미 적용된 상태입니다." : `'${target}' 상태로 변경했습니다.`);
+      } else {
+        const message = "저장은 완료했습니다. 화면을 새로고침해 최신 상태를 확인해 주세요.";
+        setReloadMessage(message);
+        showErrorToast(message);
+      }
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "상태 변경 중 오류가 발생했습니다.";
-      setError(message);
       showErrorToast(message);
+      if (failure instanceof AdminFetchError && failure.status === 409) {
+        if (!await onSaved().catch(() => false)) {
+          setReloadMessage("최신 신청 상태를 조회하지 못했습니다. 화면을 새로고침해 주세요.");
+        }
+        setDialog(null);
+      } else {
+        setError(message);
+      }
     } finally {
       saving.current = false;
       setPending(false);
@@ -130,7 +140,7 @@ export default function AdminStringingWorkflow({
         <div>
           <p className={cn("text-xs font-semibold", action.tone === "urgent" ? "text-destructive" : action.tone === "warning" || reloadRequired ? "text-warning" : "text-primary")}>지금 할 일</p>
           <h2 id="admin-stringing-next-title" className="mt-2 text-xl font-semibold leading-tight tracking-tight sm:text-2xl">{reloadRequired ? "최신 상태 확인" : action.title}</h2>
-          <p className={cn(adminTypography.caption, "mt-2")}>{reloadRequired ? "저장은 완료했습니다. 화면을 새로고침해 최신 상태를 확인해 주세요." : action.description}</p>
+          <p className={cn(adminTypography.caption, "mt-2")}>{reloadMessage ?? action.description}</p>
         </div>
         {!reloadRequired && (canRunNext ? (
           <Button wrap="normal" className="min-h-11 w-full motion-reduce:transform-none motion-reduce:transition-none" disabled={pending} onClick={(event) => open("next", event.currentTarget)}>
@@ -153,7 +163,11 @@ export default function AdminStringingWorkflow({
             <AlertDialogDescription>{dialog?.mode === "correct" ? "실제 작업 기록과 다를 때만 변경하세요." : nextGuide.description}</AlertDialogDescription>
           </AlertDialogHeader>
           {dialog?.mode === "correct" && (
-            <Select value={selected} disabled={pending} onValueChange={(value) => setSelected(APPLICATION_STATUSES.find((step) => step === value))}>
+            <Select value={selected} disabled={pending} onValueChange={(value) => {
+              setSelected(APPLICATION_STATUSES.find((step) => step === value));
+              setDialog({ ...dialog, requestId: crypto.randomUUID() });
+              setError(undefined);
+            }}>
               <SelectTrigger aria-label="보정할 작업 상태"><SelectValue placeholder="상태 선택" /></SelectTrigger>
               <SelectContent>{APPLICATION_STATUSES.map((step) => <SelectItem key={step} value={step}>{step}</SelectItem>)}</SelectContent>
             </Select>

@@ -2694,7 +2694,7 @@ export default function StringingApplicationDetailClient({
         onSectionLink={handleAdminSectionLink}
         onSaved={async (target) => {
           const latest = await mutate();
-          if (latest?.status !== target) return false;
+          if (!latest || (target && latest.status !== target)) return false;
           await historyMutateRef.current?.();
           router.refresh();
           return true;
