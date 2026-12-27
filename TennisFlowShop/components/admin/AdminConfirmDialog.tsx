@@ -24,6 +24,8 @@ interface AdminConfirmDialogProps {
   confirmText?: string;
   cancelText?: string;
   confirmDisabled?: boolean;
+  statusChange?: [string, string];
+  restoreFocus?: () => void;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
   onCancel?: () => void;
@@ -52,6 +54,8 @@ export default function AdminConfirmDialog({
   confirmText = "확인",
   cancelText = "취소",
   confirmDisabled = false,
+  statusChange,
+  restoreFocus,
   onOpenChange,
   onConfirm,
   onCancel,
@@ -79,7 +83,13 @@ export default function AdminConfirmDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
-      <AlertDialogContent>
+      <AlertDialogContent
+        className={statusChange || restoreFocus ? "w-[calc(100%-2rem)] rounded-xl motion-reduce:animate-none" : undefined}
+        onCloseAutoFocus={restoreFocus ? (event) => {
+          event.preventDefault();
+          restoreFocus();
+        } : undefined}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle className="flex items-center gap-2">
             {severity === "danger" && <AlertTriangle className="h-4 w-4 text-destructive" />}
@@ -89,6 +99,12 @@ export default function AdminConfirmDialog({
             {description}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {statusChange && (
+          <dl className="grid grid-cols-2 gap-3 rounded-lg bg-muted p-3 text-sm">
+            <div><dt className="text-muted-foreground">현재</dt><dd className="font-semibold">{statusChange[0]}</dd></div>
+            <div><dt className="text-muted-foreground">처리 후</dt><dd className="font-semibold">{statusChange[1]}</dd></div>
+          </dl>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel>{cancelText}</AlertDialogCancel>
           <AlertDialogAction
