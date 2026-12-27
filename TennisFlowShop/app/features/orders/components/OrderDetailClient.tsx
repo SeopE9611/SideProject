@@ -889,18 +889,23 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
     paymentInfo: orderDetail.paymentInfo,
     paymentNiceSync: orderDetail.paymentNiceSync,
   });
-  const showPaymentReview = needsPaymentCheck || orderDetail.paymentLifecycle?.needsPaymentCheck;
+  const lifecycle = orderDetail.paymentLifecycle;
+  const showPaymentReview = needsPaymentCheck || lifecycle?.needsPaymentCheck;
   // Keep the common guide's wording, and route the operator to the control or information it refers to.
   const isDispatchPreparation = orderGuide.nextAction === "배송중 처리 필요";
   const isVisitHandoff = orderGuide.nextAction === "방문 수령 완료 처리 필요";
   const needsOrderStatusControl = adminPaymentState.kind !== "not_required" && (isDispatchPreparation || isVisitHandoff);
   const isCancelProcessing =
     localStatus === "취소처리중" ||
-    [localStatus, orderDetail.paymentLifecycle?.cancelRequestStatus].some(
+    [localStatus, lifecycle?.cancelRequestStatus].some(
       (status) => getCommonOrderStatusLabel(status) === "취소처리중" ||
+        status === "approved_pending_pg_cancel" ||
         status === "approved_pending_finalization",
     );
   const showCancelProgress = isCancelProcessing || cancelInfo?.status === "requested";
+  const hasUnresolvedReversal = lifecycle?.refundStatus === "partial_cancel" ||
+    (Boolean(lifecycle?.refundStatus) && !isOrderFulfillmentClosed);
+  const hasCancellationReview = showCancelProgress || needsCancelFinalization || hasUnresolvedReversal;
   const showLinkedShippingAction =
     !readOnly && !isOrderFulfillmentClosed && linkedStringingDisplay.kind !== "canceled";
   const nextActionGuide: AdminNextActionGuide = isCancelRequested
@@ -937,10 +942,10 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
             actionLabel: linkedStringingDisplay.applicationId ? "연결 신청서 이력 보기" : undefined,
             actionHref: linkedStringingDisplay.applicationId ? `/admin/applications/stringing/${linkedStringingDisplay.applicationId}` : undefined,
           }
-      : showPaymentReview
+      : showPaymentReview || hasUnresolvedReversal
         ? {
             tone: "warning",
-            title: orderDetail.paymentLifecycle?.needsPaymentCheck
+            title: lifecycle?.needsPaymentCheck || hasUnresolvedReversal
               ? "결제 결과 확인 필요"
               : adminPaymentState.actionLabel ?? "결제 상태 확인 필요",
             actionLabel: "결제 정보 확인",
@@ -1163,8 +1168,11 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
       .catch(() => showErrorToast("문의 양식 복사에 실패했습니다."));
   };
 
-  const showPaymentSync = !readOnly && !editingPayment &&
-    String(orderDetail.paymentProvider ?? "").trim().toLowerCase() === "nicepay";
+  const isNicePayment = String(orderDetail.paymentProvider ?? "").trim().toLowerCase() === "nicepay";
+  const showPaymentSync = !readOnly && !editingPayment && isNicePayment;
+  const hasConfirmedNiceCancellation = isNicePayment && !hasCancellationReview && !showPaymentReview &&
+    (lifecycle?.paymentState === "canceled" || lifecycle?.paymentState === "refunded") &&
+    [paymentNicePgStatus, paymentInfoStatus].some((status) => status === "canceled" || status === "cancelled");
 
   const handleShippingUpdate = () => {
     if (readOnly) return;
@@ -1186,9 +1194,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
     router.push(`/admin/orders/${orderId}/shipping-update`);
   };
 
-  const lifecycle = orderDetail.paymentLifecycle;
-  const hasProgressException = isCanceled || showCancelProgress || needsCancelFinalization ||
-    Boolean(lifecycle?.refundStatus);
+  const hasProgressException = isCanceled || hasCancellationReview || Boolean(lifecycle?.refundStatus);
   const paymentConfirmed = !showPaymentReview && (lifecycle
     ? lifecycle.paymentState === "paid"
     : adminPaymentState.kind === "paid");
@@ -1266,7 +1272,9 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
           )}
         </div>
         {hasProgressException ? (
-          <p className={adminTypography.caption}>취소·환불 또는 PG 처리 상태를 먼저 확인하세요.</p>
+          (hasCancellationReview || showPaymentReview) && (
+            <p className={adminTypography.caption}>취소·환불 또는 PG 처리 상태를 먼저 확인하세요.</p>
+          )
         ) : (
           <ol className="flex flex-wrap gap-2">
             {progressSteps.map(({ label, done }, index) => {
@@ -2364,7 +2372,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
               description={isCancelProcessing ? "결제 정보에서 PG 취소 진행 상태를 확인하세요." : cancelInfo.description}
               reasonSummary={cancelInfo.reasonSummary}
               tone={showCancelProgress ? "warning" : cancelInfo.tone}
-              rightSlot={
+              rightSlot={hasConfirmedNiceCancellation && !cancelInfo.refundAccount ? null : (
                 <div className="rounded-md border border-border/60 bg-background px-3 py-2">
                   <p className="text-ui-label font-medium text-muted-foreground">환불 계좌 정보</p>
                   <dl className="mt-2 space-y-1 text-ui-label text-foreground/90">
@@ -2382,7 +2390,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
                     </div>
                   </dl>
                 </div>
-              }
+              )}
             />
             {!readOnly && isCancelRequested && localStatus !== "취소" && (
               <div className="mt-2 flex justify-end">
