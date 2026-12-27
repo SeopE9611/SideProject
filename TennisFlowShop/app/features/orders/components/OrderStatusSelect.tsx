@@ -1,5 +1,9 @@
 "use client";
 
+import { useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import AdminConfirmDialog from "@/components/admin/AdminConfirmDialog";
+import { Button } from "@/components/ui/button";
+
 import {
   Select,
   SelectContent,
@@ -52,6 +56,9 @@ interface Props {
     };
   };
   readOnly?: boolean;
+  primaryAction?: { status: string; label: string; fallback: ReactNode };
+  blocked?: boolean;
+  mutationLock?: MutableRefObject<boolean>;
 }
 
 const ORDER_PROGRESS_STATUSES = ["대기중", "결제완료", "상품준비중", "배송중", "배송완료"] as const;
@@ -62,7 +69,17 @@ export default function OrderStatusSelect({
   paymentStatus,
   shippingInfo,
   readOnly = false,
+  primaryAction,
+  blocked = false,
+  mutationLock,
 }: Props) {
+  const [pending, setPending] = useState<{ from: string; to: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const localMutationLock = useRef(false);
+  const savingRef = mutationLock ?? localMutationLock;
+  const trigger = useRef<HTMLElement | null>(null);
+  const selectTrigger = useRef<HTMLButtonElement>(null);
+
   // 상태 전용 SWR: fallbackData로 초기 상태 주입 -> 첫 렌더 안정화
   const { data: statusData, mutate: mutateStatus } = useSWR<StatusRes>(
     `/api/orders/${orderId}/status`,
@@ -99,8 +116,23 @@ export default function OrderStatusSelect({
       status === current || isPaymentComplete || status === "대기중" || status === "결제완료",
   );
 
+  const canChange = (status: string) =>
+    !blocked && !readOnly && !isLocked && status !== current && selectableStatuses.includes(status);
+  const requestChange = (status: string, button: HTMLElement | null) => {
+    if (savingRef.current || !canChange(status)) return;
+    trigger.current = button;
+    setPending({ from: current, to: status });
+  };
+
   // 셀렉트 변경 핸들러
   const handleChange = async (nextStatus: string) => {
+    if (savingRef.current) {
+      showErrorToast("다른 주문 상태 변경을 처리하고 있습니다.");
+      return;
+    }
+    if (!pending || pending.from !== current || !canChange(nextStatus)) return;
+    savingRef.current = true;
+    setSaving(true);
     const prevStatus = current;
     let conflictDetected = false;
     try {
@@ -161,11 +193,47 @@ export default function OrderStatusSelect({
       }
 
       showErrorToast(`상태 변경 실패: ${errorMessage || "서버 오류"}`);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
+  const confirmation = (
+    <AdminConfirmDialog
+      open={pending !== null}
+      onOpenChange={(open) => { if (!open) setPending(null); }}
+      title={primaryAction ? `${primaryAction.label} 처리할까요?` : "주문 상태를 변경할까요?"}
+      description="실제 업무 처리 여부를 확인한 후 진행해 주세요."
+      confirmText={primaryAction?.label ?? "상태 변경"}
+      statusChange={pending ? [
+        getOrderStatusLabelForDisplay(pending.from, shippingInfo),
+        getOrderStatusLabelForDisplay(pending.to, shippingInfo),
+      ] : undefined}
+      confirmDisabled={saving || !pending || pending.from !== current || !canChange(pending.to)}
+      onConfirm={() => { if (pending) void handleChange(pending.to); }}
+      restoreFocus={() => {
+        if (trigger.current?.isConnected && !trigger.current.matches(":disabled")) trigger.current.focus();
+        else document.getElementById("admin-order-progress-heading")?.focus();
+      }}
+    />
+  );
+  if (primaryAction) {
+    return (
+      <>
+        {saving || canChange(primaryAction.status) ? (
+          <Button wrap="normal" className="w-full min-h-11 motion-reduce:transition-none motion-reduce:transform-none"
+            disabled={saving} onClick={(event) => requestChange(primaryAction.status, event.currentTarget)}>
+            {saving ? "처리 중…" : primaryAction.label}
+          </Button>
+        ) : primaryAction.fallback}
+        {confirmation}
+      </>
+    );
+  }
   return (
-    <div className="w-[200px]">
+    <div className="w-full max-w-[200px]">
+      {confirmation}
       {/*
         취소 / 구매확정 / 환불 상태는 최종 상태로 보고 셀렉트 변경을 막습니다.
         - 취소: 이미 종료된 주문
@@ -176,9 +244,9 @@ export default function OrderStatusSelect({
         <div className="rounded-md border border-border bg-muted px-3 py-2 text-ui-body-sm text-muted-foreground">
           {getOrderStatusLabelForDisplay(current, shippingInfo)} · 조회 전용
         </div>
-      ) : isLocked ? (
+      ) : isLocked || blocked ? (
         <div className="px-3 py-2 border rounded-md bg-muted text-muted-foreground text-ui-body-sm italic">
-          {isRefunded
+          {blocked ? "결제·취소 상태 확인 필요" : isRefunded
             ? "결제취소/환불 상태 · 일반 상태 변경 불가"
             : isConfirmed
               ? "구매확정됨 (변경 불가)"
@@ -187,8 +255,8 @@ export default function OrderStatusSelect({
                 : "취소됨 (변경 불가)"}
         </div>
       ) : (
-        <Select value={current} onValueChange={handleChange}>
-          <SelectTrigger>
+        <Select value={current} disabled={saving} onValueChange={(status) => requestChange(status, selectTrigger.current)}>
+          <SelectTrigger ref={selectTrigger} aria-label="주문 상태 변경">
             <SelectValue placeholder="주문 상태 선택" />
           </SelectTrigger>
           <SelectContent>
