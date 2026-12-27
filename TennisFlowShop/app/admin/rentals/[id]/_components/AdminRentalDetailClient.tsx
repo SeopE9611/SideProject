@@ -1,10 +1,11 @@
 "use client";
 
+import { paymentLifecycleLabel } from "@/lib/payments/payment-lifecycle-presentation";
+import type { PaymentLifecycleView } from "@/lib/payments/payment-lifecycle-view";
 import { PaymentLifecycleSummary } from "@/components/payments/PaymentLifecycleSummary";
 
 import AdminRentalHistory from "@/app/admin/rentals/_components/AdminRentalHistory";
 import {
-  derivePaymentStatus,
   deriveShippingStatus,
   getRentalOverdueDays,
 } from "@/app/features/rentals/utils/status";
@@ -26,7 +27,6 @@ import {
   Card,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -62,9 +62,7 @@ import {
   CreditCard,
   Loader2,
   Package,
-  Settings,
   Truck,
-  Wrench,
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -510,11 +508,6 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
     }
   }
 
-  const Outbound = data?.shipping?.outbound;
-  const ReturnShip = data?.shipping?.return;
-  const canConfirmPayment =
-    data.status === "pending" && (!data.cancelRequest || data.cancelRequest.status === "rejected");
-
   // 취소 요청 상태 정보
   const cancelInfo = buildAdminCancelRequestView(data?.cancelRequest, "rental");
   const cancelRefundAccount = data?.cancelRequest?.refundAccount
@@ -532,7 +525,14 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
     linkedApplication?.status ?? data?.stringingApplicationStatus ?? "",
   ).trim();
   const hasLinkedApplication = hasRentalStringingService(data);
-  const isStringingComplete = isRentalStringingComplete(linkedApplicationStatus);
+  const linkedSource = String(linkedApplication?.paymentSource ?? "");
+  const hasLinkConflict = Boolean(linkedApplication && (
+    (linkedApplication.rentalId && String(linkedApplication.rentalId) !== id) ||
+    (linkedSource.startsWith("rental:") && linkedSource !== `rental:${id}`) ||
+    linkedSource.startsWith("order:")
+  ));
+  const isStringingComplete = Boolean(linkedApplication) && !hasLinkConflict &&
+    isRentalStringingComplete(linkedApplicationStatus);
   const normalizedStatus = String(data?.status ?? "")
     .trim()
     .toLowerCase();
@@ -549,13 +549,19 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
     (hasLinkedApplication && !isStringingComplete) ||
     (!isVisitPickup && !hasOutboundTracking);
 
-  const paymentLabel =
-    data?.paymentStatusLabel ?? (derivePaymentStatus(data) === "paid" ? "결제완료" : "결제대기");
-  const paymentSource = data?.paymentStatusSource ?? "derived";
-  const isNicePayment =
-    String(data?.paymentProvider ?? "")
-      .trim()
-      .toLowerCase() === "nicepay";
+  const lifecycle: PaymentLifecycleView | undefined = data.paymentLifecycle;
+  const paymentState = lifecycle?.paymentState;
+  const paymentLabel = lifecycle ? paymentLifecycleLabel(lifecycle)
+    : data.paymentStatusSource === "explicit" ? data.paymentStatusLabel : "결제 확인 필요";
+  const provider = String(data.paymentProvider ?? "").trim().toLowerCase();
+  const isNicePayment = provider === "nicepay";
+  const isManualPayment = provider === "manual_bank_transfer";
+  const canConfirmPayment = data.status === "pending" && paymentState === "transfer" &&
+    (!provider || isManualPayment) &&
+    (!data.cancelRequest || data.cancelRequest.status === "rejected");
+  const paid = paymentState === "paid";
+  const rentalStageLabel = getCommonRentalStatusLabel(data.status) ?? rentalStatusLabels[data.status] ?? data.status;
+  const rentalTotalLabel = paid ? "총 결제 금액" : "주문 총액";
   const stringingName = data?.stringing?.name ? String(data.stringing.name) : null;
   const stringPrice = Number(
     data?.amount?.stringPrice ?? (data?.stringing?.requested ? (data?.stringing?.price ?? 0) : 0),
@@ -578,108 +584,70 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
     data?.stringingReservationLabel,
   );
 
-  const lowerStatus = normalizedStatus;
-  const lowerPayment = String(paymentLabel ?? "").toLowerCase();
   const hasCancelRequested = cancelInfo?.status === "requested";
-  const needsPaymentCheck =
-    lowerPayment.includes("대기") ||
-    lowerPayment.includes("입금") ||
-    lowerPayment.includes("미입금") ||
-    lowerPayment.includes("pending");
-  const isBeforeOut = lowerStatus === "pending" || lowerStatus === "paid";
-  const hasReturnTracking = Boolean(String(data?.shipping?.return?.trackingNumber ?? "").trim());
-  const needsReturnCheck = isOut && (Boolean(data?.dueAt) || hasReturnTracking);
-  const needsDepositRefund = isReturned && !data?.depositRefundedAt;
-  const nextActionGuide: AdminNextActionGuide = hasCancelRequested
-    ? {
-        tone: "urgent",
-        title: "취소 요청 검토 필요",
-        description: "취소 요청 카드 기준으로 승인/거절을 우선 검토하세요.",
-      }
-    : hasStatusOrderMismatch
-      ? {
-          tone: "urgent",
-          title: "상태 순서 확인 필요",
-          description:
-            "교체 작업이 완료되지 않았는데 대여가 인도 또는 반납 단계로 진행되었습니다. 교체 작업 상태와 처리 이력을 확인하세요.",
-        }
-      : needsPaymentCheck
-        ? {
-            tone: "warning",
-            title: "결제 상태 확인 필요",
-            description: "입금/결제 반영 여부를 확인한 뒤 대여 라켓 인도 여부를 판단하세요.",
-          }
-        : isBeforeOut && hasLinkedApplication && !isStringingComplete
-          ? {
-              tone: "warning",
-              title: "교체 작업 완료 필요",
-              description:
-                "대여에 포함된 교체 작업이 완료된 뒤 대여 라켓 인도 또는 대여 시작을 진행하세요.",
-            }
-          : isBeforeOut && !isVisitPickup && hasOutboundTracking
-            ? {
-                tone: "warning",
-                title: "인도 완료 · 수령 확인 대기",
-                description: "고객 수령 확인 후 대여를 시작하세요.",
-              }
-            : isBeforeOut
-              ? {
-                  tone: "warning",
-                  title: isVisitPickup ? "방문 수령 처리 필요" : "인도 운송장 등록 필요",
-                  description: isVisitPickup
-                    ? "고객 방문 수령을 확인한 뒤 대여를 시작하세요."
-                    : "교체 작업 완료 상태를 확인한 뒤 인도 운송장을 등록하세요.",
-                  actionLabel: isVisitPickup ? undefined : "인도 운송장 등록/수정",
-                  actionHref: isVisitPickup ? undefined : `/admin/rentals/${id}/shipping-update`,
-                }
-              : needsReturnCheck
-                ? {
-                    tone: "info",
-                    title: "반납 확인 필요",
-                    description: isVisitPickup
-                      ? "반납 예정일과 라켓 상태를 확인한 뒤 방문 반납 처리를 진행하세요."
-                      : "반납 운송장과 라켓 상태를 확인한 뒤 반납 처리를 진행하세요.",
-                  }
-                : needsDepositRefund
-                  ? {
-                      tone: "warning",
-                      title: "보증금 환불 확인",
-                      description:
-                        "반납 상태·라켓 상태·환불 계좌를 확인한 뒤 보증금 환불 처리 여부를 판단하세요.",
-                    }
-                  : hasLinkedApplication
-                    ? {
-                        tone: "info",
-                        title: "대여에 포함된 교체 작업 확인",
-                        description:
-                          "대여 결제에 포함된 교체 작업 상태를 확인한 뒤 후속 처리를 진행하세요.",
-                      }
-                    : {
-                        tone: "success",
-                        title: "추가 조치 필요 없음",
-                        description: "현재 기준으로 즉시 필요한 추가 조치는 없습니다.",
-                      };
-  const recommendedActions = [
-    { label: "결제 정보 확인", href: "#admin-rental-payment", show: true },
-    {
-      label: "인도/반납 정보 확인",
-      href: "#admin-rental-shipping",
-      show: true,
-    },
-    { label: "반납 처리 확인", href: "#admin-rental-return", show: true },
-    { label: "보증금 환불 확인", href: "#admin-rental-deposit", show: true },
-    {
-      label: "교체 작업 정보 확인",
-      href: "#admin-rental-linked-docs",
-      show: hasLinkedApplication,
-    },
-    {
-      label: "취소 요청 확인",
-      href: "#admin-rental-cancel",
-      show: hasCancelRequested,
-    },
-    { label: "처리 이력 보기", href: "#admin-rental-history", show: true },
-  ].filter((action) => action.show);
+  const isCanceledState = ["canceled", "cancelled", "취소", "환불완료"].includes(normalizedStatus);
+  const isEnded = isCanceledState || paymentState === "canceled" || paymentState === "refunded";
+  const isPgCancelPending = ["approved_pending_pg_cancel", "approved_pending_finalization"].includes(
+    lifecycle?.cancelRequestStatus ?? "",
+  ) || ["processing", "needs_reconciliation", "pg_canceled"].includes(data.cancelRequest?.pgCancelClaim?.status) ||
+    ["cancel_processing", "cancelprocessing", "취소처리중"].includes(normalizedStatus);
+  const hasNiceDepositProof = data.depositRefund?.provider === "nicepay" &&
+    data.depositRefund.status === "completed" && Boolean(data.paymentTid) &&
+    data.depositRefund.tid === data.paymentTid && data.depositRefund.pgStatus === "partialcanceled";
+  const depositReview = lifecycle?.rentalDepositRefundStatus === "checking" ||
+    Boolean(isNicePayment && data.depositRefundedAt && !hasNiceDepositProof);
+  const depositComplete = lifecycle?.rentalDepositRefundStatus === "completed" &&
+    (isManualPayment || (isNicePayment && hasNiceDepositProof));
+  const needsPaymentReview = !depositReview &&
+    (!lifecycle || lifecycle.needsPaymentCheck || paymentState === "partial_cancel");
+  const hasDeposit = Number(data.amount?.deposit) > 0;
+  const needsDepositRefund = data.status === "returned" && paid && hasDeposit &&
+    !isEnded && !hasCancelRequested && !isPgCancelPending && !data.depositRefundedAt && !depositReview && !depositComplete;
+  const depositLabel = depositComplete ? "환불 완료"
+    : depositReview ? "환불 처리 결과 확인"
+    : data.depositRefundedAt ? "환불 기록 확인"
+    : isEnded ? "별도 보증금 처리 대상 아님"
+    : !hasDeposit ? "보증금 없음"
+    : !paid ? "결제 확인 전"
+    : isReturned ? "반납 후 환불 확인" : "보관 중";
+  const hasReturnTracking = Boolean(String(data.shipping?.return?.trackingNumber ?? "").trim());
+  const canRegisterOutbound = !readOnly && data.status === "paid" && paid && !data.outAt &&
+    !isEnded && !isVisitPickup && !hasCancelRequested && !isPgCancelPending &&
+    (!hasLinkedApplication || isStringingComplete);
+  const canStartRental = data.status === "paid" && paid && !data.outAt && !isEnded &&
+    !isPgCancelPending && !blockRentalStart;
+  const canReturnRental = data.status === "out" && !isEnded;
+  const canMarkRefund = needsDepositRefund && (isManualPayment || (isNicePayment && Boolean(data.paymentTid)));
+  const canCorrectRefund = data.status === "returned" && isManualPayment &&
+    Boolean(data.depositRefundedAt) && !depositReview && !isEnded &&
+    !hasCancelRequested && !isPgCancelPending;
+  const showLinkedWork = hasLinkedApplication || hasStringingSummary;
+  const nextActionGuide: AdminNextActionGuide = (() => {
+    const guide = (tone: AdminNextActionTone, title: string, description: string, section: string, actionLabel: string) =>
+      ({ tone, title, description, actionHref: `#admin-rental-${section}`, actionLabel });
+    if (isPgCancelPending) return guide("urgent", "PG 취소 처리 결과 확인", "결제사 취소와 내부 반영 근거를 확인해 주세요.", "payment", "결제 근거 보기");
+    if (hasCancelRequested) return guide("urgent", "취소 요청 검토 필요", "요청 사유와 환불계좌를 확인해 주세요.", "cancel", "취소 요청 보기");
+    if (depositReview) return guide("warning", "보증금 환불 처리 결과 확인", "기존 환불 기록과 PG 처리 근거를 먼저 확인해 주세요.", "deposit", "보증금 확인");
+    if (needsPaymentReview) return guide("warning", "결제·PG 처리 결과 확인", "승인 및 업무 반영 근거를 확인해 주세요.", "payment", "결제 근거 보기");
+    if (isEnded) return guide("success", "추가 조치 필요 없음", "취소·환불 처리 기록을 조회할 수 있습니다.", "history", "처리 이력 보기");
+    if (["waiting", "transfer", "failed", "interrupted"].includes(paymentState ?? "")) {
+      return guide("warning", "결제 확인 필요", "결제 또는 입금 내역을 확인해 주세요.", "payment", "결제 정보 보기");
+    }
+    if (showLinkedWork && (!linkedApplication || !isStringingComplete)) {
+      return guide("warning", hasLinkConflict ? "연결 신청서 불일치 확인 필요" : !linkedApplication ? "연결 신청서 확인 필요" :
+        hasStatusOrderMismatch ? "교체 작업 상태 확인 필요" : "교체 작업 완료 필요",
+      "연결 신청서와 현재 작업 상태를 확인해 주세요.", "linked-docs", "교체 작업 보기");
+    }
+    if (data.status === "paid" && paid && !data.outAt) return guide("info",
+      isVisitPickup ? "방문 수령 처리 필요" : hasOutboundTracking ? "고객 수령 확인 필요" : "인도 운송장 등록 필요",
+      isVisitPickup || hasOutboundTracking ? "실제 수령을 확인한 뒤 대여를 시작해 주세요." : "택배 발송 정보를 먼저 등록해 주세요.", "shipping", "인도 관리 보기");
+    if (isOut) return guide(overdueDays !== null ? "warning" : "info",
+      overdueDays !== null ? "연체 · 반납 확인 필요" : hasReturnTracking ? "반납 배송 확인" : "대여 진행 중",
+      "반납 일정과 실제 라켓 반납 여부를 확인할 수 있습니다.", "shipping", "인도·반납 보기");
+    if (needsDepositRefund) return guide("warning", "보증금 환불 확인 필요", "환불 조건과 결제수단에 맞는 처리 기록을 확인해 주세요.", "deposit", "보증금 확인");
+    if (!isReturned) return guide("warning", "대여 진행 근거 확인", "결제와 실제 수령·대여 시작 기록을 대조해 주세요.", "shipping", "인도·반납 보기");
+    return guide("success", "추가 조치 필요 없음", "기존 처리 기록을 조회할 수 있습니다.", "history", "처리 이력 보기");
+  })();
 
   const latestProcessingHistory = data?.latestHistory ?? null;
 
@@ -701,7 +669,6 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
   const effectiveStockDeduction = data?.stockDeduction ?? data?.stringing?.stockDeduction ?? null;
   const effectiveStockRestore = data?.stockRestore ?? data?.stringing?.stockRestore ?? null;
   const isVariantStockMode = effectiveStockDeduction?.mode === "variant";
-  const isCanceledState = data?.status === "canceled" || data?.status === "cancelled";
   const currentApplicationStatusIndex = APPLICATION_STATUSES.indexOf(
     linkedApplicationStatus as ApplicationStatus,
   );
@@ -714,7 +681,8 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
     getCommonApplicationStatusLabel(linkedApplicationStatus) ?? linkedApplicationStatus;
   const formatRentalHistoryStatus = (status?: string | null) =>
     status ? (getCommonRentalStatusLabel(status) ?? status) : "-";
-  const canUpdateLinkedApplication = data?.status === "paid";
+  const canUpdateLinkedApplication = data.status === "paid" && paid && !isEnded &&
+    !hasCancelRequested && !isPgCancelPending && !hasLinkConflict;
   const linkedApplicationLines = Array.isArray(linkedApplication?.lines)
     ? linkedApplication.lines
     : [];
@@ -740,22 +708,17 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
           최신 상태를 확인하고 있습니다...
         </div>
       ) : null}
-      <div className="space-y-8">
-        {data.paymentLifecycle ? <PaymentLifecycleSummary view={data.paymentLifecycle} admin /> : null}
+      <div className="space-y-6 [overflow-wrap:anywhere]">
         <div className="space-y-4">
           <AdminPageHeader
             variant="detail"
-            title={`대여 ${shortenId(String(data.id))}`}
-            description={`${data.outAt ? `${fmtDateOnly(data.outAt)} 시작` : "대여 시작 전"} · ${data.dueAt ? `${fmtDateOnly(data.dueAt)} 반납 예정` : "반납일 미정"}`}
-            icon={Settings}
-            scope={`결제 ${paymentLabel} · ${won(data.amount?.total)}`}
-            helperText={`고객 ${data.user?.name || data.user?.email || "-"}`}
+            title={`대여 ${shortenId(String(data.id))} · ${data.user?.name || data.user?.email || "고객명 없음"}`}
+            description={`${racketBrandLabel(data.brand)} ${data.model} · ${data.days}일 · ${showLinkedWork ? "교체서비스 포함" : "일반 대여"}`}
+            scope={`${rentalTotalLabel} ${won(data.amount?.total)}`}
+            helperText={readOnly ? "Portfolio Demo 조회 전용" : undefined}
             actions={
               <>
                 <PortfolioDemoDataBadge kind={data.portfolioDemoDataKind} />
-                <Badge variant={getRentalStatusBadgeSpec(data.status).variant} className={cn(badgeBase, badgeSizeSm)}>
-                  현재 상태 · {rentalStatusLabels[data.status] || data.status}
-                </Badge>
                 <Button
                   type="button"
                   variant="ghost"
@@ -785,142 +748,34 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
                 </Link>
               </Button>
 
-              {!readOnly &&
-                data?.status !== "canceled" &&
-                !isVisitPickup &&
-                (blockRentalStart ? (
-                  <Button variant="outline" size="sm" disabled className="h-8 whitespace-nowrap">
-                    <Truck className="mr-2 h-4 w-4" />
-                    {hasLinkedApplication && !isStringingComplete
-                      ? "교체 작업 완료 후 인도 가능"
-                      : "인도 운송장 등록 필요"}
-                  </Button>
-                ) : (
-                  <Button
-                    asChild
-                    variant="outline"
-                    size="sm"
-                    className="h-8 border-border text-foreground hover:bg-muted whitespace-nowrap"
-                  >
-                    <Link href={`/admin/rentals/${id}/shipping-update`}>
-                      <Truck className="h-4 w-4 mr-2" />
-                      {data?.shipping?.outbound?.trackingNumber
-                        ? "인도 운송장 수정"
-                        : "인도 운송장 등록"}
-                    </Link>
-                  </Button>
-                ))}
               </>
             }
           />
 
-          <AdminPageSection
-            variant="subtle"
-            title="현재 상태 요약"
-            description="현재 처리 단계와 결제, 교체 작업, 인도·반납 상태를 함께 확인합니다."
-            contentClassName="grid grid-cols-4 gap-3"
-          >
-            <AdminStatusCard
-              density="compact"
-              title="대여 상태"
-              icon={Package}
-              tone={hasStatusOrderMismatch ? "warning" : isReturned ? "success" : "neutral"}
-              value={(() => {
-                const rentalLabel =
-                  data.status === "paid" && hasOutboundTracking
-                    ? "인도 대기 · 수령 확인 대기"
-                    : rentalStatusLabels[data.status] || data.status;
-                const rentalSpec = getRentalStatusBadgeSpec(data.status);
-                return (
-                  <Badge variant={rentalSpec.variant} className={cn(badgeBase, badgeSizeSm)}>
-                    {rentalLabel}
-                  </Badge>
-                );
-              })()}
-              description={
-                data.outAt ? `대여 시작 ${fmtDateOnly(data.outAt)}` : "결제 확인 후 인도 단계 진행"
-              }
-            />
-
-            <AdminStatusCard
-              density="compact"
-              title="결제 상태"
-              icon={CreditCard}
-              tone={needsPaymentCheck ? "warning" : "neutral"}
-              value={(() => {
-                const pay = getPaymentStatusBadgeSpec(paymentLabel);
-                return (
-                  <Badge variant={pay.variant} className={cn(badgeBase, badgeSizeSm)}>
-                    {paymentLabel}
-                  </Badge>
-                );
-              })()}
-              description={`총 결제금액 ${won(data.amount?.total)}`}
-            />
-
-            <AdminStatusCard
-              density="compact"
-              title="교체 작업 상태"
-              icon={Wrench}
-              tone={
-                hasStatusOrderMismatch
-                  ? "warning"
-                  : isStringingComplete
-                    ? "success"
-                    : hasLinkedApplication
-                      ? "primary"
-                      : "neutral"
-              }
-              value={
-                <Badge
-                  variant={applicationStatusBadge.variant}
-                  className={cn(badgeBase, badgeSizeSm)}
-                >
-                  {linkedApplicationStatusLabel ||
-                    (hasStringingSummary ? "교체 작업 검토 중" : "교체 작업 없음")}
-                </Badge>
-              }
-              description={
-                hasLinkedApplication ? "대여 결제에 포함된 하위 작업" : "연결된 교체 작업 없음"
-              }
-            />
-
-            <AdminStatusCard
-              density="compact"
-              title="인도 / 반납"
-              icon={Truck}
-              tone={
-                isReturned
-                  ? "success"
-                  : isOut
-                    ? "warning"
-                    : hasOutboundTracking
-                      ? "primary"
-                      : "neutral"
-              }
-              value={
-                isReturned
-                  ? "반납 완료"
-                  : isOut
-                    ? overdueDays === null
-                      ? "반납 필요"
-                      : overdueDays === 0
-                        ? "연체 · 1일 미만 경과"
-                        : `연체 · ${overdueDays}일 경과`
-                    : Outbound?.trackingNumber
-                      ? "인도 완료"
-                      : "인도 전"
-              }
-              description={pickupMethodLabel}
-            />
+          <AdminPageSection variant="subtle" title="현재 상태" contentClassName="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <AdminStatusCard density="compact" title="결제 상태" tone={needsPaymentReview ? "warning" : "neutral"}
+              value={<Badge variant={getPaymentStatusBadgeSpec(paymentLabel).variant}>{paymentLabel}</Badge>} />
+            <AdminStatusCard density="compact" title="대여 진행"
+              value={<Badge variant={getRentalStatusBadgeSpec(data.status).variant}>{rentalStageLabel}</Badge>}
+              description={data.outAt ? `시작 ${fmtDateOnly(data.outAt)}` : "시작 기록 없음"} />
+            <AdminStatusCard density="compact" title="인도·반납"
+              tone={overdueDays !== null ? "warning" : "neutral"}
+              value={isReturned ? "반납 완료" : overdueDays !== null ? (overdueDays === 0 ? "연체 · 1일 미만" : `연체 · ${overdueDays}일`)
+                : isOut ? "수령 확인 · 대여 시작" : hasOutboundTracking ? "인도 운송장 등록" : "인도 전"}
+              description={pickupMethodLabel} />
+            <AdminStatusCard density="compact" title="보증금" tone={depositReview || needsDepositRefund ? "warning" : "neutral"}
+              value={depositLabel} description={won(data.amount?.deposit)} />
+            {showLinkedWork && (
+              <AdminStatusCard density="compact" title="교체 작업" tone={!linkedApplication || hasLinkConflict || hasStatusOrderMismatch ? "warning" : "neutral"}
+                value={hasLinkConflict ? "연결 불일치" : linkedApplicationStatusLabel || "연결 신청서 확인 필요"} />
+            )}
           </AdminPageSection>
         </div>
 
         <AdminDetailSectionNav
           items={[
-            ...(!readOnly ? [{ href: "#admin-rental-return", label: "처리 작업" }] : []),
             ...(cancelInfo ? [{ href: "#admin-rental-cancel", label: "취소 요청" }] : []),
-            ...(linkedApplication
+            ...(showLinkedWork
               ? [{ href: "#admin-rental-linked-docs", label: "교체 작업" }]
               : []),
             { href: "#admin-rental-customer", label: "고객정보" },
@@ -942,96 +797,17 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
                   ? "정상"
                   : "안내"
           }
-          stage={pickupMethodLabel}
+          stage={rentalStageLabel}
           nextActionTitle={nextActionGuide.title}
           nextActionDescription={nextActionGuide.description}
-          primaryAction={
-            !readOnly ? <>
-              {canConfirmPayment ? (
-                <Button
-                  size="sm"
-                  disabled={isBusy || confirming}
-                  onClick={() => {
-                    if (isBusy || confirming) return;
-                    setPendingAction("confirmPayment");
-                  }}
-                >
-                  {confirming ? "결제 처리중…" : "결제 확인"}
-                </Button>
-              ) : null}
-              {data.status === "paid" ? (
-                <Button
-                  size="sm"
-                  disabled={isBusy || blockRentalStart}
-                  onClick={() => {
-                    if (isBusy || blockRentalStart) return;
-                    setPendingAction("out");
-                  }}
-                >
-                  {busyAction === "out"
-                    ? isVisitPickup
-                      ? "방문 수령 처리중…"
-                      : "수령 확인 처리중…"
-                    : isVisitPickup
-                      ? "방문 수령 처리"
-                      : "수령 확인 / 대여 시작"}
-                </Button>
-              ) : null}
-              {data.status === "out" ? (
-                <Button
-                  size="sm"
-                  disabled={isBusy}
-                  onClick={() => {
-                    if (isBusy) return;
-                    setPendingAction("return");
-                  }}
-                >
-                  {busyAction === "return" ? "반납 처리중…" : "반납 처리"}
-                </Button>
-              ) : null}
-            </> : undefined
-          }
-          secondaryActions={
-            <>
-              {!readOnly && isReturned && !data.depositRefundedAt ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={isBusy}
-                  onClick={() => {
-                    if (isBusy) return;
-                    setPendingAction("refundMark");
-                  }}
-                >
-                  {busyAction === "refundMark" ? "환불 처리 중…" : "보증금 환불 확인"}
-                </Button>
-              ) : null}
-              {!readOnly && nextActionGuide.actionHref && nextActionGuide.actionLabel ? (
-                <Button asChild size="sm" variant="outline" className="bg-transparent">
-                  <Link href={nextActionGuide.actionHref}>{nextActionGuide.actionLabel}</Link>
-                </Button>
-              ) : null}
-              {recommendedActions.slice(0, 2).map((action) => (
-                <Button
-                  key={action.href}
-                  asChild
-                  size="sm"
-                  variant="ghost"
-                  className="justify-start"
-                >
-                  <a href={action.href}>{action.label}</a>
-                </Button>
-              ))}
-            </>
-          }
-          note={
-            isVariantStockMode
-              ? `조합 재고 기준: 색상 ${stringColorLabel(effectiveStockDeduction?.colorValue) || "-"} / 게이지 ${formatGaugeLabel(effectiveStockDeduction?.gaugeValue) || "-"}`
-              : "기존 색상/게이지 재고 기준으로 처리된 대여입니다."
-          }
+          primaryAction={nextActionGuide.actionHref && nextActionGuide.actionLabel ? (
+            <Button asChild size="sm">
+              <a href={nextActionGuide.actionHref}>{nextActionGuide.actionLabel}</a>
+            </Button>
+          ) : undefined}
           footer={
             hasLatestProcessingSummary ? (
-              <div className="grid gap-1.5 leading-relaxed grid-cols-2">
+              <div className="grid gap-1.5 leading-relaxed sm:grid-cols-2">
                 {latestProcessingAction ? (
                   <p>
                     <span className="font-medium text-foreground">마지막 처리:</span>{" "}
@@ -1068,11 +844,11 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
         {cancelInfo && (
           <div id="admin-rental-cancel">
             <AdminCancelRequestCard
-              className={cn("mt-0", hasCancelRequested && "border-warning/50 bg-warning/5")}
-              badgeLabel={cancelInfo.badgeLabel}
+              className={cn("mt-0", (hasCancelRequested || isPgCancelPending) && "border-warning/50 bg-warning/5")}
+              badgeLabel={isPgCancelPending ? "취소 처리 확인 필요" : cancelInfo.badgeLabel}
               description={cancelInfo.description}
               reasonSummary={cancelInfo.reasonSummary}
-              tone={cancelInfo.tone}
+              tone={isPgCancelPending ? "warning" : cancelInfo.tone}
             >
               {/* 요청 상태일 때만 승인/거절 버튼 노출 */}
               {!readOnly && cancelInfo.status === "requested" && (
@@ -1107,12 +883,42 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
           </div>
         )}
 
-        {hasStringingSummary && !linkedApplication && (
-          <Card className="border border-border/60 shadow-none bg-muted/20">
+        <Card className="border border-border/60 shadow-none bg-card overflow-hidden">
+            <CardHeader className="border-b border-border/60 bg-muted/20 pb-3">
+              <CardTitle className="flex items-center space-x-2">
+                <Package className="h-5 w-5 text-destructive" />
+                <span>라켓 정보</span>
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-6">
+              <AdminInfoGrid columns="two">
+                <div className="col-span-full flex h-40 items-center justify-center overflow-hidden rounded-lg border border-border/60 bg-muted/20">
+                  {data.racketImageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={data.racketImageUrl} alt={`${racketBrandLabel(data.brand)} ${data.model}`} className="h-full w-full object-contain" />
+                  ) : (
+                    <span className="text-sm text-muted-foreground">등록된 라켓 이미지가 없습니다.</span>
+                  )}
+                </div>
+                {/*
+          금액 표시 정합성
+          - 서버(/api/admin/rentals)가 amount.stringPrice / amount.stringingFee를 저장하므로
+           관리자 상세에서도 해당 금액 근거를 그대로 노출시킴.
+          - 대여만 한 케이스(스트링 미선택)는 UI가 지저분해지지 않도록 조건부 렌더링.
+         */}
+                <AdminInfoItem label="브랜드" value={racketBrandLabel(data.brand)} />
+                <AdminInfoItem label="모델" value={data.model} />
+                <AdminInfoItem label="대여 기간" value={`${data.days}일`} />
+              </AdminInfoGrid>
+            </CardContent>
+          </Card>
+
+        {showLinkedWork && !linkedApplication && (
+          <Card id="admin-rental-linked-docs" className="border border-border/60 shadow-none bg-muted/20">
             <CardHeader className="pb-3">
               <CardTitle className="text-base">스트링/교체서비스 요약</CardTitle>
               <CardDescription>
-                스트링 선택 정보와 교체서비스 신청 진행 상태를 한 번에 확인합니다.
+                연결 신청서를 확인하지 못했습니다. 신청서와 대여 기록을 확인해 주세요.
               </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-2 text-sm">
@@ -1339,13 +1145,9 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
                       교체 작업 상세 보기
                     </Link>
                   </Button>
-                  {!readOnly ? <Button
+                  {!readOnly && canUpdateLinkedApplication && nextApplicationStatus ? <Button
                     size="sm"
-                    disabled={
-                      !canUpdateLinkedApplication ||
-                      isUpdatingApplicationStatus ||
-                      !nextApplicationStatus
-                    }
+                    disabled={isUpdatingApplicationStatus || isBusy}
                     onClick={() =>
                       nextApplicationStatus && onUpdateApplicationStatus(nextApplicationStatus)
                     }
@@ -1368,7 +1170,9 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
                 <p>교체완료: 장착 작업이 완료되어 인도 또는 수령 준비가 가능한 상태입니다.</p>
                 {!canUpdateLinkedApplication && (
                   <p className="font-medium text-foreground">
-                    {isReturned
+                    {hasLinkConflict
+                      ? "연결 신청서의 대여 참조가 일치하지 않습니다. 연결 정보를 먼저 확인해 주세요."
+                      : isReturned
                       ? "반납 완료된 대여에서는 교체 작업 상태를 변경할 수 없습니다."
                       : isOut
                         ? "대여 시작 후에는 교체 작업 상태를 읽기 전용으로 확인합니다."
@@ -1380,116 +1184,6 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
           </Card>
         )}
 
-        {!readOnly ? <Card id="admin-rental-return" className={cn(adminSurface.card, "overflow-hidden")}>
-          <CardHeader className="border-b border-border/60 bg-muted/20 pb-3">
-            <CardTitle>대여 상태 관리</CardTitle>
-            <CardDescription>
-              처리 전 결제 상태, 라켓 반납 상태, 보증금 환불 정보를 확인하세요. 모든 상태 변경은
-              처리 이력에 남습니다.
-            </CardDescription>
-          </CardHeader>
-          <CardFooter className="pt-4">
-            <div className="flex gap-2 flex-wrap">
-              {/* 입금 확인 처리 – pending 상태에서만 노출 */}
-              {canConfirmPayment && (
-                <Button
-                  size="sm"
-                  className="h-9 bg-primary text-primary-foreground hover:bg-primary/90"
-                  disabled={isBusy || confirming}
-                  onClick={() => {
-                    if (isBusy || confirming) return;
-                    setPendingAction("confirmPayment");
-                  }}
-                >
-                  {confirming ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      결제 처리중…
-                    </>
-                  ) : (
-                    "입금 확인 처리"
-                  )}
-                </Button>
-              )}
-
-              {/* 대여 시작 */}
-              <Button
-                size="sm"
-                className="h-9 bg-muted hover:bg-muted"
-                disabled={isBusy || data.status !== "paid" || blockRentalStart}
-                onClick={() => {
-                  if (isBusy) return;
-                  setPendingAction("out");
-                }}
-              >
-                {busyAction === "out"
-                  ? isVisitPickup
-                    ? "방문 수령 처리중…"
-                    : "수령 확인 처리중…"
-                  : isVisitPickup
-                    ? "방문 수령 처리"
-                    : "수령 확인 / 대여 시작"}
-              </Button>
-
-              {/* 반납 처리 */}
-              <Button
-                size="sm"
-                className="h-9 bg-primary text-primary-foreground hover:bg-primary/90"
-                disabled={isBusy || data.status !== "out"}
-                onClick={() => {
-                  if (isBusy) return;
-                  setPendingAction("return");
-                }}
-              >
-                {busyAction === "return" ? "반납 처리중…" : "반납 처리"}
-              </Button>
-
-              {data.status === "paid" && (
-                <p className="w-full text-xs text-muted-foreground">
-                  {hasLinkedApplication && !isStringingComplete
-                    ? "이 대여에는 교체 작업이 포함되어 있습니다. 교체 작업 상태가 `교체완료`가 된 뒤 대여 라켓 인도 또는 대여 시작을 진행하세요."
-                    : !isVisitPickup && !hasOutboundTracking
-                      ? "택배 인도 건은 인도 운송장을 등록한 뒤 수령 확인 / 대여 시작을 진행하세요."
-                      : "고객 수령 확인 후 대여를 시작할 수 있습니다."}
-                </p>
-              )}
-
-              {/* 결제수단별 보증금 환불/수동 기록 정정 */}
-              {isReturned &&
-                (data.depositRefundedAt && data.paymentProvider === "manual_bank_transfer" ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={isBusy}
-                    onClick={() => {
-                      if (isBusy) return;
-                      setPendingAction("refundClear");
-                    }}
-                  >
-                    {busyAction === "refundClear" ? "기록 정정 중…" : "수동 환불 기록 정정"}
-                  </Button>
-                ) : !data.depositRefundedAt ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={isBusy}
-                    onClick={() => {
-                      if (isBusy) return;
-                      setPendingAction("refundMark");
-                    }}
-                  >
-                    {busyAction === "refundMark"
-                      ? data.paymentProvider === "nicepay"
-                        ? "NICE 부분취소 중…"
-                        : "완료 기록 중…"
-                      : data.paymentProvider === "nicepay"
-                        ? "NICE 보증금 부분취소"
-                        : "수동 환불 완료 기록"}
-                  </Button>
-                ) : null)}
-            </div>
-          </CardFooter>
-        </Card> : null}
         {!readOnly && pendingDialogConfig && (
           <AdminConfirmDialog
             open={pendingAction !== null}
@@ -1521,37 +1215,7 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
             </AdminInfoGrid>
           </CardContent>
         </Card>
-        <div className="grid gap-6 grid-cols-2">
-          <Card className="border border-border/60 shadow-none bg-card overflow-hidden">
-            <CardHeader className="border-b border-border/60 bg-muted/20 pb-3">
-              <CardTitle className="flex items-center space-x-2">
-                <Package className="h-5 w-5 text-destructive" />
-                <span>라켓 정보</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-6">
-              <AdminInfoGrid columns="two">
-                <div className="col-span-full flex h-40 items-center justify-center overflow-hidden rounded-lg border border-border/60 bg-muted/20">
-                  {data.racketImageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={data.racketImageUrl} alt={`${racketBrandLabel(data.brand)} ${data.model}`} className="h-full w-full object-contain" />
-                  ) : (
-                    <span className="text-sm text-muted-foreground">등록된 라켓 이미지가 없습니다.</span>
-                  )}
-                </div>
-                {/*
-          금액 표시 정합성
-          - 서버(/api/admin/rentals)가 amount.stringPrice / amount.stringingFee를 저장하므로
-           관리자 상세에서도 해당 금액 근거를 그대로 노출시킴.
-          - 대여만 한 케이스(스트링 미선택)는 UI가 지저분해지지 않도록 조건부 렌더링.
-         */}
-                <AdminInfoItem label="브랜드" value={racketBrandLabel(data.brand)} />
-                <AdminInfoItem label="모델" value={data.model} />
-                <AdminInfoItem label="대여 기간" value={`${data.days}일`} />
-              </AdminInfoGrid>
-            </CardContent>
-          </Card>
-
+        <div className="grid gap-6">
           <Card
             id="admin-rental-payment"
             className="border border-border/60 shadow-none bg-card overflow-hidden"
@@ -1561,17 +1225,11 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
                 <CreditCard className="h-5 w-5 text-primary" />
                 <span>결제 정보</span>
               </CardTitle>
-              <div className="ml-auto flex flex-col items-end gap-1">
-                {(() => {
-                  const pay = getPaymentStatusBadgeSpec(paymentLabel);
-                  return (
-                    <Badge variant={pay.variant} className={cn(badgeBase, badgeSizeSm)}>
-                      {paymentLabel}
-                    </Badge>
-                  );
-                })()}
-                {paymentSource === "derived" && (
-                  <span className="text-xs text-foreground/75">대여 상태 기준 파생</span>
+              <div className="ml-auto flex flex-wrap justify-end gap-2">
+                {!readOnly && canConfirmPayment && (
+                  <Button size="sm" disabled={isBusy || confirming} onClick={() => {
+                    if (!isBusy && !confirming) setPendingAction("confirmPayment");
+                  }}>{confirming ? "입금 처리 중…" : "무통장 입금 확인"}</Button>
                 )}
                 {!readOnly && isNicePayment && (
                   <Button
@@ -1594,51 +1252,24 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
             </CardHeader>
             <CardContent className="p-6">
               <div className="space-y-4">
-                <div className="flex items-center space-x-3 rounded-md border border-border/60 bg-background/80 px-3 py-2">
-                  <div>
-                    <p className="text-sm text-foreground/80">대여 수수료</p>
-                    <p className="font-medium text-foreground">{won(data.amount?.fee)}</p>
-                  </div>
-                </div>
-                <div className="flex items-center space-x-3 rounded-md border border-border/60 bg-background/80 px-3 py-2">
-                  <div>
-                    <p className="text-sm text-foreground/80">보증금</p>
-                    <p className="font-medium text-foreground">{won(data.amount?.deposit)}</p>
-                  </div>
-                </div>
-                {/* 스트링 상품 금액: 있을 때만 표시 */}
-                {(data.amount?.stringPrice ?? 0) > 0 && (
-                  <div className="flex items-center space-x-3 rounded-md border border-border/60 bg-background/80 px-3 py-2">
-                    <Package className="h-4 w-4 text-muted-foreground" />
-                    <div>
-                      <p className="text-sm text-foreground/80">스트링 상품</p>
-                      <p className="font-medium text-foreground">
-                        {won(data.amount?.stringPrice ?? 0)}
-                      </p>
-                    </div>
-                  </div>
+                <AdminInfoGrid columns="two">
+                  <AdminInfoItem label="결제수단" value={lifecycle?.method === "bank_transfer" || paymentState === "transfer"
+                    ? "무통장 입금" : isNicePayment ? "NICEPAY" : lifecycle?.method ?? "확인 필요"} />
+                  <AdminInfoItem label="대여 수수료" value={won(data.amount?.fee)} />
+                  {(data.amount?.stringPrice ?? 0) > 0 && <AdminInfoItem label="스트링 상품" value={won(data.amount.stringPrice)} />}
+                  {(data.amount?.stringingFee ?? 0) > 0 && <AdminInfoItem label="교체 서비스비" value={won(data.amount.stringingFee)} />}
+                  <AdminInfoItem label="보증금" value={won(data.amount?.deposit)} />
+                  <AdminInfoItem label={rentalTotalLabel} value={won(data.amount?.total)} />
+                </AdminInfoGrid>
+                {lifecycle && (
+                  <details open={needsPaymentReview || depositReview || isPgCancelPending || undefined}>
+                    <summary className="cursor-pointer py-2 text-sm font-medium">결제 승인·업무 반영 근거</summary>
+                    <PaymentLifecycleSummary view={lifecycle} admin />
+                  </details>
                 )}
-
-                {/* 교체 서비스비(장착비): 있을 때만 표시 */}
-                {(data.amount?.stringingFee ?? 0) > 0 && (
-                  <div className="flex items-center space-x-3 rounded-md border border-border/60 bg-background/80 px-3 py-2">
-                    <Wrench className="h-4 w-4 text-muted-foreground" />
-                    <div>
-                      <p className="text-sm text-foreground/80">교체 서비스비</p>
-                      <p className="font-medium text-foreground">
-                        {won(data.amount?.stringingFee ?? 0)}
-                      </p>
-                    </div>
-                  </div>
+                {paymentState === "transfer" && !canConfirmPayment && (
+                  <p className="text-sm text-muted-foreground">현재 상태에서 입금 확인을 실행할 수 없습니다. 결제수단과 취소 상태를 확인해 주세요.</p>
                 )}
-                <div className="flex items-center space-x-3 p-3 bg-muted/20 rounded-lg border border-border/50">
-                  <div>
-                    <p className="text-sm text-foreground/80">총 결제 금액</p>
-                    <p className="text-xl font-semibold text-primary dark:text-foreground">
-                      {won(data.amount?.total)}
-                    </p>
-                  </div>
-                </div>
                 {(hasCancelRefundAccount || hasLegacyRefundAccount) && (
                   <div className="space-y-3">
                     <p className="text-sm font-medium text-muted-foreground">보증금 환급 정보</p>
@@ -1766,34 +1397,21 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
               <Truck className="h-5 w-5" />
               {isVisitPickup ? "방문 수령 정보" : "배송 정보"}
             </CardTitle>
-            <div className="ml-auto">
-              {isVisitPickup ? (
-                <span className="inline-flex px-2 py-0.5 rounded bg-primary/10 text-primary text-xs dark:bg-primary/20">
-                  방문 수령
-                </span>
-              ) : (
-                {
-                  none: (
-                    <span className="inline-flex px-2 py-0.5 rounded bg-muted text-foreground text-xs">
-                      운송장 없음
-                    </span>
-                  ),
-                  "outbound-set": (
-                    <span className="inline-flex px-2 py-0.5 rounded bg-muted text-foreground text-xs">
-                      인도 운송장
-                    </span>
-                  ),
-                  "return-set": (
-                    <span className="inline-flex px-2 py-0.5 rounded bg-muted text-foreground text-xs">
-                      반납 운송장
-                    </span>
-                  ),
-                  "both-set": (
-                    <span className="inline-flex px-2 py-0.5 rounded bg-primary/10 text-primary text-xs dark:bg-primary/20">
-                      왕복 운송장
-                    </span>
-                  ),
-                }[deriveShippingStatus(data)]
+            <div className="flex flex-wrap justify-end gap-2">
+              {canRegisterOutbound && (
+                <Button asChild size="sm" variant="outline">
+                  <Link href={`/admin/rentals/${id}/shipping-update`}>{hasOutboundTracking ? "인도 운송장 수정" : "인도 운송장 등록"}</Link>
+                </Button>
+              )}
+              {!readOnly && canStartRental && (
+                <Button size="sm" disabled={isBusy} onClick={() => { if (!isBusy) setPendingAction("out"); }}>
+                  {busyAction === "out" ? "수령 처리 중…" : isVisitPickup ? "방문 수령 처리" : "수령 확인 / 대여 시작"}
+                </Button>
+              )}
+              {!readOnly && canReturnRental && (
+                <Button size="sm" disabled={isBusy} onClick={() => { if (!isBusy) setPendingAction("return"); }}>
+                  {busyAction === "return" ? "반납 처리 중…" : "반납 처리"}
+                </Button>
               )}
             </div>
           </CardHeader>
@@ -1803,10 +1421,10 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
             !data?.shipping?.outbound?.trackingNumber &&
             !data?.shipping?.return?.trackingNumber ? (
               <p className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-2 text-sm text-muted-foreground">
-                배송 정보 미등록 · 운송장이 생기면 배송 업데이트에서 등록하세요.
+                등록된 운송장 정보가 없습니다.
               </p>
             ) : (
-              <div className="grid gap-4 grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-2">
                 {/* 인도 */}
                 <div className="rounded-lg border border-border/60 bg-background/80 p-4">
                   <p className="text-sm font-medium text-muted-foreground mb-2">인도</p>
@@ -1845,7 +1463,7 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
                         </a>
                       </div>
                       <div>
-                        인도일: <b>{fmtDateOnly(data.shipping.outbound.shippedAt)}</b>
+                        발송 기록일: <b>{fmtDateOnly(data.shipping.outbound.shippedAt)}</b>
                       </div>
                     </div>
                   ) : (
@@ -1900,11 +1518,28 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
           <CardHeader className="border-b border-border/60 bg-muted/20 pb-3">
             <CardTitle className="flex items-center space-x-2">
               <Calendar className="h-5 w-5 text-primary" />
-              <span>대여 타임라인</span>
+              <span>보증금 및 대여 일정</span>
             </CardTitle>
           </CardHeader>
           <CardContent className="p-5">
-            <div className="grid gap-2 grid-cols-2">
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <p className="font-medium">{depositLabel} · {won(data.amount?.deposit)}</p>
+                {data.depositRefund?.updatedAt && <p className="text-sm text-muted-foreground">환불 기록 업데이트 {formatDate(data.depositRefund.updatedAt)}</p>}
+                {depositReview && <a className="text-sm underline" href="#admin-rental-payment">결제·PG 처리 근거 확인</a>}
+                {needsDepositRefund && !canMarkRefund && <p className="text-sm text-muted-foreground">환불 실행 전 결제 제공자와 환불 근거를 확인해 주세요.</p>}
+                {(hasCancelRefundAccount || hasLegacyRefundAccount) && <p><a className="text-sm underline" href="#admin-rental-payment">환불계좌 정보 보기</a></p>}
+              </div>
+              {!readOnly && (canMarkRefund || canCorrectRefund) && (
+                <Button size="sm" variant="outline" disabled={isBusy} onClick={() => {
+                  if (!isBusy) setPendingAction(canCorrectRefund ? "refundClear" : "refundMark");
+                }}>
+                  {busyAction === "refundClear" ? "기록 정정 중…" : busyAction === "refundMark" ? "처리 중…"
+                    : canCorrectRefund ? "수동 환불 기록 정정" : isNicePayment ? "NICE 보증금 부분취소" : "수동 환불 완료 기록"}
+                </Button>
+              )}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
               <div className="flex items-start space-x-3 rounded-md border border-border/60 bg-background/80 px-3 py-2">
                 <Calendar className="h-4 w-4 text-muted-foreground mt-1" />
                 <div>
