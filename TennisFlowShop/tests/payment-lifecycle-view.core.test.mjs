@@ -251,10 +251,13 @@ test("확인 중 결제와 완료 후 취소·환불은 종료된 미결제 신�
 });
 
 test("목록과 주문 상세는 공용 서버 표시 모델을 사용하고 원본 세션을 DTO에 추가하지 않는다", () => {
-  for (const route of ["app/api/mypage/activity/route.ts", "app/api/orders/[id]/route.ts"]) {
-    const text = readFileSync(new URL(`../${route}`, import.meta.url), "utf8");
-    assert.match(text, /paymentLifecycle: resolveOrderPaymentLifecycle\(/);
-  }
+  const activity = readFileSync(new URL("../app/api/mypage/activity/route.ts", import.meta.url), "utf8");
+  const order = readFileSync(new URL("../app/api/orders/[id]/route.ts", import.meta.url), "utf8");
+  const policy = readFileSync(new URL("../lib/admin/linked-order-stage-policy.ts", import.meta.url), "utf8");
+  assert.match(activity, /paymentLifecycle: resolveOrderPaymentLifecycle\(/);
+  assert.match(order, /paymentLifecycle: stagePayment\?\.view \?\? resolveOrderPaymentLifecycle\(/);
+  assert.match(policy, /resolveOrderPaymentLifecycle\(order, now, paymentSession/);
+  assert.doesNotMatch(order, /\bpaymentSession\b/);
 });
 
 test("결제 진행 UI는 기존 NICEPAY 버튼과 확정된 액션을 유지한다", () => {

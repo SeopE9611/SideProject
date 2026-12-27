@@ -1,4 +1,5 @@
 import { resolveOrderPaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
+import { getLinkedOrderStageRevision, getLinkedOrderStageShipping, getUniqueLinkedOrderStageApplication, readLinkedOrderStagePayment } from "@/lib/admin/linked-order-stage-policy";
 import { normalizeCollection } from "@/app/features/stringing-applications/lib/collection";
 import { normalizeOrderStatus } from "@/lib/admin-ops-normalize";
 import { resolveOrderStringingDisplay } from "@/lib/admin/order-stringing-display";
@@ -22,6 +23,7 @@ import { normalizeEmailForSearch } from "@/lib/search-email";
 import {
   isOrderCanceledStatus,
   isOrderConfirmedStatus,
+  isOrderDeliveredStatus,
   isOrderRefundedStatus,
 } from "@/lib/status/flow-status";
 import jwt from "jsonwebtoken";
@@ -775,6 +777,15 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       activeApplicationId: latestActiveLinkedApplication?.id,
       storedApplicationId: order.stringingApplicationId ? String(order.stringingApplicationId) : null,
     });
+    const stageApp = isAdmin ? getUniqueLinkedOrderStageApplication(order, displayApps) : null;
+    const stagePayment = stageApp ? await readLinkedOrderStagePayment(db, order, new Date()) : null;
+    const linkedStageGuard = stageApp && stagePayment ? {
+      revision: getLinkedOrderStageRevision(order, stageApp, stagePayment),
+      paymentVerified: stagePayment.verified,
+      canConfirmBankTransfer: stagePayment.canConfirmBankTransfer && !isOrderDeliveredStatus(order.status),
+      paymentWaiting: !stagePayment.paymentNeedsReview && ["transfer", "waiting"].includes(stagePayment.view.paymentState),
+      shippingReady: getLinkedOrderStageShipping(order, stageApp).ok,
+    } : null;
 
     console.info("[orders][detail][response_ready]", {
       orderId: String(order._id),
@@ -789,7 +800,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       : null;
     return NextResponse.json({
       ...safeOrder,
-      paymentLifecycle: resolveOrderPaymentLifecycle(order, new Date()),
+      paymentLifecycle: stagePayment?.view ?? resolveOrderPaymentLifecycle(order, new Date()),
+      ...(isAdmin && { linkedStageGuard }),
       portfolioDemoDataKind,
       customer,
       items: enrichedItems,
