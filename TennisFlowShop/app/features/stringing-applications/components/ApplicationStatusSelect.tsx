@@ -22,6 +22,15 @@ interface Props {
   workPaymentCheckRequired?: boolean;
 }
 
+export function requestApplicationStatusChange(applicationId: string, status: string) {
+  return fetch(`/api/applications/stringing/${applicationId}/status`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+    credentials: "include",
+  });
+}
+
 export function ApplicationStatusSelect({
   applicationId,
   currentStatus,
@@ -44,12 +53,7 @@ export function ApplicationStatusSelect({
     setSelectedStatus(newStatus);
     startTransition(async () => {
       try {
-        const res = await fetch(`/api/applications/stringing/${applicationId}/status`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: newStatus }),
-          credentials: "include",
-        });
+        const res = await requestApplicationStatusChange(applicationId, newStatus);
 
         if (!res.ok) throw new Error("상태 변경 실패");
 
