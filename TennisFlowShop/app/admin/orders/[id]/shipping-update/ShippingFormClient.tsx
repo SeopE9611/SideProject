@@ -10,6 +10,7 @@ export interface Props {
   initialCourier?: string;
   initialTrackingNumber?: string;
   initialOrderStatus?: string;
+  fulfillmentRevision?: string;
   onSuccess?: () => void;
   isVisitPickupOrder?: boolean;
 }
@@ -21,6 +22,7 @@ export default function ShippingFormClient({
   initialCourier,
   initialTrackingNumber,
   initialOrderStatus,
+  fulfillmentRevision,
   onSuccess,
   isVisitPickupOrder,
 }: Props) {
@@ -33,6 +35,7 @@ export default function ShippingFormClient({
       initialCourier={initialCourier}
       initialTrackingNumber={initialTrackingNumber}
       initialOrderStatus={initialOrderStatus}
+      fulfillmentRevision={fulfillmentRevision}
       onSuccess={onSuccess}
       isVisitPickupOrder={isVisitPickupOrder}
     />

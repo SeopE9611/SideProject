@@ -19,18 +19,34 @@ export function getUniqueLinkedOrderStageApplication<T extends Document>(order: 
   return app;
 }
 
-export async function readLinkedOrderStagePayment(db: Db, order: Document, now: Date, transaction?: ClientSession) {
+export async function readLinkedOrderStagePayment(
+  db: Db, order: Document, now: Date, transaction?: ClientSession,
+  { checkReverseSession = false } = {},
+) {
   const info = order.paymentInfo;
   const provider = normalizeStatusText(info?.provider);
   const pgOrderId = String(info?.rawSummary?.orderId ?? "").trim();
   const sessionKey = provider === "nicepay" ? "niceOrderId" : provider === "tosspayments" ? "tossOrderId" : null;
-  const paymentSession = sessionKey && pgOrderId
+  const paymentSessionById = sessionKey && pgOrderId
     ? await tossPaymentSessions(db).findOne({ [sessionKey]: pgOrderId }, { session: transaction })
     : null;
+  const paymentKey = info?.tid ?? info?.paymentKey;
+  const paymentSession = paymentSessionById ?? (checkReverseSession
+    ? await tossPaymentSessions(db).findOne({ $or: [
+      { mongoOrderId: String(order._id) },
+      ...(typeof paymentKey === "string" && paymentKey.trim() ? [{ paymentKey }] : []),
+    ] }, { session: transaction })
+    : null);
   const view = resolveOrderPaymentLifecycle(order, now, paymentSession ?? undefined);
   const amount = order.totalPrice ?? order.total;
   const amountVerified = typeof amount === "number" && amount > 0 && view.amount === amount;
-  const paymentNeedsReview = view.needsPaymentCheck || Boolean(view.refundStatus) ||
+  const paymentNeedsReview = (checkReverseSession && Boolean(
+    (paymentSession && (!sessionKey || paymentSession[sessionKey] !== pgOrderId)) ||
+    (info?.niceOrderId && info.niceOrderId !== pgOrderId) ||
+    (provider === "nicepay" && typeof order.idemKey === "string" &&
+      order.idemKey.startsWith("nice:") &&
+      ![`nice:${pgOrderId}`, `nice:racket:${pgOrderId}`].includes(order.idemKey))
+  )) || view.needsPaymentCheck || Boolean(view.refundStatus) ||
     [info?.status, info?.niceSync?.pgStatus, order.paymentNiceSync?.pgStatus].some((status) =>
       ["processing", "approving", "approval_unknown", "approved_unapplied", "cancel_pending",
         "cancel_failed", "cancel_unknown", "partialcanceled", "partialcancelled"].includes(normalizeStatusText(status))) ||
