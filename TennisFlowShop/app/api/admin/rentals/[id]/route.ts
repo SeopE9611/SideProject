@@ -1,3 +1,4 @@
+import { readAdminRentalHandoverPayment } from "@/lib/admin/rental-handover.server";
 import { resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { NextResponse } from "next/server";
 import { classifyPortfolioDemoData } from "@/lib/portfolio-demo/data-kind.server";
@@ -233,7 +234,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   }
 
   return NextResponse.json({
-    paymentLifecycle: resolvePaymentLifecycle({ kind: "rental", record: doc }, new Date()),
+    paymentLifecycle: doc.status === "paid"
+      ? (await readAdminRentalHandoverPayment(db, doc)).lifecycle
+      : resolvePaymentLifecycle({ kind: "rental", record: doc }, new Date()),
     portfolioDemoDataKind: classifyPortfolioDemoData({ marker: doc, tourContext: await getVerifiedPortfolioDemoTourContext(), ownerId: doc.userId }),
     id: doc._id.toString(),
     racketId: doc.racketId?.toString?.(),

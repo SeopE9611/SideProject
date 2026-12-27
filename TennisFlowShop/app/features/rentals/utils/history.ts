@@ -1,4 +1,4 @@
-import { Db, ObjectId } from "mongodb";
+import { type ClientSession, Db, ObjectId } from "mongodb";
 
 type HistoryAction =
   | "paid"
@@ -22,11 +22,12 @@ export async function writeRentalHistory(
     actor?: Actor;
     snapshot?: Record<string, any>;
   },
+  session?: ClientSession,
 ) {
   const _id = typeof rentalId === "string" ? new ObjectId(rentalId) : rentalId;
   await db.collection("rental_history").insertOne({
     rentalId: _id,
     ...params,
     at: new Date(),
-  });
+  }, { session });
 }

@@ -217,12 +217,12 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
   };
 
   const onOut = async () => {
-    const result = await runAdminActionWithToast({
+    await runAdminActionWithToast({
       action: () => adminMutator(`/api/admin/rentals/${id}/out`, { method: "POST" }),
       successMessage: isVisitPickup ? "방문 수령 처리 완료" : "대여 시작 처리 완료",
       fallbackErrorMessage: "처리 실패",
     });
-    if (result) await refreshRental();
+    await refreshRental();
   };
 
   const onReturn = async () => {
@@ -238,7 +238,7 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
     if (!nextStatus || isUpdatingApplicationStatus) return;
     setIsUpdatingApplicationStatus(true);
     try {
-      const result = await runAdminActionWithToast({
+      await runAdminActionWithToast({
         action: async () => {
           const json = await adminMutator<{ ok?: boolean; message?: string }>(
             `/api/admin/linked-flows/rental-stringing/${id}/application-status`,
@@ -254,7 +254,7 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
         successMessage: `교체 작업 상태를 ${nextStatus}(으)로 변경했습니다.`,
         fallbackErrorMessage: "교체 작업 상태 변경 실패",
       });
-      if (result) await refreshRental();
+      await refreshRental();
     } finally {
       setIsUpdatingApplicationStatus(false);
     }

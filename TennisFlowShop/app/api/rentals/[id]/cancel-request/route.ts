@@ -12,6 +12,7 @@ import {
 } from "@/lib/admin-alerts/formatters";
 import { getRentalAccess, rentalNotAvailable } from "@/app/api/rentals/_lib/rental-access";
 import { RefundAccountSchema } from "@/lib/cancel-request/refund-account";
+import { hasRentalOutboundTracking, rentalBeforeCancellation, rentalWithoutOutboundTracking } from "@/lib/admin/rental-handover.server";
 import clientPromise from "@/lib/mongodb";
 import type { RentalCancelRequestStatus } from "@/lib/types/rental-order";
 import { NextResponse } from "next/server";
@@ -83,7 +84,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
 
     // 출고 이후(out/returned)는 취소가 아니라 반납/정산 영역이므로 차단
-    if (currentStatus === "out" || currentStatus === "returned") {
+    if (currentStatus === "out" || currentStatus === "returned" || rental.outAt || rental.returnedAt) {
       return NextResponse.json(
         {
           ok: false,
@@ -95,11 +96,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
 
     // 출고 운송장 등록 여부 확인
-    const outbound = (rental.shipping as any)?.outbound ?? null;
-    const outboundTracking =
-      typeof outbound?.trackingNumber === "string" ? outbound.trackingNumber.trim() : "";
-
-    if (outboundTracking) {
+    if (hasRentalOutboundTracking(rental)) {
       // 출고가 시작된 이후에는 취소 요청 불가
       return NextResponse.json(
         {
@@ -178,8 +175,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       refundAccount,
     };
 
-    const update = await db.collection("rental_orders").updateOne(
-      { ...access.accessFilter, "cancelRequest.status": { $ne: "requested" } },
+    const rentals = db.collection("rental_orders");
+    const update = await rentals.updateOne(
+      { $and: [
+        access.accessFilter,
+        rentalBeforeCancellation,
+        rentalWithoutOutboundTracking,
+        { status: rental.status ?? null, outAt: null, returnedAt: null, depositRefundedAt: null },
+      ] },
       {
         $set: {
           cancelRequest,
@@ -187,7 +190,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         },
       },
     );
-    if (!update.matchedCount) return rentalNotAvailable();
+    if (!update.matchedCount) {
+      const latest = await rentals.findOne(access.accessFilter, { projection: { "cancelRequest.status": 1 } });
+      if (!latest) return rentalNotAvailable();
+      if (latest.cancelRequest?.status === "requested") {
+        return NextResponse.json({ ok: false, message: "ALREADY_REQUESTED" }, { status: 400 });
+      }
+      return NextResponse.json({
+        ok: false, message: "INVALID_STATE", detail: "대여 상태가 변경되었습니다. 최신 상태를 확인해 주세요.",
+      }, { status: 409 });
+    }
 
     // 5) 이력 기록 (status 자체는 아직 paid 유지)
     await writeRentalHistory(db, _id, {

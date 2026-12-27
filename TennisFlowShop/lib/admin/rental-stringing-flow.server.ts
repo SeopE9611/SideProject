@@ -1,30 +1,13 @@
-import type { Db, Document } from "mongodb";
+import type { ClientSession, Db, Document } from "mongodb";
 import { ObjectId } from "mongodb";
 
-export async function getLinkedRentalStringingStatus(
+type RentalListLink = { _id?: unknown; stringingApplicationId?: unknown; userId?: unknown };
+
+export async function getLinkedRentalApplications(
   db: Db,
-  rental: any,
-  rentalId: string,
-): Promise<string | null> {
-  const links: Record<string, unknown>[] = [
-    { rentalId: rental._id },
-    { rentalId },
-    { paymentSource: `rental:${rentalId}` },
-  ];
-  const applicationId = String(rental?.stringingApplicationId ?? "");
-  if (ObjectId.isValid(applicationId)) {
-    links.unshift({ _id: new ObjectId(applicationId) });
-  }
-
-  const application = await db
-    .collection("stringing_applications")
-    .findOne({ $or: links }, { projection: { status: 1 } });
-  return typeof application?.status === "string" ? application.status : null;
-}
-
-type RentalListLink = { _id?: unknown; stringingApplicationId?: unknown };
-
-export async function getLinkedRentalApplications(db: Db, rentals: RentalListLink[]) {
+  rentals: RentalListLink[],
+  { session, forMutation = false }: { session?: ClientSession; forMutation?: boolean } = {},
+) {
   const result = new Map<string, { application: Document | null; conflict: boolean }>();
   if (rentals.length === 0) return result;
 
@@ -38,7 +21,10 @@ export async function getLinkedRentalApplications(db: Db, rentals: RentalListLin
       { paymentSource: { $in: rentalIds.map((id) => `rental:${id}`) } },
     ],
   }, {
-    projection: { _id: 1, status: 1, rentalId: 1, paymentSource: 1, stringDetails: 1, collectionMethod: 1, stringNames: 1, applicationSummary: 1 },
+    session,
+    projection: { _id: 1, status: 1, rentalId: 1, paymentSource: 1, stringDetails: 1, collectionMethod: 1, stringNames: 1, applicationSummary: 1,
+      ...(forMutation ? { orderId: 1, userId: 1, packageApplied: 1, paymentInfo: 1, cancelRequest: 1 } : {}),
+    },
   }).toArray();
 
   const byId = new Map(applications.map((application) => [String(application._id), application]));
@@ -60,7 +46,26 @@ export async function getLinkedRentalApplications(db: Db, rentals: RentalListLin
     const application = matches.size === 1 ? [...matches][0] : null;
     // 여러 후보나 상충하는 역참조는 인도 가능 상태로 확정하지 않는다.
     const source = String(application?.paymentSource ?? "");
-    const conflict = matches.size > 1 || Boolean(
+    const rental = rentals[index];
+    const explicitMismatch = forMutation && Boolean(explicitIds[index] && !explicit);
+    const mutationConflict = forMutation && application && (
+      !ObjectId.isValid(String(application._id)) ||
+      Boolean(application.orderId ||
+        (application.paymentInfo?.provider && application.paymentInfo.provider !== "package")) ||
+      (source !== "" && source !== `rental:${id}`) ||
+      String(application.userId ?? "") !== String(rental.userId ?? "") ||
+      (!application.rentalId && source !== `rental:${id}`)
+    );
+    let otherParent = false;
+    if (forMutation && application && !mutationConflict && ObjectId.isValid(id)) {
+      const reference = { stringingApplicationId: { $in: [application._id, String(application._id)] } };
+      const options = { session, projection: { _id: 1 } };
+      otherParent = Boolean(
+        await db.collection("rental_orders").findOne({ ...reference, _id: { $ne: new ObjectId(id) } }, options) ||
+        await db.collection("orders").findOne(reference, options),
+      );
+    }
+    const conflict = matches.size > 1 || explicitMismatch || Boolean(mutationConflict || otherParent) || Boolean(
       (application && typeof application.status !== "string") ||
       (application?.rentalId && String(application.rentalId) !== id) ||
       (source.startsWith("rental:") && source !== `rental:${id}`) ||
