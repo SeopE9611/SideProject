@@ -6,6 +6,6 @@ export async function GET(_: Request, { params }: { params: Promise<{ slug: stri
   try {
     const attachment = await findPublishedNewsAttachmentBySlug((await params).slug);
     if (!attachment) return missing();
-    return await redirectPrivateNewsAttachment(attachment.newsPostId, attachment.bucket, attachment.objectPath, attachment.originalFileName);
+    return await redirectPrivateNewsAttachment(attachment.newsPostId, attachment.bucket, attachment.objectPath, "news-attachment.pdf");
   } catch { return new Response(null, { status: 503, headers: { "Cache-Control": "no-store" } }); }
 }

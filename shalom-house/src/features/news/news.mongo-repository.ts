@@ -1,3 +1,4 @@
+import { publicAttachmentLabel } from "@/features/content/public-attachment";
 import { readStoredContentViewCount } from "@/features/content-views/content-views.contract";
 import { NEWS_LIST_ORDER, findMongoContentNeighbors, type NeighborAnchor } from "@/features/content/public-content-neighbors";
 import { bodyImageSizes } from "@/features/news/body-image-assets";
@@ -43,7 +44,7 @@ function validAttachment(document: WithId<Document>) {
 function publicAttachment(document: WithId<Document>) {
   const attachment = validAttachment(document);
   return attachment ? { href: `/api/news/${encodeURIComponent(document.slug)}/attachment`,
-    label: attachment.label, originalFileName: attachment.originalFileName, byteSize: attachment.byteSize } : null;
+    label: publicAttachmentLabel(attachment), byteSize: attachment.byteSize } : null;
 }
 
 function coverImage(cover?: PublicGalleryCoverReference | null) {
@@ -242,5 +243,6 @@ export async function findPublishedNewsAttachmentBySlug(slug: string) {
   const document = await (await getMongoDatabase()).collection<MongoNewsPostDocument>(NEWS_COLLECTION_NAME)
     .findOne({ ...createPublicFilter(new Date()), slug }, { projection: { _id: 1, slug: 1, updatedAt: 1, attachment: 1 } });
   if (!document || validAttachment(document) === false) return null;
-  return document.attachment ? { newsPostId: document._id.toHexString(), ...document.attachment } : null;
+  const { attachment } = document;
+  return attachment ? { newsPostId: document._id.toHexString(), bucket: attachment.bucket, objectPath: attachment.objectPath } : null;
 }

@@ -152,7 +152,6 @@ export const visualProgramFixtures: readonly PublicProgram[] = [
     attachment: {
       href: "/api/transparency/fixture-document-layout/document",
       label: "[테스트] 첨부파일 내려받기 확인",
-      originalFileName: "테스트용_실제기관자료아님_긴파일명의줄바꿈과다운로드동작확인.pdf",
       byteSize: assets.pdf.byteSize,
     },
   },

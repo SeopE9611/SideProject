@@ -2,7 +2,7 @@ import { buttonClassName } from "@/components/ui/button";
 
 type ContentAttachmentProps = {
   headingId: string;
-  attachment: { label: string; originalFileName: string; byteSize: number; href: string } | null;
+  attachment: { label: string; byteSize: number; href: string } | null;
 };
 
 export function ContentAttachment({ headingId, attachment }: ContentAttachmentProps) {
@@ -17,7 +17,7 @@ export function ContentAttachment({ headingId, attachment }: ContentAttachmentPr
         <div className="min-w-0">
           <p className="text-safe-wrap font-medium">{attachment.label}</p>
           <p className="text-safe-wrap mt-1 text-small text-muted-foreground">
-            {attachment.originalFileName} · PDF ·{" "}
+            PDF ·{" "}
             {attachment.byteSize >= 1024 * 1024
               ? (attachment.byteSize / 1024 / 1024).toFixed(1) + " MB"
               : Math.ceil(attachment.byteSize / 1024) + " KB"}
