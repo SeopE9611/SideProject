@@ -70,6 +70,8 @@ export function hasPackagePaymentCheckNeeded(group: OperationGroupLike) {
 }
 
 export function hasShippingMissing(group: OperationGroupLike) {
+  if (isCancelRequestedGroup(group) || group.linkedFlowStatusIssue?.severity === "warning" ||
+    group.items.some((item) => item.paymentNeedsCheck || item.needsCancelFinalization || item.workStageFacts?.cancelFollowup)) return false;
   const excludeKeywords = ["배송완료", "수령완료", "방문 수령 완료", "반납완료"];
   const includeKeywords = [
     "운송장",
@@ -85,7 +87,9 @@ export function hasShippingMissing(group: OperationGroupLike) {
   ];
 
   return group.items.some((item) => {
-    if (item.kind === "stringing_application" && item.paymentNeedsCheck) return false;
+    if (item.kind === "order" && item.workStageFacts?.dispatchPreparing !== undefined) {
+      return !item.workStageFacts.blocked && item.workStageFacts.dispatchPreparing;
+    }
     if (item.shippingFollowupRequired === true) return true;
 
     const statusText = `${item.statusDisplayLabel ?? ""} ${item.statusLabel ?? ""}`;

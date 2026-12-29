@@ -28,7 +28,7 @@ import { compareOperationPriority, resolveOperationPriority } from "@/lib/admin/
 import { resolveOrderPaymentLifecycle, resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { resolveAdminRentalWork } from "@/lib/admin/rental-work";
 import { getRefundBankLabel } from "@/lib/cancel-request/refund-account";
-import { getOrderStatusLabelForDisplay, isVisitPickupOrder } from "@/lib/order-shipping";
+import { canEnterShippingPhase, getOrderFulfillmentMethod, getOrderStatusLabelForDisplay } from "@/lib/order-shipping";
 import { labelOrderStatus, labelStringingStatus } from "@/lib/admin/status-labels";
 import { hasRentalStringingService } from "@/lib/rental-stringing-flow";
 import { needsOrderCancelFinalization } from "@/lib/orders/cancel-finalization";
@@ -36,7 +36,9 @@ import { classifyPortfolioDemoData } from "@/lib/portfolio-demo/data-kind.server
 import { getVerifiedPortfolioDemoTourContext } from "@/lib/portfolio-demo/tour.server";
 import { isLikelyEmailQuery, normalizeEmailForSearch } from "@/lib/search-email";
 import {
+  isOrderCanceledStatus,
   isOrderDeliveredStatus,
+  isOrderRefundedStatus,
   isOrderTerminalStatus as isSharedOrderTerminalStatus,
   isStringingCanceledStatus,
   isStringingCompletedStatus,
@@ -207,7 +209,7 @@ function normalizeCancelRequest(doc: UnknownDoc): NormalizedCancel {
 function isActiveLinkedApplicationDoc(app: UnknownDoc) {
   const cancelRequest = asDoc(app.cancelRequest);
 
-  return isApplicationEligibleForLinkedStage({
+  return !isStringingCanceledStatus(app.status) && isApplicationEligibleForLinkedStage({
     status: getString(app.status),
     cancelRequestStatus: getString(cancelRequest?.status),
   });
@@ -215,28 +217,6 @@ function isActiveLinkedApplicationDoc(app: UnknownDoc) {
 
 function hasRacketItems(items: unknown) {
   return asDocArray(items).some((it) => it.kind === "racket" || it.kind === "used_racket");
-}
-
-function hasOrderShippingInfo(order: UnknownDoc) {
-  const shippingInfo = asDoc(order?.shippingInfo);
-  if (!shippingInfo) return false;
-
-  const shippingMethod =
-    getString(shippingInfo.shippingMethod) ?? getString(shippingInfo.deliveryMethod);
-  const estimatedDate = getString(shippingInfo.estimatedDate);
-  const invoice = asDoc(shippingInfo.invoice);
-  const invoiceCourier = getString(invoice?.courier);
-  const trackingNumber = getString(invoice?.trackingNumber);
-
-  // 방문 수령은 택배 필드가 없어도 정상 케이스로 본다.
-  if (isVisitPickupOrder(shippingMethod)) return true;
-
-  return Boolean(
-    (shippingMethod && shippingMethod.trim()) ||
-    (estimatedDate && estimatedDate.trim()) ||
-    (invoiceCourier && invoiceCourier.trim()) ||
-    (trackingNumber && trackingNumber.trim()),
-  );
 }
 
 function flowLabelOf(flow: Flow) {
@@ -337,6 +317,7 @@ function getLinkedFlowStatusIssue(items: OpItem[]): LinkedFlowStatusIssue | null
         item.kind === "stringing_application" &&
         item.related?.kind === "order" &&
         (!order || item.related.id === order.id) &&
+        !isStringingCanceledStatus(item.statusLabel) &&
         isApplicationEligibleForLinkedStage({
           status: item.statusLabel,
           cancelRequestStatus: item.cancel?.status,
@@ -923,7 +904,8 @@ function parseOperationsListRequest(url: URL): AdminOperationsListRequestDto {
   const kind = parseKind(url.searchParams.get("kind"));
   const q = String(url.searchParams.get("q") ?? "")
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/^#([a-f0-9]{24})$/, "$1");
   const warn = url.searchParams.get("warn") === "1";
   const flow = parseFlow(url.searchParams.get("flow"));
   const integrated = parseIntegrated(url.searchParams.get("integrated"));
@@ -1389,6 +1371,14 @@ export async function handleAdminOperationsGet(
   const missingParentIds = (links: Map<string, string>, matched: Set<string>) =>
     new Set([...links.keys()].filter((id) => !matched.has(id) && ObjectId.isValid(id)));
   const missingOrders = missingParentIds(orderToApp, dbMatchedOrderIds);
+  if (q) {
+    for (const app of rawApps) {
+      const id = getIdString(app.orderId);
+      if (id && ObjectId.isValid(id) && isStringingCanceledStatus(app.status) && !dbMatchedOrderIds.has(id)) {
+        missingOrders.add(id);
+      }
+    }
+  }
   const missingRentals = missingParentIds(rentalToApp, dbMatchedRentalIds);
   const parentFilter = (ids: Set<string>): Record<string, unknown> => ({
     _id: { $in: [...ids].flatMap(buildIdCandidates) },
@@ -1760,14 +1750,36 @@ export async function handleAdminOperationsGet(
 
   const ordersById = new Map(rawOrders.map((o) => [String(o._id), o]));
   const rentalsById = new Map(rawRentals.map((r) => [String(r._id), r]));
+  // 취소 이력은 활성 작업 매핑에 넣지 않고 검색 결과의 대표 그룹에만 사용한다.
+  const canceledByOrder = new Map<string, string[]>();
+  if (q) {
+    for (const app of rawApps) {
+      const id = getIdString(app.orderId);
+      if (!id || !isStringingCanceledStatus(app.status)) continue;
+      const ids = canceledByOrder.get(id) ?? [];
+      ids.push(String(app._id));
+      canceledByOrder.set(id, ids);
+    }
+  }
+  const historicalOrders = new Map<string, string>();
   // 신청서 기준: 존재성 + 역방향 링크
   for (const a of asDocArray(rawApps)) {
     const aid = String(a._id);
-    if (!isActiveLinkedApplicationDoc(a)) {
-      continue;
-    }
     const oid = a?.orderId ? String(a.orderId) : null;
     const rid = a?.rentalId ? String(a.rentalId) : null;
+    const historical = Boolean(q && oid && isStringingCanceledStatus(a.status));
+    if (historical && oid) {
+      const parent = ordersById.get(oid);
+      if (parent && !isOrderCanceledStatus(parent.status) && !isOrderRefundedStatus(parent.status)) continue;
+      const candidates = canceledByOrder.get(oid) ?? [];
+      if (candidates.length > 1 || orderToApp.has(oid)) {
+        const reason = "취소 주문에 연결된 신청서가 여러 건입니다.";
+        pushWarn("order", oid, reason);
+        pushWarn("stringing_application", aid, reason);
+      }
+    } else if (!isActiveLinkedApplicationDoc(a)) {
+      continue;
+    }
     if (oid && rid) {
       const reason = "신청서에 주문과 대여가 동시에 연결되어 있습니다.";
       pushWarn("stringing_application", aid, reason);
@@ -1780,10 +1792,19 @@ export async function handleAdminOperationsGet(
         pushWarn("stringing_application", aid, missingOrders.has(oid)
           ? "신청서에 연결된 주문을 찾지 못했습니다." : "신청서의 주문 참조 ID를 확인하세요.");
       } else {
-        if (a.userId && o.userId && String(a.userId) !== String(o.userId)) {
-          pushWarn("stringing_application", aid, "주문과 신청서의 회원 정보가 일치하지 않습니다.");
+        if ((historical || (a.userId && o.userId)) && String(a.userId ?? "") !== String(o.userId ?? "")) {
+          const reason = "주문과 신청서의 회원 정보가 일치하지 않습니다.";
+          pushWarn("stringing_application", aid, reason);
+          if (historical) pushWarn("order", oid, reason);
         }
         const back = o?.stringingApplicationId ? String(o.stringingApplicationId) : null;
+        if (historical && back !== aid) {
+          pushWarn("order", oid, "취소 신청서의 역방향 링크가 일치하지 않습니다.");
+        }
+        if (historical && ObjectId.isValid(oid) && back === aid && !rid &&
+          !warnByKey.has(`stringing_application:${aid}`) && !warnByKey.has(`order:${oid}`)) {
+          historicalOrders.set(aid, oid);
+        }
         if (!back) {
           pushWarn(
             "stringing_application",
@@ -1835,8 +1856,9 @@ export async function handleAdminOperationsGet(
     const appId = orderToApp.get(id) ?? null;
     const isIntegrated = Boolean(appId);
 
-    const hasShippingInfo = hasOrderShippingInfo(o);
     const shippingInfo = asDoc(o.shippingInfo);
+    const hasShippingInfo = canEnterShippingPhase(shippingInfo).ok;
+    const fulfillmentMethod = getOrderFulfillmentMethod(shippingInfo);
 
     const shippingMethod =
       getString(shippingInfo?.shippingMethod) ?? getString(shippingInfo?.deliveryMethod);
@@ -1907,12 +1929,10 @@ export async function handleAdminOperationsGet(
       : paymentState.actionLabel ?? "결제 상태 확인 필요";
     const dispatchPreparing =
       paymentConfirmed &&
-      labelOrderStatus(getString(o.status) ?? undefined) === "배송준비중" &&
-      Boolean(shippingMethod) &&
-      !isVisitPickupOrder(shippingMethod) &&
-      !hasOutboundTracking &&
-      !needsStringingApplication &&
-      (!appId || isStringingCompletedStatus(appById.get(appId)?.status));
+      !isOrderTerminalStatus(statusLabel) && !isOrderDeliveredStatus(statusLabel) &&
+      labelOrderStatus(statusLabel) !== "배송중" && statusLabel !== "shipped" &&
+      (fulfillmentMethod === "courier" || !fulfillmentMethod) &&
+      !hasShippingInfo && !needsStringingApplication && !appId;
     const canSyncNicePayment =
       paymentProvider === "nicepay" &&
       Boolean(paymentTid) &&
@@ -2006,6 +2026,9 @@ export async function handleAdminOperationsGet(
         statusLabel,
         statusDisplayLabel,
         paymentLabel,
+        paymentNeedsCheck,
+        paymentStateKind: paymentState.kind,
+        workStageFacts: { paymentConfirmed },
         related: appId
           ? {
               kind: "stringing_application",
@@ -2027,6 +2050,7 @@ export async function handleAdminOperationsGet(
     const id = String(a._id);
     const cust = pickCustomerFromDoc(a);
     const activeForLinkedStage = isActiveLinkedApplicationDoc(a);
+    const historyOrderId = historicalOrders.get(id);
 
     const linkedOrderId = activeForLinkedStage && a?.orderId ? String(a.orderId) : null;
 
@@ -2206,8 +2230,8 @@ export async function handleAdminOperationsGet(
         return settlementLabelOf(anchor);
       })(),
       href: `/admin/applications/stringing/${id}`,
-      related,
-      isIntegrated,
+      related: historyOrderId ? { kind: "order", id: historyOrderId, href: `/admin/orders/${historyOrderId}` } : related,
+      isIntegrated: isIntegrated || Boolean(historyOrderId),
       warnReasons: warnByKey.get(`stringing_application:${id}`) ?? [],
       pendingReasons: [
         ...(pendingByKey.get(`stringing_application:${id}`) ?? []),

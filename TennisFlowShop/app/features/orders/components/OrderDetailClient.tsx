@@ -857,7 +857,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
           }
         : null,
       hasShippingInfo: hasShippingInfoRegistered,
-      hasOutboundTracking: Boolean(orderDetail.shippingInfo?.invoice?.trackingNumber),
+      hasOutboundTracking: Boolean(orderDetail.shippingInfo?.invoice?.trackingNumber?.trim()),
     },
     ...(linkedApplicationForGuide
       ? [
@@ -927,7 +927,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
     (!isStringingCompletedStatus(latestLinkedApplication.status) ||
       normalizeAdminCancelRequestStatus(latestLinkedApplication.cancelRequestStatus) === "requested");
   // Keep the common guide's wording, and route the operator to the control or information it refers to.
-  const isDispatchPreparation = orderGuide.nextAction === "배송중 처리 필요";
+  const isDispatchPreparation = orderGuide.nextAction === "실제 발송 확인";
   const isVisitHandoff = orderGuide.nextAction === "방문 수령 완료 처리 필요";
   const needsOrderStatusControl = adminPaymentState.kind !== "not_required" && (isDispatchPreparation || isVisitHandoff);
   const isCancelProcessing =
@@ -1313,7 +1313,9 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
     generalAction = { title: "구매확정·후속 요청 모니터링", description: "배송 또는 수령이 완료된 주문입니다.",
       label: "처리 이력 보기", href: "#admin-order-history" };
   } else if (!hasShippingInfoRegistered) {
-    const registration = isVisitPickup ? "방문 수령 정보 등록" : shippingMethodLabel === "택배 배송" ? "운송장 등록" : "배송 정보 등록";
+    const registration = isVisitPickup ? "방문 수령 정보 등록"
+      : (shippingMethodLabel === "택배 배송" || !shippingMethodValue) && !orderDetail.shippingInfo?.invoice?.trackingNumber?.trim()
+        ? "운송장 등록" : "배송 정보 등록";
     generalAction = { title: registration, description: isVisitPickup
       ? "예상 수령일을 등록한 뒤 실제 방문 수령을 확인해 주세요."
       : "택배 주문은 택배사와 운송장 번호를 등록해 주세요.",
@@ -1325,7 +1327,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
     generalAction = { title: "실제 발송 여부 확인", description: "배송정보 등록으로 주문 상태가 자동 전환되었습니다. 택배사 인계 여부를 확인해 주세요.",
       label: "운송장·배송 정보 확인", href: "#admin-order-shipping" };
   } else if (shippingStatus) {
-    generalAction = { title: "배송 완료 확인", description: "고객에게 배송된 것을 확인한 뒤 완료를 처리해 주세요.",
+    generalAction = { title: "배송 진행 상태 확인", description: "고객에게 배송된 것을 확인한 뒤 완료를 처리해 주세요.",
       label: "배송 완료 처리", href: "#admin-order-shipping", status: "배송완료" };
   } else {
     generalAction = { title: "실제 발송 확인", description: "운송장이 등록되었습니다. 상품을 실제로 발송한 뒤 진행해 주세요.",

@@ -77,7 +77,7 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         href: "/admin/orders",
         icon: PackageSearch,
         key: "orders",
-        badgeLabel: "확인",
+        badgeLabel: "주문·단독 교체 대표 거래",
       },
       {
         title: "스트링 교체",
@@ -89,7 +89,7 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
         href: "/admin/rentals",
         icon: ClipboardList,
         key: "rentals",
-        badgeLabel: "확인",
+        badgeLabel: "대여 대표 거래",
       },
     ],
   },

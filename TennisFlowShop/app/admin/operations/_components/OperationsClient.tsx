@@ -888,7 +888,10 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
               <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
               <Input type="search" aria-label="운영 업무 검색" className="w-full pl-9"
                 value={inputValue} onChange={(event) => setInputValue(event.target.value)}
-                placeholder="거래번호, 고객명, 이메일, 상품명 검색" />
+                placeholder="전체 거래번호, 고객명, 이메일, 상품명 검색" />
+              {/^#?[a-f0-9]{6}$/i.test(inputValue.trim()) && (
+                <p role="status" className={adminTypography.caption}>거래번호는 참조 정보에서 복사한 24자리 전체 ID로 검색하세요.</p>
+              )}
             </div>
             <Select value={warnSort} onValueChange={(value: AdminOperationsWarnSort) => {
               setWarnSort(value);
