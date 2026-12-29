@@ -1,6 +1,6 @@
 import type { AdminOperationItem } from "@/types/admin/operations";
 import type { OpsKind } from "@/lib/admin-ops-taxonomy";
-import { isVisitPickupOrder } from "@/lib/order-shipping";
+import { isVisitPickupOrder, normalizeOrderShippingMethod } from "@/lib/order-shipping";
 import { isOrderConfirmedStatus, isOrderDeliveredStatus, isRentalReturnedStatus, isStringingCompletedStatus } from "@/lib/status/flow-status";
 
 export type OpsLikeItem = {
@@ -101,7 +101,7 @@ const hasIncludedPaymentContext = (paymentLabel?: string | null) => {
 
 const isOrderShipped = (status?: string | null) => {
   const s = String(status ?? "").toLowerCase();
-  return s.includes("배송중") || s === "shipped";
+  return s.includes("배송중") || s === "shipped" || s === "in_transit";
 };
 
 // 배송완료는 "구매확정 직전" 단계로 보고, 운영센터에서 후속 모니터링 대상으로 둡니다.
@@ -235,7 +235,7 @@ function inferStandaloneOrderGuide(item: OpsLikeItem): NextActionGuide {
     };
   }
 
-  if (!doneLike(item.paymentLabel)) {
+  if (!item.workStageFacts?.paymentConfirmed && !doneLike(item.paymentLabel)) {
     return { stage: "주문 결제 확인 단계", nextAction: "주문 결제 확인 필요" };
   }
 
@@ -252,22 +252,26 @@ function inferStandaloneOrderGuide(item: OpsLikeItem): NextActionGuide {
       stage: isVisitPickup ? "방문 수령 준비 단계" : "배송 진행 단계",
       nextAction: isVisitPickup
         ? "방문 수령 완료 처리 필요"
-        : "배송 완료 전 운송장/수령 상태 확인 필요",
+        : "배송 진행 상태 확인",
     };
   }
 
+  const method = normalizeOrderShippingMethod(item.shippingMethod);
+  if (!isVisitPickup && method !== "quick" && item.hasOutboundTracking === false) {
+    return { stage: "배송 준비 단계", nextAction: "운송장 등록 필요" };
+  }
   if (!item.hasShippingInfo && !isVisitPickup) {
-    return { stage: "배송 준비 단계", nextAction: "배송 정보 등록 필요" };
+    return { stage: "배송 준비 단계", nextAction: item.hasOutboundTracking ? "배송 정보 확인 필요" : "배송 정보 등록 필요" };
   }
 
   if (isVisitPickup) {
     return {
       stage: "방문 수령 준비 단계",
-      nextAction: "매장 방문 수령 준비 상태 확인 필요",
+      nextAction: item.hasShippingInfo ? "방문 수령 확인" : "방문 수령 준비",
     };
   }
 
-  return { stage: "배송 준비 단계", nextAction: "배송중 처리 필요" };
+  return { stage: "배송 준비 단계", nextAction: "실제 발송 확인" };
 }
 
 export function inferNextActionForOperationItem(item: OpsLikeItem): NextActionGuide {

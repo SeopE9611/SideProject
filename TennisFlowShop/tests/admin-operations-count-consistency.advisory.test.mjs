@@ -490,8 +490,8 @@ function operationsFixture(collections) {
   function matches(doc, query) {
     return Object.entries(query).every(([key, expected]) => {
       if (key === "$or") return expected.some((part) => matches(doc, part));
-      const value = key.split(".").reduce((obj, field) => obj?.[field], doc);
-      if (expected instanceof RegExp) return typeof value === "string" && expected.test(value);
+      const value = key.split(".").reduce((obj, field) => Array.isArray(obj) ? obj.map(row => row[field]) : obj?.[field], doc);
+      if (expected instanceof RegExp) return [value].flat().some(v => typeof v === "string" && expected.test(v));
       if (expected?.$in) return expected.$in.some((id) => typeof value === typeof id && String(value) === String(id));
       if (expected?.$ne) return value !== expected.$ne;
       return value === expected;
@@ -612,4 +612,106 @@ test("종결 상태의 연결 오류도 신호와 빠른 보기 및 다음 작�
     assert.equal(result.pagination.totalGroups, filters.endsWith("warn") ? 1 : 0);
     if (result.groups.length) assert.equal(result.groups[0].items.length, 3);
   }
+});
+
+test("전체 번호와 일반 검색은 최초 일치한 대표 거래만 반환한다", async () => {
+  const id = new ObjectId("000000000000000000abcd12");
+  const list = operationsFixture({
+    orders: [{ ...paid, _id: id, status: "confirmed", customer: { name: "abcdef" },
+      searchEmailLower: "test@example.org", items: [{ title: "테스트 상품" }] }],
+    rental_orders: [{ ...paid, _id: oid(3), status: "returned", model: "라켓모델", amount: { total: 1000, deposit: 0 } }],
+    stringing_applications: [{ ...application, orderId: null }],
+  });
+  for (const q of [id, "  #" + String(id).toUpperCase() + " ", "ABCDEF", "test@example.org", "테스트 상품"]) {
+    assert.deepEqual((await list(q)).groups.map(g => g.anchorId), [String(id)]);
+  }
+  assert.equal((await list(application._id)).groups[0].anchorKind, "stringing_application");
+  assert.equal((await list(oid(3))).groups[0].anchorKind, "rental");
+  assert.equal((await list("라켓모델")).groups[0].anchorKind, "rental");
+});
+
+test("양방향 취소 이력만 주문으로 묶고 충돌과 실제 누락은 확인 대상으로 남긴다", async () => {
+  const canceled = { status: "취소", paymentStatus: "결제취소", cancelRequest: { status: "approved" } };
+  const parent = { ...order, ...canceled, shippingInfo: { withStringService: true } };
+  const child = { ...application, ...canceled, orderId: String(order._id) };
+  const docs = { orders: [parent], stringing_applications: [child] };
+  const list = operationsFixture(docs);
+  for (const q of [parent._id, child._id, "신청인"]) {
+    const result = await list(q);
+    assert.equal(result.pagination.totalGroups, 1);
+    const [group] = result.groups;
+    assert.equal(group.anchorId, String(parent._id));
+    assert.equal(group.operationPriority, "closed");
+    assert.equal(group.nextAction, "처리 종료");
+    assert.equal(group.signals.length, 0);
+    assert.equal(group.items.length, 2);
+    assert.equal(group.items[1].href, "/admin/applications/stringing/" + child._id);
+    assert.equal(result.operationSignalCounts.shippingMissing, 0);
+  }
+  for (const [parents, children] of [
+    [[], [child]], [[{ ...parent, stringingApplicationId: oid(9) }], [child]],
+    [[{ ...parent, userId: oid(7) }], [{ ...child, userId: oid(8) }]],
+    [[parent], [child, { ...child, _id: oid(9) }]], [[parent], [{ ...child, rentalId: oid(3) }]],
+  ]) {
+    docs.orders = parents;
+    docs.stringing_applications = children;
+    const result = await list("신청인", "&view=linkedIssues");
+    assert.ok(result.groups.some(g => g.operationPriority === "review" && g.items.length === 1));
+  }
+});
+
+test("일반 주문의 발송 준비와 운송장 누락은 결제·취소 및 교체 작업을 앞서지 않는다", async () => {
+  const courier = { shippingMethod: "courier", estimatedDate: "2026-02-01" };
+  const ready = { ...courier, invoice: { courier: "택배사", trackingNumber: "123" } };
+  const base = { ...paid, _id: oid(1), status: "결제완료" };
+  const docs = { orders: [] };
+  const list = operationsFixture(docs);
+  for (const [patch, action, missing] of [
+    ...[{}, { address: "주소" }, { deliveryMethod: "delivery" }, courier, { ...courier, invoice: { courier: "택배사", trackingNumber: "  " } }]
+      .map(shippingInfo => [{ shippingInfo }, /운송장 등록 필요/, 1]),
+    [{ shippingInfo: ready }, /실제 발송 확인/, 0],
+    [{ shippingInfo: ready, status: "배송중" }, /배송 진행 상태 확인/, 0],
+    [{ shippingInfo: ready, status: "배송완료" }, /모니터링/, 0],
+    [{ shippingInfo: { shippingMethod: "visit" } }, /방문 수령 준비/, 0],
+    [{ paymentStatus: "pending" }, /입금 확인/, 0],
+    [{ paymentStatus: "pending", paymentInfo: { method: "card", provider: "nicepay" } }, /결제 승인/, 0],
+    [{ cancelRequest: { status: "requested" } }, /취소/, 0],
+  ]) {
+    docs.orders = [{ ...base, ...patch }];
+    const result = await list(base._id);
+    assert.match(result.groups[0].nextAction, action, JSON.stringify(patch) + result.groups[0].nextAction);
+    assert.equal(result.operationSignalCounts.shippingMissing, missing);
+    assert.equal(result.operationWorkStageCounts.dispatchPreparing, missing);
+    assert.equal((await list(base._id, "&view=shippingMissing")).pagination.totalGroups, missing);
+  }
+  docs.orders = [{ ...base, stringingApplicationId: application._id }];
+  docs.stringing_applications = [{ ...application, status: "작업 중", collectionMethod: "self_ship" }];
+  assert.doesNotMatch((await list(base._id)).groups[0].nextAction, /운송장 등록|발송 확인/);
+  docs.stringing_applications[0].status = "교체완료";
+  assert.equal((await list(base._id)).groups[0].nextAction, "통합 단계 확인 필요");
+  docs.orders[0].status = "배송중";
+  assert.equal((await list(base._id)).groups[0].nextAction, "반송·수령 준비");
+});
+
+test("대표 거래 배지는 모니터링을 포함하고 기본 큐의 정상 종료는 제외한다", async () => {
+  const row = { ...paid, _id: oid(1), status: "배송완료", customer: { name: "혼합" } };
+  const docs = { orders: [row] };
+  const list = operationsFixture(docs);
+  const counts = async q => {
+    const result = await list(q, "&pageSize=1");
+    const c = result.operationGroupCounts;
+    return [c.orderManagementRepresentativeRows, c.actionableRepresentativeTasks,
+      c.monitoringRepresentativeTasks, c.closedRepresentativeTasks];
+  };
+  assert.deepEqual(await counts(""), [1, 0, 1, 0]);
+  docs.orders.push({ ...row, _id: oid(2), status: "결제완료" }, { ...row, _id: oid(3), status: "confirmed" });
+  assert.deepEqual(await counts(""), [2, 1, 1, 0]);
+  assert.deepEqual(await counts("혼합"), [3, 1, 1, 1]);
+
+  const config = read("components/admin/sidebar-navigation.ts");
+  const menu = read("components/admin/AdminSidebar.tsx");
+  assert.match(config, /badgeLabel: "주문·단독 교체 대표 거래"/);
+  assert.match(config, /badgeLabel: "대여 대표 거래"/);
+  assert.ok(menu.includes('item.key === "orders" || item.key === "rentals"'));
+  assert.ok(menu.includes('title={countDescription}') && menu.includes('className="sr-only">{countDescription}'));
 });

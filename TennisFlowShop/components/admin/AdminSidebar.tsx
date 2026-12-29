@@ -42,7 +42,9 @@ export function AdminSidebarMenu({ badgeCounts, currentHref, collapsed = false, 
                 const countDescription = count
                   ? item.key === "operations"
                     ? `전체 대표 업무 ${count.toLocaleString("ko-KR")}건`
-                    : `${item.badgeLabel ?? "확인"} 필요 ${count.toLocaleString("ko-KR")}건`
+                    : item.key === "orders" || item.key === "rentals"
+                      ? `${item.badgeLabel} ${count.toLocaleString("ko-KR")}건`
+                      : `${item.badgeLabel ?? "확인"} 필요 ${count.toLocaleString("ko-KR")}건`
                   : undefined;
 
                 const link = (

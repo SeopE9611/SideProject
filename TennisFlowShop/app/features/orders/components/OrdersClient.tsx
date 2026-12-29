@@ -49,7 +49,7 @@ import {
   canConfirmOrderByStatus,
   getOrderFulfillmentMethod,
   getOrderStatusLabelForDisplay,
-  hasAnyRegisteredFulfillmentField,
+  canEnterShippingPhase,
   isVisitPickupOrder,
 } from "@/lib/order-shipping";
 import { isCancelFinalizedOrderStatus, needsOrderCancelFinalization } from "@/lib/orders/cancel-finalization";
@@ -906,9 +906,6 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
                       !returnApplication.shippingInfo?.invoice?.trackingNumber?.trim()) {
                       missingTrackingAction = "반송 운송장 등록 필요";
                     }
-                  } else if (!isApplication && !isLinkedProductOrder && !needsStringingApplication &&
-                    orderStatus === "배송준비중" && trackingLabel === "미등록") {
-                    missingTrackingAction = "배송 운송장 등록 필요";
                   }
                 }
 
@@ -957,8 +954,9 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
                     statusLabel: order.status,
                     statusDisplayLabel: statusLabel,
                     paymentLabel: paymentState.label,
-                    hasShippingInfo: hasAnyRegisteredFulfillmentField(order.shippingInfo),
-                    shippingMethod: order.shippingInfo?.shippingMethod,
+                    hasShippingInfo: canEnterShippingPhase(order.shippingInfo).ok,
+                    hasOutboundTracking: Boolean(order.shippingInfo?.invoice?.trackingNumber?.trim()),
+                    shippingMethod: getOrderFulfillmentMethod(order.shippingInfo),
                   }).nextAction;
                 }
 
