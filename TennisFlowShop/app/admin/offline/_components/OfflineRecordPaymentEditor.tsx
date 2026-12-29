@@ -29,12 +29,13 @@ function ymd(value?: string | null) {
 }
 const money = (amount: number) => `${amount.toLocaleString("ko-KR")}원`;
 
-export default function OfflineRecordPaymentEditor({ record, canCorrect, disabled, onSaved, onBusyChange }: {
+export default function OfflineRecordPaymentEditor({ record, canCorrect, disabled, onSaved, onBusyChange, onDraftChange }: {
   record: PaymentRecord;
   canCorrect: boolean;
   disabled: boolean;
   onSaved: (result: Result) => void;
   onBusyChange: (busy: boolean) => void;
+  onDraftChange?: (editing: boolean) => void;
 }) {
   const [action, setAction] = useState<Action | "">("");
   const [date, setDate] = useState("");
@@ -70,6 +71,7 @@ export default function OfflineRecordPaymentEditor({ record, canCorrect, disable
   function choose(value: string) {
     const next = options.find(({ id }) => id === value)?.id ?? "";
     setAction(next);
+    onDraftChange?.(Boolean(next));
     setAmount(String(paidAmount ?? payment?.amount ?? ""));
     setMethod(paid?.method ?? payment?.method ?? "cash");
     setDate(next === "refund_date" ? ymd(refund?.occurredAt) : next === "payment" && !legacyDay ? paidDay : "");
@@ -111,6 +113,7 @@ export default function OfflineRecordPaymentEditor({ record, canCorrect, disable
       });
       attempt.current = null;
       setAction("");
+      onDraftChange?.(false);
       onSaved(result.item);
       showSuccessToast("금전 정보를 기록했습니다.");
     } catch (cause) {
