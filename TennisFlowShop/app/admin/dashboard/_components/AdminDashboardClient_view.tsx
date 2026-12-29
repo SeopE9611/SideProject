@@ -239,7 +239,7 @@ export default function AdminDashboardClientView({ today }: { today: string }) {
     DASHBOARD_SWR_OPTIONS,
   );
   const operations = useSWR<AdminOperationsListResponseDto>(
-    "/api/admin/operations?pageSize=5&view=today&warnSort=priority_first",
+    "/api/admin/operations?pageSize=5&view=actionable&warnSort=priority_first",
     authenticatedSWRFetcher,
     DASHBOARD_SWR_OPTIONS,
   );
@@ -256,7 +256,7 @@ export default function AdminDashboardClientView({ today }: { today: string }) {
   const payment: WorkLink = { label: "결제 확인", count: signals?.paymentCheck, href: quickViewHref("paymentCheck") };
   const rental: WorkLink = { label: "반납·보증금", count: signals?.rentalDue, href: quickViewHref("rentalDue") };
   const kpis: Array<Omit<WorkLink, "href"> & { href?: string; note?: string }> = [
-    { label: "오늘 할 일", count: groups?.totalRepresentativeTasks, href: OPERATIONS_HREF, note: "이전 미처리 업무 포함" },
+    { label: "오늘 할 일", count: groups?.actionableRepresentativeTasks, href: quickViewHref("actionable"), note: "이전 미처리 업무 포함" },
     { ...payment, note: "입금·결제 상태 확인" },
     { label: "교체 작업", count: signals?.stringingWork },
     { ...rental, note: "반납 일정 및 보증금 확인" },
@@ -345,12 +345,15 @@ export default function AdminDashboardClientView({ today }: { today: string }) {
               <PriorityTable groups={priorityGroups} />
             ) : (
               <p role="status" className={cn(adminTypography.caption, "px-4 pb-4")}>
-                {countsUnavailable ?? (priorityGroups ? "우선 처리할 업무가 없습니다." : "업무 미조회")}
+                {countsUnavailable ?? (priorityGroups ? "처리할 업무가 없습니다." : "업무 미조회")}
               </p>
             )}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3">
               <p className={adminTypography.caption}>처리 우선순위 순 · 최대 5건</p>
-              <Link href={`${OPERATIONS_HREF}?warnSort=priority_first`} className={cn(LINK_STYLE, "text-sm font-semibold text-primary")}>전체 운영 업무 보기</Link>
+              <Link href={quickViewHref("monitoring")} className={cn(LINK_STYLE, adminTypography.caption)}>
+                모니터링 {countLabel(groups?.monitoringRepresentativeTasks, countsUnavailable)}
+              </Link>
+              <Link href={`${quickViewHref("actionable")}&warnSort=priority_first`} className={cn(LINK_STYLE, "text-sm font-semibold text-primary")}>처리할 업무 전체 보기</Link>
             </div>
           </DashboardSection>
 

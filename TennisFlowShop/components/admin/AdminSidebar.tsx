@@ -40,7 +40,9 @@ export function AdminSidebarMenu({ badgeCounts, currentHref, collapsed = false, 
                 const active = currentHref === item.href;
                 const count = (item.key && badgeCounts[item.key]) || 0;
                 const countDescription = count
-                  ? `${item.badgeLabel ?? "확인"} 필요 ${count.toLocaleString("ko-KR")}건`
+                  ? item.key === "operations"
+                    ? `전체 대표 업무 ${count.toLocaleString("ko-KR")}건`
+                    : `${item.badgeLabel ?? "확인"} 필요 ${count.toLocaleString("ko-KR")}건`
                   : undefined;
 
                 const link = (
@@ -70,7 +72,7 @@ export function AdminSidebarMenu({ badgeCounts, currentHref, collapsed = false, 
                         title={countDescription}
                       >
                         <span className="sr-only">{countDescription}</span>
-                        <span aria-hidden="true">{count > 99 ? "99+" : count}</span>
+                        <span aria-hidden="true">{item.key === "operations" && "전체 "}{count > 99 ? "99+" : count}</span>
                       </span>
                     )}
                   </Link>

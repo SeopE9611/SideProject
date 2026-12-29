@@ -19,7 +19,9 @@ async function importOperationsClassification() {
 test("Dashboard 문서 신호 합계는 대표 업무 수와 구분한다", () => {
   const dashboard = read("app/admin/dashboard/_components/AdminDashboardClient_view.tsx");
 
-  assert.match(dashboard, /count: groups\?\.totalRepresentativeTasks, href: OPERATIONS_HREF/);
+  assert.match(dashboard, /count: groups\?\.actionableRepresentativeTasks, href: quickViewHref\("actionable"\)/);
+  assert.match(dashboard, /quickViewHref\("monitoring"\)[\s\S]*groups\?\.monitoringRepresentativeTasks/);
+  assert.match(dashboard, /priorityGroups \? "처리할 업무가 없습니다\." : "업무 미조회"/);
   assert.match(dashboard, /한 업무가 여러 항목에 표시될 수 있습니다/);
   assert.match(dashboard, /operations\.data\?\.operationWorkStageCounts/);
   assert.doesNotMatch(dashboard, /data\.kpi\.queue\.cancelRequests\s*\+/);
@@ -314,7 +316,19 @@ test("배송·교체 완료의 경과 시간은 모니터링을 긴급으로 바
     assert.equal(priority, expected);
     return { ...group, groupKey: String(index), operationPriority: priority };
   });
-  assert.deepEqual(classified.sort(compareOperationPriority).slice(0, 5).map(({ groupKey }) => groupKey), ["1", "2", "3", "6", "4"]);
+  assert.deepEqual([...classified].sort(compareOperationPriority).slice(0, 5).map(({ groupKey }) => groupKey), ["1", "2", "3", "6", "4"]);
+  const { countOperationPriorityGroups, matchesOperationsQuickView } = loadOperationModule("lib/admin/operations-group-classification");
+  const [completed, cancel, , , linked, working] = classified;
+  assert.deepEqual(countOperationPriorityGroups([]), { all: 0, actionable: 0, monitoring: 0 });
+  assert.deepEqual(countOperationPriorityGroups([completed]), { all: 1, actionable: 0, monitoring: 1 });
+  const mixed = [completed, cancel, linked, working, { ...completed, groupKey: "second" }];
+  assert.deepEqual(countOperationPriorityGroups(mixed), { all: 5, actionable: 3, monitoring: 2 });
+  for (const group of classified) {
+    assert.equal(matchesOperationsQuickView(group, "actionable"), group !== completed);
+    assert.equal(matchesOperationsQuickView(group, "monitoring"), group === completed);
+  }
+  const actions = classified.filter((group) => matchesOperationsQuickView(group, "actionable"));
+  assert.deepEqual(actions.sort(compareOperationPriority).slice(0, 5).map(({ groupKey }) => groupKey), ["1", "2", "3", "6", "4"]);
   assert.ok(compareOperationPriority({ ...base, createdAt: "2026-01-09" }, base) < 0);
 });
 
@@ -322,9 +336,11 @@ test("우선순위 정렬을 서버 페이지 경계 전에 적용하고 기존 
   const handler = read("app/api/admin/operations/lib/operationsGetHandler.ts");
   const dashboard = read("app/admin/dashboard/_components/AdminDashboardClient_view.tsx");
   const filters = read("app/admin/operations/_components/hooks/useOperationsQueryState.ts");
+  assert.match(handler, /v === "actionable"[\s\S]*v === "monitoring"[\s\S]*v === "today"/);
+  assert.match(handler, /countOperationPriorityGroups\(allGroups\)[\s\S]*const quickViewCounts[\s\S]*matchesOperationsQuickView\(group, view\)[\s\S]*sort\(compareOperationPriority\)[\s\S]*const filteredGroupsCount = groups.length/);
   assert.match(handler, /warnSort === "priority_first"[\s\S]*sort\(compareOperationPriority\)[\s\S]*warnSort === "warn_first"[\s\S]*groups\.slice\(start, start \+ pageSize\)/);
   assert.match(handler, /countOperationSignalGroups\(allGroups\)/);
-  assert.match(dashboard, /pageSize=5&view=today&warnSort=priority_first/);
+  assert.match(dashboard, /pageSize=5&view=actionable&warnSort=priority_first/);
   assert.match(dashboard, /OPERATION_PRIORITY_META\[priority\]/);
   assert.match(filters, /"default", "warn_first", "safe_first", "priority_first"/);
 });
