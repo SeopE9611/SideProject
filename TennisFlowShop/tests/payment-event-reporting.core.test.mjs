@@ -783,3 +783,20 @@ test("오프라인 업무 URL은 공개 조건만 복원하고 다음 작업은 
     assert.equal(result.label, "기록 보기");
   }
 });
+
+test("오프라인 선택은 재조회와 전체 선택 후에도 최초 버전을 유지한다", () => {
+  const rows = [{ id: "A", workRevision: 0 }, { id: "B", workRevision: 3 }];
+  const first = work.changeSelection([], rows.slice(0, 1), true);
+  rows[0].workRevision++;
+  const all = work.changeSelection(first, rows, true);
+  assert.equal(all.length, 2);
+  assert.equal(all[0].expectedRevision, 0);
+  assert.equal(all[1].expectedRevision, 3);
+  assert.ok(work.selectionChanged(all, rows));
+  const rest = work.changeSelection(all, rows.slice(0, 1), false);
+  assert.equal(rest.length, 1);
+  assert.equal(rest[0].id, "B");
+  assert.ok(work.selectionChanged(rest, []));
+  assert.equal(work.selectionChanged(rest, rows), false);
+  assert.equal(work.changeSelection(rest, rows, false).length, 0);
+});

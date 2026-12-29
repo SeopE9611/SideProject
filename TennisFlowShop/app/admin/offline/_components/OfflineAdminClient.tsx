@@ -7,6 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { nextWork, workConflict } from "@/lib/offline/work";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import {
+  changeSelection, selectionChanged, type DeleteTarget,
   kinds as KIND_LABELS, statuses as RECORD_STATUS_LABELS, payments as PAYMENT_STATUS_LABELS,
   methods as PAYMENT_METHOD_LABELS, tasks, views, offlineQuery, readOfflineQuery, type View,
 } from "./offlineWork";
@@ -395,7 +396,11 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
     memo: "",
   });
   const [originalEdit, setOriginalEdit] = useState(editForm);
-  const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
+  const [selectedTargets, setSelectedTargets] = useState<DeleteTarget[]>([]);
+  const selectedRecordIds = selectedTargets.map(target => target.id);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const deleting = useRef(false);
+  const navigationVersion = useRef(0);
   const [isDeletingRecords, setIsDeletingRecords] = useState(false);
   const [recordsMessage, setRecordsMessage] = useState<string | null>(null);
   const [recordsMessageType, setRecordsMessageType] = useState<"success" | "error" | null>(null);
@@ -438,7 +443,7 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
   const advanceButton = useRef<HTMLButtonElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const action = editingRecord ? nextWork(editingRecord) : null;
-  const busy = isEditingSubmit || moneyBusy || customerBusy || isSubmitting;
+  const busy = isDeletingRecords || isEditingSubmit || moneyBusy || customerBusy || isSubmitting;
 
   const key = submittedQuery
     ? `/api/admin/offline/lookup?name=${encodeURIComponent(submittedQuery.name)}&phone=${encodeURIComponent(submittedQuery.phone)}&email=${encodeURIComponent(submittedQuery.email)}`
@@ -519,6 +524,9 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
     .map((record: any) => String(record.id ?? ""))
     .filter(Boolean);
 
+  const staleSelection = selectionChanged(selectedTargets, records?.items ?? []);
+  const deleteDisabled = staleSelection || recordsLoading || Boolean(recordsError) || isDeletingRecords;
+
   const isCurrentPageAllRecordsSelected =
     currentPageRecordIds.length > 0 &&
     currentPageRecordIds.every((id) => selectedRecordIds.includes(id));
@@ -578,19 +586,21 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
     setSubmittedRecordFilters(filters);
     setTerm(filters.name || filters.phone);
     setRecordsPage(page);
-    setSelectedRecordIds([]);
+    setSelectedTargets([]);
     setSelecting(false);
     setRecordsMessage(null);
   }
 
   useEffect(() => {
     function restore() {
+      navigationVersion.current++;
       const restored = readOfflineQuery(new URLSearchParams(location.search));
       setView(restored.view);
       setRecordFilters(restored.filters);
       setSubmittedRecordFilters(restored.filters);
       setRecordsPage(restored.page);
-      setSelectedRecordIds([]);
+      setSelectedTargets([]);
+      setConfirmDelete(false);
       setSelecting(false);
       setTerm("");
       setRecordsMessage(null);
@@ -721,66 +731,39 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
       setIsEditingSubmit(false);
     }
   }
-  function toggleRecordSelection(recordId: string, checked: boolean) {
-    setSelectedRecordIds((prev) => {
-      if (checked) {
-        return prev.includes(recordId) ? prev : [...prev, recordId];
-      }
-
-      return prev.filter((id) => id !== recordId);
-    });
-  }
-
-  function toggleSelectAllCurrentRecords(checked: boolean) {
-    setSelectedRecordIds((prev) => {
-      const currentSet = new Set(currentPageRecordIds);
-
-      if (!checked) {
-        return prev.filter((id) => !currentSet.has(id));
-      }
-
-      const next = new Set(prev);
-      currentPageRecordIds.forEach((id) => next.add(id));
-      return Array.from(next);
-    });
-  }
-
   async function deleteSelectedOfflineRecords() {
-    if (readOnly || selectedRecordIds.length === 0 || isDeletingRecords) return;
-
-    const ok = window.confirm(
-      `선택한 오프라인 작업/매출 기록 ${selectedRecordIds.length}건을 삭제하시겠습니까?\n\n삭제하면 해당 고객의 오프라인 누적 통계도 다시 계산됩니다.\n포인트/패키지 사용 처리 이력이 있는 기록은 삭제가 제한될 수 있습니다.\n이 작업은 되돌릴 수 없습니다.`,
-    );
-
-    if (!ok) return;
-
+    if (readOnly || !selectedTargets.length || deleteDisabled || deleting.current) return;
+    const startedAtView = navigationVersion.current;
+    deleting.current = true;
+    setIsDeletingRecords(true);
+    setRecordsMessage(null);
     try {
-      setIsDeletingRecords(true);
-      setRecordsMessage(null);
-      setRecordsMessageType(null);
-
-      const result = (await adminMutator("/api/admin/offline/records/bulk", {
+      const result = await adminMutator<{ deletedCount: number }>("/api/admin/offline/records/bulk", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: selectedRecordIds }),
-      })) as { deletedCount?: number };
-
-      const deletedCount = Number(result?.deletedCount ?? selectedRecordIds.length);
+        body: JSON.stringify({ targets: selectedTargets }),
+      });
+      const { deletedCount } = result;
+      if (deletedCount !== selectedTargets.length) throw new Error("삭제 건수 불일치");
       const nextTotal = Math.max(0, recordsTotal - deletedCount);
       const nextTotalPages = Math.max(1, Math.ceil(nextTotal / RECORDS_LIMIT));
 
-      applyView(view, submittedRecordFilters, Math.min(recordsPage, nextTotalPages), true);
-      setSelectedRecordIds([]);
-      setRecordsMessage("선택한 오프라인 작업/매출 기록을 삭제했습니다.");
+      if (startedAtView === navigationVersion.current) {
+        applyView(view, submittedRecordFilters, Math.min(recordsPage, nextTotalPages), true);
+      }
+      setRecordsMessage(`선택한 작업 ${deletedCount}건을 삭제했습니다.`);
       setRecordsMessageType("success");
-
-      mutateRecords();
-      mutateSummary();
-    } catch (e: any) {
-      setRecordsMessage(e?.message || "선택 삭제에 실패했습니다.");
+    } catch (error) {
+      setRecordsMessage(error instanceof AdminFetchError && error.status >= 400 && error.status < 500
+        ? error.message : "삭제 결과를 확인할 수 없습니다. 최신 목록을 확인해 주세요.");
       setRecordsMessageType("error");
     } finally {
+      setSelectedTargets([]);
+      setConfirmDelete(false);
       setIsDeletingRecords(false);
+      deleting.current = false;
+      void mutateRecords();
+      void mutateSummary();
     }
   }
 
@@ -962,13 +945,26 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
             </form>
         )}
         {recordsMessage && <Message type={recordsMessageType || "info"}>{recordsMessage}</Message>}
+        {staleSelection && <p role="alert" className="px-4">선택한 작업이 변경되었거나 목록에서 제외됐습니다. 선택을 종료하고 다시 선택해 주세요.</p>}
+        <AdminConfirmDialog open={confirmDelete && selectedTargets.length > 0} severity="danger"
+          title={`작업 ${selectedTargets.length}건 삭제`}
+          description={selectedTargets.slice(0, 3).map(({ id }) => {
+            const row = records?.items.find(item => item.id === id);
+            return `${String(row?.customerName ?? "").slice(0, 15)} · #${id.slice(-6)}`;
+          }).join("\n") + (selectedTargets.length > 3 ? ` 외 ${selectedTargets.length - 3}건` : "") +
+            "\n삭제 후 복구할 수 없으며 고객 통계가 다시 계산됩니다. 선택 이후 변경된 작업이나 결제·연결 보호 대상이 있으면 전체 삭제가 중단됩니다." +
+            (staleSelection ? "\n목록이 변경되었습니다. 취소 후 다시 선택해 주세요." : "")}
+          confirmText={isDeletingRecords ? "삭제 중…" : "삭제"} confirmDisabled={deleteDisabled}
+          onOpenChange={open => { if (!deleting.current) setConfirmDelete(open); }}
+          onConfirm={deleteSelectedOfflineRecords}
+          restoreFocus={() => document.getElementById("offline-records-heading")?.focus()} />
         {selecting && !readOnly && <div className="flex items-center gap-3 border-t p-4">
           <Checkbox aria-label="현재 페이지 전체 선택" disabled={isDeletingRecords}
             checked={isCurrentPageAllRecordsSelected || (isCurrentPagePartiallySelected && "indeterminate")}
-            onCheckedChange={checked => toggleSelectAllCurrentRecords(checked === true)} />
+            onCheckedChange={checked => setSelectedTargets(prev => changeSelection(prev, records?.items ?? [], checked === true))} />
           현재 페이지 전체 선택
-          {selectedRecordIds.length > 0 && <Button variant="destructive" size="sm" disabled={isDeletingRecords}
-            onClick={deleteSelectedOfflineRecords}><Trash2 />선택 삭제 {selectedRecordIds.length}건</Button>}
+          {selectedRecordIds.length > 0 && <Button variant="destructive" size="sm" disabled={deleteDisabled}
+            onClick={() => setConfirmDelete(true)}><Trash2 />선택 삭제 {selectedRecordIds.length}건</Button>}
         </div>}
         <div className={cn("hidden items-center gap-2.5 border-t bg-muted/40 px-5 py-3 bp-lg:grid", columns, adminTypography.caption)}>
           <span>고객 / 접수</span><span>작업 내용</span><span>진행 상태</span><span>결제</span>
@@ -1022,7 +1018,7 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
               <article key={r.id} className={cn("grid grid-cols-3 items-center gap-2.5 border-t p-4 text-sm [overflow-wrap:anywhere] hover:bg-muted/30 motion-safe:transition-colors bp-lg:px-5", columns)}>
                 <div className="col-span-2 flex min-w-0 items-center gap-2 bp-lg:col-span-1">
                   {selecting && !readOnly && <Checkbox checked={selectedRecordIds.includes(r.id)} disabled={isDeletingRecords}
-                    onCheckedChange={value => toggleRecordSelection(r.id, value === true)} aria-label={r.customerName + " 선택"} />}
+                    onCheckedChange={value => setSelectedTargets(prev => changeSelection(prev, [r], value === true))} aria-label={r.customerName + " 선택"} />}
                   <div className="min-w-0">
                     <button onClick={open} className={cn(adminTypography.tablePrimary, "text-left hover:text-primary hover:underline")}>{r.customerName || "고객명 없음"}</button>
                     <p className={adminTypography.tableSecondary}>{reception(r.occurredAt)} · {r.customerPhoneMasked}</p>
@@ -1052,7 +1048,7 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
           })}
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t p-3">
           {!readOnly && <Button variant="ghost" size="sm" disabled={isDeletingRecords} onClick={() => {
-            setSelecting(!selecting); setSelectedRecordIds([]);
+            setSelecting(!selecting); setSelectedTargets([]);
           }}>{selecting ? "선택 종료" : "기록 선택"}</Button>}
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" size="sm" disabled={recordsLoading || currentRecordsPage <= 1}

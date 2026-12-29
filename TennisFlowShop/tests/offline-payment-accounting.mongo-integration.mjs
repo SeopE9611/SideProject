@@ -96,6 +96,7 @@ function modules(db) {
   });
   const offlinePackage = load("app/api/admin/offline/_lib/packageOrderOffline.ts");
   const common = {
+    zod: { z },
     "node:util": { isDeepStrictEqual },
     "node:crypto": { createHash },
     "@/lib/offline/work": load("lib/offline/work.ts"),
@@ -260,7 +261,7 @@ async function exerciseWrites(db, api, state, customer, commandErrors) {
   assert.equal((await money(id, confirm, "confirm")).status, 200);
   assert.equal((await money(id, { ...confirm, amount: 1 }, "confirm")).status, 409);
   assert.equal((await call(api.patch, id, { expectedRevision: 1, mode: "edit", payment: { amount: 1 } }, "patch")).status, 409);
-  assert.equal((await call(api.remove, id, { ids: [String(id)] }, "delete")).status, 409);
+  assert.equal((await call(api.remove, id, { targets: [{ id: String(id), expectedRevision: 1 }] }, "delete")).status, 409);
 
   const sessions = new Set();
   let release;
