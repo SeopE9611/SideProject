@@ -127,7 +127,7 @@ export type AdminOperationItem = {
   };
 };
 
-export type OperationPriority = "immediate" | "review" | "routine" | "monitoring";
+export type OperationPriority = "immediate" | "review" | "routine" | "monitoring" | "closed";
 
 export type AdminOperationsGroup = {
   groupKey: string;
@@ -165,6 +165,7 @@ export type OperationGroupCounts = {
   todayRepresentativeTasks?: number;
   actionableRepresentativeTasks?: number;
   monitoringRepresentativeTasks?: number;
+  closedRepresentativeTasks?: number;
 };
 
 export type OperationSignalCounts = {
@@ -265,7 +266,7 @@ export interface AdminOperationsListResponseDto {
     pageSize: number;
     totalGroupsAll: number;
     /** 상세 필터 적용 후, 빠른 보기 적용 전의 대표 업무 수 */
-    quickViewCounts?: { all: number; actionable: number; monitoring: number };
+    quickViewCounts?: { all: number; actionable: number; monitoring: number; closed: number };
     filteredGroupsCount: number;
     totalGroups: number;
   };

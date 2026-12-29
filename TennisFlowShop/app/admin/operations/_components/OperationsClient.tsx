@@ -678,6 +678,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
   }, [activeFilterCount]);
 
   const taskCounts = error || isLoading ? undefined : data?.operationSignalCounts;
+  const closedCount = error || isLoading ? undefined : data?.pagination.quickViewCounts?.closed;
   const quickCounts: Partial<Record<AdminOperationsQuickView, number>> = {
     ...(error || isLoading ? undefined : data?.operationWorkStageCounts),
     ...(error || isLoading ? undefined : data?.pagination.quickViewCounts),
@@ -860,6 +861,9 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
 
         <nav aria-label="운영 업무 빠른 보기" className="my-4 flex flex-wrap items-start gap-2">
           {quickViewButton("all")}
+          {q.trim() && closedCount !== undefined && closedCount > 0 && (
+            <span className={adminTypography.caption}>전체 중 처리 종료 {closedCount.toLocaleString("ko-KR")}건</span>
+          )}
           {quickViewButton("actionable")}
           {quickViewButton("monitoring")}
           {quickViewButton("paymentCheck")}
@@ -1169,7 +1173,10 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
                 (g.anchor.needsStringingApplication ? "교체 신청서 미접수" : null) ??
                 (primarySignal ? toOperatorSentence(primarySignal.title) : null) ??
                 cancelBadgeSpec(g.anchor.cancel?.status)?.label;
-              const nextAction = toOperatorSentence(g.nextAction ?? g.anchor.nextAction);
+              const linkedWarning = g.linkedFlowStatusIssue?.severity === "warning"
+                ? toOperatorSentence(g.linkedFlowStatusIssue.message) : null;
+              const closed = g.operationPriority === "closed";
+              const nextAction = closed ? null : toOperatorSentence(g.nextAction ?? g.anchor.nextAction);
               const paymentVariant =
                 g.anchor.paymentStateKind === "paid"
                   ? "success"
@@ -1228,13 +1235,17 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
 
                   <AdminListCell className="[overflow-wrap:anywhere]">
                     {!isDuplicatePaymentStatus && <p className={adminTypography.tablePrimary}>{workflowStatusLabel}</p>}
-                    {nextAction && <p className={adminTypography.tableSecondary}>{nextAction}</p>}
-                    {exceptionLabel && <p className={adminDataTable.attentionText}>{exceptionLabel}</p>}
+                    {nextAction && nextAction !== paymentStatusLabel && nextAction !== workflowStatusLabel && <p className={adminTypography.tableSecondary}>{nextAction}</p>}
+                    {!closed && linkedWarning && <p className={adminDataTable.attentionText}>{linkedWarning}</p>}
+                    {!closed && exceptionLabel && exceptionLabel !== nextAction && exceptionLabel !== workflowStatusLabel &&
+                      (!linkedWarning || exceptionLabel !== g.linkedFlowStatusIssue?.title) && (
+                        <p className={adminDataTable.attentionText}>{exceptionLabel}</p>
+                      )}
                   </AdminListCell>
 
                   <AdminListCell className="[overflow-wrap:anywhere]">
                     <Badge tone={priority.tone} wrap="normal">{priority.label}</Badge>
-                    {displayDensity === "default" && (
+                    {!closed && displayDensity === "default" && (
                       <p className={adminTypography.tableSecondary}>{formatElapsedText(getElapsedHours(g.createdAt))}</p>
                     )}
                   </AdminListCell>

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { ObjectId } from "mongodb";
+import { compileTsModule } from "./helpers/compile-ts-module.mjs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -169,7 +171,8 @@ test("완료 교체서비스의 모든 방문수령 필드는 배송 후속 대�
   assert.match(handler, /shippingInfo\?\.deliveryMethod/);
   assert.match(handler, /shippingInfo\?\.pickupMethod/);
   assert.match(handler, /shippingInfo\?\.servicePickupMethod/);
-  assert.match(handler, /if \(item\.shippingFollowupRequired \|\| item\.paymentNeedsCheck\) return false/);
+  assert.match(handler, /item\.paymentNeedsCheck \|\| item\.workStageFacts\?\.cancelFollowup\) return false/);
+  assert.match(handler, /if \(item\.shippingFollowupRequired\) return false/);
 });
 
 test("반납완료 대여는 보증금 환불 완료 여부에 따라 대표 업무를 분류한다", () => {
@@ -179,7 +182,8 @@ test("반납완료 대여는 보증금 환불 완료 여부에 따라 대표 업
   assert.match(counts, /const rentalDepositRefundRequiredFilter/);
   assert.match(counts, /depositRefundedAt: \{ \$exists: false \}/);
   assert.match(handler, /if \(item.kind === "rental"\) return isRentalWorkTerminal\(item\)/);
-  assert.match(handler, /group.items.some\(\(item\) =>\s*item.kind === "rental" && item.workStageFacts\?\.depositRefundPending/);
+  assert.match(handler, /if \(item.kind === "rental" && item.workStageFacts\?\.depositRefundPending\) return false/);
+  assert.match(handler, /group.items.every\(isTerminalOperationItem\)/);
 });
 
 test("업무 단계 필터는 대표 그룹을 중복 합산하지 않고 미분류 집합을 조회한다", async () => {
@@ -262,7 +266,7 @@ test("신규 업무 단계는 저장 근거를 사용하고 같은 집합에서 
   assert.match(handler, /a\.packageApplied === true \|\| paymentDerived\.paymentLabel === "결제완료"/);
   assert.match(handler, /rentalHandoffPending: rentalWork.handover/);
   assert.match(handler, /isRentalDueSoon\(rentalDueAt\) === true/);
-  assert.match(handler, /countOperationWorkStages\(allGroups\)[\s\S]*groups\.filter\(\(group\) => matchesOperationsQuickView\(group, view\)\)[\s\S]*groups\.slice\(start, start \+ pageSize\)/);
+  assert.match(handler, /countOperationWorkStages\(activeGroups\)[\s\S]*groups\.filter\(\(group\) => matchesOperationsQuickView\(group, view\)\)[\s\S]*groups\.slice\(start, start \+ pageSize\)/);
 });
 
 
@@ -287,7 +291,7 @@ test("대여 결제 근거는 인도 대기, 업무 예외, 반납·보증금과
   assert.match(itemGuide({ ...rental, hasOutboundTracking: true }).nextAction, /대여 시작/);
   assert.match(itemGuide({ ...rental, shippingMethod: "visit" }).nextAction, /방문 수령/);
   assert.match(itemGuide({ ...rental, paymentLabel: "결제대기" }).nextAction, /대여 결제 확인/);
-  assert.match(itemGuide({ ...rental, paymentNeedsCheck: true }).nextAction, /승인 또는 업무 반영/);
+  assert.match(itemGuide({ ...rental, paymentNeedsCheck: true }).nextAction, /승인·반영 상태/);
   assert.match(groupGuide([rental, { kind: "stringing_application", statusLabel: "작업 중" }]).nextAction, /교체 작업 단계/);
   assert.match(groupGuide([{ ...rental, shippingMethod: "visit" }, { kind: "stringing_application", statusLabel: "completed" }]).nextAction, /방문 수령/);
   assert.match(itemGuide({ ...rental, statusLabel: "대여중", rentalDueAt: "2020-01-01" }).nextAction, /반납 확인/);
@@ -319,10 +323,10 @@ test("배송·교체 완료의 경과 시간은 모니터링을 긴급으로 바
   assert.deepEqual([...classified].sort(compareOperationPriority).slice(0, 5).map(({ groupKey }) => groupKey), ["1", "2", "3", "6", "4"]);
   const { countOperationPriorityGroups, matchesOperationsQuickView } = loadOperationModule("lib/admin/operations-group-classification");
   const [completed, cancel, , , linked, working] = classified;
-  assert.deepEqual(countOperationPriorityGroups([]), { all: 0, actionable: 0, monitoring: 0 });
-  assert.deepEqual(countOperationPriorityGroups([completed]), { all: 1, actionable: 0, monitoring: 1 });
+  assert.deepEqual(countOperationPriorityGroups([]), { all: 0, actionable: 0, monitoring: 0, closed: 0 });
+  assert.deepEqual(countOperationPriorityGroups([completed]), { all: 1, actionable: 0, monitoring: 1, closed: 0 });
   const mixed = [completed, cancel, linked, working, { ...completed, groupKey: "second" }];
-  assert.deepEqual(countOperationPriorityGroups(mixed), { all: 5, actionable: 3, monitoring: 2 });
+  assert.deepEqual(countOperationPriorityGroups(mixed), { all: 5, actionable: 3, monitoring: 2, closed: 0 });
   for (const group of classified) {
     assert.equal(matchesOperationsQuickView(group, "actionable"), group !== completed);
     assert.equal(matchesOperationsQuickView(group, "monitoring"), group === completed);
@@ -332,6 +336,52 @@ test("배송·교체 완료의 경과 시간은 모니터링을 긴급으로 바
   assert.ok(compareOperationPriority({ ...base, createdAt: "2026-01-09" }, base) < 0);
 });
 
+test("종결 이력은 전체 검색에만 남기고 결제·취소·연결·환불 예외는 처리 대상으로 유지한다", () => {
+  const handler = read("app/api/admin/operations/lib/operationsGetHandler.ts");
+  const status = loadOperationModule("lib/status/flow-status");
+  const { isRentalWorkTerminal } = loadOperationModule("lib/admin/next-action-guidance");
+  const { resolveOrderPaymentLifecycle } = loadOperationModule("lib/payments/payment-lifecycle-view");
+  const { countOperationPriorityGroups, matchesOperationsQuickView } = loadOperationModule("lib/admin/operations-group-classification");
+  const { compareOperationPriority, resolveOperationPriority } = loadOperationModule("lib/admin/operations-sla");
+  // DB 접근 없이 서버에서 사용하는 종결 판정 함수만 실행한다.
+  const source = handler.slice(handler.indexOf("function isCancelApproved("), handler.indexOf("function isClosedForNicePaymentSync(")) +
+    handler.slice(handler.indexOf("function isApplicationTerminalStatus("), handler.indexOf("function buildItemSignals("));
+  const dependencies = { ...status, isSharedOrderTerminalStatus: status.isOrderTerminalStatus, isRentalWorkTerminal };
+  const terminal = Function(...Object.keys(dependencies),
+    ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText +
+    "\nreturn isOperationallyTerminalGroup;")(...Object.values(dependencies));
+  const order = { id: "o", kind: "order", statusLabel: "구매확정", workStageFacts: { paymentConfirmed: true } };
+  const app = { id: "a", kind: "stringing_application", statusLabel: "교체완료" };
+  const group = (...items) => ({ anchorId: items[0].id, anchorKind: items[0].kind, items, signals: [] });
+  const history = group(order, app);
+  assert.ok(terminal(history));
+  for (const statusLabel of ["취소", "환불완료"]) assert.ok(terminal(group({ ...order, statusLabel })));
+  const now = new Date("2026-01-01");
+  for (const paymentInfo of [{ provider: "nicepay" }, { method: "bank_transfer", total: 999 }, { status: "부분취소" }]) {
+    const view = resolveOrderPaymentLifecycle({ status: "구매확정", paymentStatus: "paid", totalPrice: 1000, paymentInfo }, now);
+    assert.ok(view.needsPaymentCheck || view.paymentState === "partial_cancel");
+    assert.equal(terminal(group({ ...order, paymentNeedsCheck: true })), false);
+  }
+  for (const exception of [{ cancel: { status: "requested" } }, { needsCancelFinalization: true },
+    { workStageFacts: { cancelFollowup: true } }, { paymentNeedsCheck: true }, { shippingFollowupRequired: true }]) {
+    assert.equal(terminal(group(order, { ...app, ...exception })), false);
+  }
+  assert.equal(terminal({ ...history, linkedFlowStatusIssue: { severity: "warning" } }), false);
+  const rental = { id: "r", kind: "rental", statusLabel: "반납완료" };
+  assert.equal(terminal(group({ ...rental, workStageFacts: { depositRefundPending: true } }, app)), false);
+  assert.ok(terminal(group({ ...rental, depositRefundedAt: now.toISOString() }, app)));
+  const groups = [history, group({ ...order, statusLabel: "배송완료" }, app),
+    group({ ...order, cancel: { status: "requested" } }, app)].map((g) => ({
+      ...g, operationPriority: terminal(g) ? "closed" : resolveOperationPriority(g, now.getTime()),
+    }));
+  assert.deepEqual(countOperationPriorityGroups(groups), { all: 3, actionable: 1, monitoring: 1, closed: 1 });
+  assert.deepEqual(groups.sort(compareOperationPriority).map(g => g.operationPriority), ["immediate", "monitoring", "closed"]);
+  assert.deepEqual(["all", "actionable", "monitoring", "otherReview"].map(view =>
+    matchesOperationsQuickView(groups[2], view)), [true, false, false, false]);
+  assert.match(handler, /isTerminalGroup \? "closed" : resolveOperationPriority/);
+  assert.match(handler, /const allGroups = q\s*\? groupsWithQueue\s*: groupsWithQueue.filter\(\(group\) => group.operationPriority !== "closed"\)/);
+});
+
 test("우선순위 정렬을 서버 페이지 경계 전에 적용하고 기존 보기 및 정렬은 유지한다", () => {
   const handler = read("app/api/admin/operations/lib/operationsGetHandler.ts");
   const dashboard = read("app/admin/dashboard/_components/AdminDashboardClient_view.tsx");
@@ -339,7 +389,7 @@ test("우선순위 정렬을 서버 페이지 경계 전에 적용하고 기존 
   assert.match(handler, /v === "actionable"[\s\S]*v === "monitoring"[\s\S]*v === "today"/);
   assert.match(handler, /countOperationPriorityGroups\(allGroups\)[\s\S]*const quickViewCounts[\s\S]*matchesOperationsQuickView\(group, view\)[\s\S]*sort\(compareOperationPriority\)[\s\S]*const filteredGroupsCount = groups.length/);
   assert.match(handler, /warnSort === "priority_first"[\s\S]*sort\(compareOperationPriority\)[\s\S]*warnSort === "warn_first"[\s\S]*groups\.slice\(start, start \+ pageSize\)/);
-  assert.match(handler, /countOperationSignalGroups\(allGroups\)/);
+  assert.match(handler, /countOperationSignalGroups\(activeGroups\)/);
   assert.match(dashboard, /pageSize=5&view=actionable&warnSort=priority_first/);
   assert.match(dashboard, /OPERATION_PRIORITY_META\[priority\]/);
   assert.match(filters, /"default", "warn_first", "safe_first", "priority_first"/);
@@ -433,4 +483,133 @@ test("보증금 환불 판정을 종료·집계·안내·우선순위에 반영�
   assert.equal(cancel.priority, "immediate");
   assert.equal(cancel.terminal, false);
   assert.match(cancel.next, /환불 계좌 확인/);
+});
+
+// 대여 목록 계약과 같은 커서 방식으로 검색·보강·그룹화·페이지 응답을 함께 검증한다.
+function operationsFixture(collections) {
+  function matches(doc, query) {
+    return Object.entries(query).every(([key, expected]) => {
+      if (key === "$or") return expected.some((part) => matches(doc, part));
+      const value = key.split(".").reduce((obj, field) => obj?.[field], doc);
+      if (expected instanceof RegExp) return typeof value === "string" && expected.test(value);
+      if (expected?.$in) return expected.$in.some((id) => typeof value === typeof id && String(value) === String(id));
+      if (expected?.$ne) return value !== expected.$ne;
+      return value === expected;
+    });
+  }
+  const db = { collection: (name) => ({
+    find(query) {
+      let rows = (collections[name] ?? []).filter((doc) => matches(doc, query));
+      return {
+        project(fields) {
+          rows = rows.map(doc => Object.fromEntries(Object.entries(doc).filter(([key]) => fields[key])));
+          return this;
+        },
+        sort() { rows.sort((a, b) => b.createdAt - a.createdAt); return this; },
+        limit(size) { rows = rows.slice(0, size); return this; },
+        toArray: async () => rows,
+      };
+    },
+  }) };
+  const modules = [
+    "lib/admin-ops-normalize", "lib/admin/linked-flow-stage", "lib/admin/next-action-guidance",
+    "lib/payments/nice/stringing-payment-policy", "lib/admin/order-payment-display",
+    "lib/admin/operations-group-classification", "lib/admin/operations-sla", "lib/payments/payment-lifecycle-view",
+    "lib/admin/rental-work", "lib/order-shipping", "lib/admin/status-labels", "lib/rental-stringing-flow",
+    "lib/orders/cancel-finalization", "lib/search-email", "lib/status/flow-status",
+  ];
+  const { handleAdminOperationsGet } = compileTsModule("app/api/admin/operations/lib/operationsGetHandler.ts", {
+    ...Object.fromEntries(modules.map(path => ["@/" + path, loadOperationModule(path)])),
+    "@/app/features/stringing-applications/lib/collection": compileTsModule("app/features/stringing-applications/lib/collection.ts"),
+    "@/app/api/admin/_lib/packagePaymentCheckFilter": { createPackagePaymentCheckFilter: () => ({}) },
+    "@/lib/admin.guard": { requireAdmin: async () => ({ ok: true, db, admin: { _id: "admin" } }) },
+    "@/lib/admin/adminEndpointCostPolicy": { ADMIN_EXPENSIVE_ENDPOINT_POLICIES: {} },
+    "@/lib/admin/adminRateLimit": { enforceAdminRateLimit: async () => null },
+    "@/lib/portfolio-demo/tour.server": { getVerifiedPortfolioDemoTourContext: async () => null },
+    "@/lib/portfolio-demo/data-kind.server": { classifyPortfolioDemoData: () => null },
+    "@/lib/cancel-request/refund-account": {},
+    "next/server": { NextResponse: { json: value => value } },
+  });
+  return (q, filters = "&pageSize=20") => handleAdminOperationsGet(new Request(
+    "https://fixture.invalid/api/admin/operations?q=" + encodeURIComponent(q) + filters));
+}
+
+const oid = n => new ObjectId(String(n).padStart(24, "0"));
+const paid = { paymentStatus: "paid", paymentInfo: { method: "bank_transfer" }, totalPrice: 1000 };
+const order = { ...paid, _id: oid(1), status: "confirmed", stringingApplicationId: oid(2) };
+const application = { _id: oid(2), orderId: oid(1), customer: { name: "신청인" },
+  status: "교체완료", collectionMethod: "visit", paymentStatus: "paid" };
+
+test("연결 검색은 최초 일치 그룹만 부모 기준으로 분류하고 페이지를 나눈다", async () => {
+  const docs = {
+    orders: [order],
+    rental_orders: [{ ...paid, _id: oid(3), status: "returned", amount: { total: 1000, deposit: 0 }, stringingApplicationId: oid(4) }],
+    stringing_applications: [application, { ...application, _id: oid(4), orderId: null, rentalId: String(oid(3)) }],
+  };
+  const list = operationsFixture(docs);
+  const rental = await list(oid(4));
+  assert.equal(rental.groups[0].anchorKind, "rental");
+  assert.equal(rental.groups[0].operationPriority, "closed");
+  assert.equal(rental.groups[0].signals.length, 0);
+  for (const search of [order._id, application._id, "신청인"]) {
+    const result = await list(search);
+    assert.deepEqual(result.groups.map(g => [g.anchorKind, g.items.length, g.operationPriority]).sort(),
+      search === "신청인" ? [["order", 2, "closed"], ["rental", 2, "closed"]] : [["order", 2, "closed"]]);
+    assert.equal(result.operationSignalCounts.linkedReview, 0);
+  }
+  // 부모 보강 후에만 발견되는 비활성 신청서는 별도 검색 결과가 아니다.
+  docs.stringing_applications.push({ ...application, _id: oid(5), status: "취소", customer: { name: "별도 기록" } });
+  const page = await list("신청인", "&pageSize=1&page=2");
+  assert.equal(page.groups.length, 1);
+  assert.equal(page.pagination.totalGroups, 2);
+  assert.equal((await list("신청인", "&view=actionable")).pagination.totalGroups, 0);
+  docs.orders = [{ ...order, status: "delivered" }];
+  assert.equal((await list("신청인", "&view=monitoring")).groups[0].anchorId, String(order._id));
+  assert.equal((await list(application._id, "&kind=stringing_application")).groups[0].operationPriority, "monitoring");
+  docs.orders = [{ ...order, paymentInfo: { method: "bank_transfer", total: 990 } }];
+  assert.equal((await list("신청인", "&view=actionable")).groups[0].items[0].paymentNeedsCheck, true);
+  docs.orders = [{ ...order, paymentStatus: "결제취소" }];
+  assert.equal((await list("신청인", "&view=actionable")).groups[0].operationPriority, "immediate");
+
+  // 같은 이름의 최신 주문 4천 건이 먼저 조회되어도 신청서가 가리키는 이전 주문을 복원한다.
+  docs.orders = Array.from({ length: 4000 }, (_, index) => ({
+    ...paid, _id: oid(index + 100), createdAt: new Date(index + 1), customer: application.customer, status: "confirmed",
+  }));
+  docs.orders.push({ ...order, customer: application.customer, createdAt: new Date(0) });
+  const capped = await list("신청인", "&kind=order&integrated=1");
+  assert.equal(capped.pagination.totalGroups, 1);
+  assert.equal(capped.groups[0].anchorId, String(order._id));
+  assert.equal(capped.groups[0].operationPriority, "closed");
+});
+
+test("종결 상태의 연결 오류도 신호와 빠른 보기 및 다음 작업에 남는다", async () => {
+  const docs = { orders: [], stringing_applications: [application] };
+  const list = operationsFixture(docs);
+  for (const parent of [null, { ...order, stringingApplicationId: oid(8) }, { ...order, userId: oid(20) }]) {
+    docs.orders = parent ? [parent] : [];
+    docs.stringing_applications = [{ ...application, userId: oid(19) }];
+    const result = await list("신청인", "&view=linkedIssues");
+    assert.equal(result.operationSignalCounts.linkedReview, 1);
+    assert.equal(result.pagination.totalGroups, 1);
+    const [group] = result.groups;
+    assert.equal(group.operationPriority, "review");
+    assert.ok(group.signals.some(signal => signal.code === "WARN_INTEGRITY"));
+    assert.notEqual(group.nextAction, "처리 종료");
+    assert.match(group.linkedFlowStatusIssue.message, parent ? /불일치|일치하지|찾지 못/ : /찾지 못/);
+    assert.equal(group.items.at(-1).href, "/admin/applications/stringing/" + application._id);
+  }
+  docs.rental_orders = [{ ...paid, _id: oid(3), status: "returned", amount: { total: 1000, deposit: 0 } }];
+  docs.stringing_applications = [{ ...application, orderId: null, rentalId: oid(3) }];
+  const rental = await list("신청인", "&view=linkedIssues");
+  assert.equal(rental.groups[0].operationPriority, "review");
+  assert.equal(rental.groups[0].anchorKind, "rental");
+  assert.equal(rental.operationSignalCounts.linkedReview, 1);
+  docs.orders = [order];
+  docs.stringing_applications = [application, { ...application, _id: oid(7), customer: {} }];
+  for (const filters of ["&warnFilter=warn", "&warnFilter=clean"]) {
+    const result = await list("신청인", "&view=linkedIssues" + filters);
+    assert.equal(result.operationSignalCounts.linkedReview, result.pagination.totalGroups);
+    assert.equal(result.pagination.totalGroups, filters.endsWith("warn") ? 1 : 0);
+    if (result.groups.length) assert.equal(result.groups[0].items.length, 3);
+  }
 });

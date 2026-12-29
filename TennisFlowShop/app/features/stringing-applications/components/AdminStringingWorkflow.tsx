@@ -61,7 +61,7 @@ export default function AdminStringingWorkflow({
   const canRunNext = !!workflowRevision && !!next && canChange && nextActionAllowed && !reloadRequired;
   const canConfirmBank = !!workflowRevision && pendingBankAmount != null && !reloadRequired;
   const action = canConfirmBank
-    ? { tone: "warning", title: "무통장입금 확인", description: "신청 금액과 실제 입금 내역을 대조해 주세요.", actionLabel: "입금 확인" }
+    ? { tone: "warning", title: "입금 확인 필요", description: "신청 금액과 실제 입금 내역을 대조해 주세요.", actionLabel: "입금 확인" }
     : canRunNext ? nextGuide : guide;
   const isBank = dialog?.mode === "bank";
   const target = dialog?.mode === "next" ? next : selected;
@@ -165,7 +165,7 @@ export default function AdminStringingWorkflow({
       <section className={cn("flex min-w-0 flex-col justify-between gap-4 border-t border-border p-4 [overflow-wrap:anywhere] sm:p-6 admin-md:border-l admin-md:border-t-0",
         action.tone === "urgent" ? "bg-destructive/10" : action.tone === "warning" || reloadRequired ? "bg-warning/10" : "bg-primary/10")} aria-labelledby="admin-stringing-next-title">
         <div>
-          <p className={cn("text-xs font-semibold", action.tone === "urgent" ? "text-destructive" : action.tone === "warning" || reloadRequired ? "text-warning" : "text-primary")}>지금 할 일</p>
+          <p className={cn("text-xs font-semibold", action.tone === "urgent" ? "text-destructive" : action.tone === "warning" || reloadRequired ? "text-warning" : "text-primary")}>{workflowClosed && !reloadRequired && action.tone === "info" ? "처리 기록" : "지금 할 일"}</p>
           <h2 id="admin-stringing-next-title" className="mt-2 text-xl font-semibold leading-tight tracking-tight sm:text-2xl">{reloadRequired ? "최신 상태 확인" : action.title}</h2>
           <p className={cn(adminTypography.caption, "mt-2")}>{reloadMessage ?? action.description}</p>
         </div>

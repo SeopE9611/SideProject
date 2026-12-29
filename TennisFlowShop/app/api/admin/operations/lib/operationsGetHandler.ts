@@ -25,6 +25,7 @@ import {
   matchesOperationsQuickView,
 } from "@/lib/admin/operations-group-classification";
 import { compareOperationPriority, resolveOperationPriority } from "@/lib/admin/operations-sla";
+import { resolveOrderPaymentLifecycle, resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
 import { resolveAdminRentalWork } from "@/lib/admin/rental-work";
 import { getRefundBankLabel } from "@/lib/cancel-request/refund-account";
 import { getOrderStatusLabelForDisplay, isVisitPickupOrder } from "@/lib/order-shipping";
@@ -175,6 +176,13 @@ function resolveRefundBankLabel(account: UnknownDoc | null) {
   return getRefundBankLabel(bank);
 }
 
+function needsCancelReview(doc: UnknownDoc) {
+  const request = asDoc(doc.cancelRequest);
+  const claim = asDoc(request?.pgCancelClaim);
+  return request?.status === "approved_pending_finalization" ||
+    ["processing", "needs_reconciliation", "pg_canceled"].includes(getString(claim?.status) ?? "");
+}
+
 function normalizeCancelRequest(doc: UnknownDoc): NormalizedCancel {
   const cancel = asDoc(doc?.cancelRequest);
   const status = normalizeCancelStatus(cancel?.status);
@@ -321,7 +329,7 @@ function normalizeLinkedStatus(value: string | undefined) {
     .replace(/\s+/g, "");
 }
 
-function getLinkedOrderStringingStatusIssue(items: OpItem[]): LinkedFlowStatusIssue | null {
+function getLinkedFlowStatusIssue(items: OpItem[]): LinkedFlowStatusIssue | null {
   const order = items.find((item) => item.kind === "order");
   const application = items
     .filter(
@@ -339,27 +347,19 @@ function getLinkedOrderStringingStatusIssue(items: OpItem[]): LinkedFlowStatusIs
       const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       return bTime - aTime;
     })[0];
-  const integrityReason = items
-    .flatMap((item) => item.warnReasons ?? [])
-    .find((reason) =>
-      ["찾지 못했습니다", "DB에 없습니다", "불일치", "역방향 링크"].some((keyword) =>
-        reason.includes(keyword),
-      ),
-    );
-
-  if (integrityReason && (order || application)) {
-    const missing =
-      integrityReason.includes("찾지 못했습니다") || integrityReason.includes("DB에 없습니다");
-    const target = order ?? application!;
+  const integrityReason = items.find((item) => item.warnReasons?.length)?.warnReasons?.[0];
+  const target = order ?? items.find((item) => item.kind === "rental") ?? items[0];
+  if (integrityReason && target) {
+    const missing = integrityReason.includes("찾지 못했습니다");
     return {
       severity: "warning",
       code: missing ? "LINKED_DOC_MISSING" : "LINKED_DOC_REFERENCE_MISMATCH",
-      title: "연결 문서 확인 필요",
+      title: missing ? "연결 문서 누락" : "연결 문서 확인 필요",
       message: integrityReason,
       orderStatus: order?.statusLabel ?? "-",
-      applicationStatus: application?.statusLabel ?? "-",
-      actionHref: order ? `/admin/orders/${order.id}` : target.href,
-      actionLabel: order ? "통합 주문 관리" : "신청서 확인",
+      applicationStatus: items.find((item) => item.kind === "stringing_application")?.statusLabel ?? "-",
+      actionHref: target.href,
+      actionLabel: order ? "통합 주문 관리" : target.kind === "rental" ? "대여 확인" : "신청서 확인",
     };
   }
 
@@ -625,11 +625,12 @@ function isPackageTerminalStatus(item: OpItem) {
 function isTerminalOperationItem(item: OpItem) {
   if (isCancelProcessingItem(item)) return false;
   if (item.needsCancelFinalization) return false;
+  if (item.cancel?.status === "requested" || item.paymentNeedsCheck || item.workStageFacts?.cancelFollowup) return false;
   if (item.kind === "rental" && item.workStageFacts?.depositRefundPending) return false;
   if (isCancelApproved(item)) return true;
   if (item.kind === "order") return isOrderTerminalStatus(item.statusLabel);
   if (item.kind === "stringing_application") {
-    if (item.shippingFollowupRequired || item.paymentNeedsCheck) return false;
+    if (item.shippingFollowupRequired) return false;
     return isApplicationTerminalStatus(item.statusLabel);
   }
   if (item.kind === "rental") return isRentalWorkTerminal(item);
@@ -637,24 +638,10 @@ function isTerminalOperationItem(item: OpItem) {
   return false;
 }
 
-function isTerminalOperationGroup(group: AdminOperationsGroup) {
-  return group.items.length > 0 && group.items.every(isTerminalOperationItem);
-}
-
 function isOperationallyTerminalGroup(group: AdminOperationsGroup) {
-  if (group.items.length === 0 || group.items.some((item) =>
-    item.kind === "rental" && item.workStageFacts?.depositRefundPending,
-  )) return false;
-
-  const anchor =
-    group.items.find((item) => item.id === group.anchorId && item.kind === group.anchorKind) ??
-    group.items[0];
-
-  if ((anchor.kind === "order" || anchor.kind === "rental") && isTerminalOperationItem(anchor)) {
-    return true;
-  }
-
-  return isTerminalOperationGroup(group);
+  if (group.linkedFlowStatusIssue?.severity === "warning" ||
+    group.items.some((item) => item.warnReasons?.length)) return false;
+  return group.items.length > 0 && group.items.every(isTerminalOperationItem);
 }
 
 function buildItemSignals(item: OpItem): OperationSignal[] {
@@ -851,7 +838,7 @@ function buildGroups(list: OpItem[]): AdminOperationsGroup[] {
     const createdAt = ts ? new Date(ts).toISOString() : null;
     const signals = dedupeSignals(items.flatMap((it) => it.signals ?? []));
     const primarySignal = pickPrimarySignal(signals);
-    const linkedFlowStatusIssue = getLinkedOrderStringingStatusIssue(items);
+    const linkedFlowStatusIssue = getLinkedFlowStatusIssue(items);
     return {
       groupKey: key,
       anchorId: anchor.id,
@@ -978,19 +965,6 @@ function isMatchedByDbCandidate(
   if (item.kind === "rental") return matchedIds.rental.has(item.id);
   if (item.kind === "package_purchase") return matchedIds.packagePurchase.has(item.id);
   return matchedIds.application.has(item.id);
-}
-
-function matchesResidualMemoryFallback(item: OpItem, q: string) {
-  /**
-   * 메모리 안전망은 DB $or 후보 추출에서 아직 올리기 어려운 일부 contains 케이스만 담당한다.
-   * - id 부분검색(ObjectId 부분 일치)
-   * - 표시용 파생 title 문자열(예: "외 N개", "(N일)")의 부분 일치
-   *
-   * 검색의 주 기준은 DB 후보 추출이며, 이 함수는 보조 안전망으로만 사용한다.
-   */
-  const idContains = item.id.toLowerCase().includes(q);
-  const titleContains = (item.title ?? "").toLowerCase().includes(q);
-  return idContains || titleContains;
 }
 
 export async function handleAdminOperationsGet(
@@ -1310,6 +1284,11 @@ export async function handleAdminOperationsGet(
     status: 1,
     paymentStatus: 1,
     paymentInfo: 1,
+    paidAt: 1,
+    payment: 1,
+    paymentMethod: 1,
+    paymentNiceSync: 1,
+    total: 1,
     isStringServiceApplied: 1,
     stringingApplicationId: 1,
     totalPrice: 1,
@@ -1406,6 +1385,25 @@ export async function handleAdminOperationsGet(
   }
   const dbMatchedRentalIds = new Set(rawRentals.map((r) => String(r?._id)));
 
+  // 최초 일치 ID는 유지한다. 검색 조건이나 후보 상한으로 빠진 부모만 컬렉션별로 한 번 보강한다.
+  const missingParentIds = (links: Map<string, string>, matched: Set<string>) =>
+    new Set([...links.keys()].filter((id) => !matched.has(id) && ObjectId.isValid(id)));
+  const missingOrders = missingParentIds(orderToApp, dbMatchedOrderIds);
+  const missingRentals = missingParentIds(rentalToApp, dbMatchedRentalIds);
+  const parentFilter = (ids: Set<string>): Record<string, unknown> => ({
+    _id: { $in: [...ids].flatMap(buildIdCandidates) },
+  });
+  if (missingOrders.size) {
+    const parents = await db.collection("orders").find(parentFilter(missingOrders))
+      .project(orderProjection).toArray();
+    rawOrders.push(...parents);
+  }
+  if (missingRentals.size) {
+    const parents = await db.collection("rental_orders").find(parentFilter(missingRentals))
+      .project(rentalProjection).toArray();
+    rawRentals.push(...parents);
+  }
+
   // 패키지 구매는 주문/신청서/대여 linked-flow와 분리된 단독 운영 항목으로 조회한다.
   const { packagePurchaseQuery, packagePurchaseProjection } = await measure(
     "operations.fetchPackagePurchases.buildFilter",
@@ -1481,11 +1479,11 @@ export async function handleAdminOperationsGet(
    */
   const linkOr: Array<Record<string, unknown>> = [];
   if (rawOrders.length > 0) {
-    const orderIds = rawOrders.map((o) => o?._id).filter(Boolean);
+    const orderIds = rawOrders.flatMap((o) => buildIdCandidates(String(o._id)));
     if (orderIds.length > 0) linkOr.push({ orderId: { $in: orderIds } });
   }
   if (rawRentals.length > 0) {
-    const rentalIds = rawRentals.map((r) => r?._id).filter(Boolean);
+    const rentalIds = rawRentals.flatMap((r) => buildIdCandidates(String(r._id)));
     if (rentalIds.length > 0) linkOr.push({ rentalId: { $in: rentalIds } });
   }
 
@@ -1493,34 +1491,7 @@ export async function handleAdminOperationsGet(
     const extraLinkedApps = await db
       .collection("stringing_applications")
       .find({ status: { $ne: "draft" }, $or: linkOr })
-      .project({
-        _id: 1,
-        createdAt: 1,
-        status: 1,
-        paymentStatus: 1,
-        paymentInfo: 1,
-        packageApplied: 1,
-        paymentSource: 1,
-        servicePaid: 1,
-        serviceFeeBefore: 1,
-        stringingApplicationId: 1,
-        totalPrice: 1,
-        serviceAmount: 1,
-        orderId: 1,
-        rentalId: 1,
-        customer: 1,
-        userSnapshot: 1,
-        guestName: 1,
-        guestEmail: 1,
-        cancelRequest: 1,
-        collectionMethod: 1,
-        shippingInfo: 1,
-        userId: 1,
-        isDemoData: 1,
-        demoSeedKey: 1,
-        isDemoInteraction: 1,
-        demoSessionId: 1,
-      })
+      .project(appProjection)
       .toArray();
 
     // rawApps에 없는 신청서만 추가 + 매핑 보강
@@ -1534,7 +1505,6 @@ export async function handleAdminOperationsGet(
         rawApps.push(a);
         existingAppIds.add(aid);
       }
-      dbMatchedAppIds.add(aid);
 
       if (!isActiveLinkedApplicationDoc(a)) {
         continue;
@@ -1788,6 +1758,8 @@ export async function handleAdminOperationsGet(
     }
   }
 
+  const ordersById = new Map(rawOrders.map((o) => [String(o._id), o]));
+  const rentalsById = new Map(rawRentals.map((r) => [String(r._id), r]));
   // 신청서 기준: 존재성 + 역방향 링크
   for (const a of asDocArray(rawApps)) {
     const aid = String(a._id);
@@ -1795,11 +1767,22 @@ export async function handleAdminOperationsGet(
       continue;
     }
     const oid = a?.orderId ? String(a.orderId) : null;
+    const rid = a?.rentalId ? String(a.rentalId) : null;
+    if (oid && rid) {
+      const reason = "신청서에 주문과 대여가 동시에 연결되어 있습니다.";
+      pushWarn("stringing_application", aid, reason);
+      pushWarn("order", oid, reason);
+      pushWarn("rental", rid, reason);
+    }
     if (oid) {
-      const o = rawOrders.find((x) => String(x._id) === oid);
+      const o = ordersById.get(oid);
       if (!o) {
-        pushWarn("stringing_application", aid, "신청서.orderId가 가리키는 주문이 DB에 없습니다.");
+        pushWarn("stringing_application", aid, missingOrders.has(oid)
+          ? "신청서에 연결된 주문을 찾지 못했습니다." : "신청서의 주문 참조 ID를 확인하세요.");
       } else {
+        if (a.userId && o.userId && String(a.userId) !== String(o.userId)) {
+          pushWarn("stringing_application", aid, "주문과 신청서의 회원 정보가 일치하지 않습니다.");
+        }
         const back = o?.stringingApplicationId ? String(o.stringingApplicationId) : null;
         if (!back) {
           pushWarn(
@@ -1817,12 +1800,15 @@ export async function handleAdminOperationsGet(
       }
     }
 
-    const rid = a?.rentalId ? String(a.rentalId) : null;
     if (rid) {
-      const r = rawRentals.find((x) => String(x._id) === rid);
+      const r = rentalsById.get(rid);
       if (!r) {
-        pushWarn("stringing_application", aid, "신청서.rentalId가 가리키는 대여가 DB에 없습니다.");
+        pushWarn("stringing_application", aid, missingRentals.has(rid)
+          ? "신청서에 연결된 대여를 찾지 못했습니다." : "신청서의 대여 참조 ID를 확인하세요.");
       } else {
+        if (a.userId && r.userId && String(a.userId) !== String(r.userId)) {
+          pushWarn("stringing_application", aid, "대여와 신청서의 회원 정보가 일치하지 않습니다.");
+        }
         const back = r?.stringingApplicationId ? String(r.stringingApplicationId) : null;
         if (!back) {
           pushWarn(
@@ -1842,6 +1828,7 @@ export async function handleAdminOperationsGet(
   }
 
   // 4) 공통 포맷으로 매핑
+  const operationsNow = new Date();
   const orderItems: OpItem[] = rawOrders.map((o) => {
     const id = String(o._id);
     const cust = pickCustomerFromDoc(o);
@@ -1877,7 +1864,7 @@ export async function handleAdminOperationsGet(
       getString(o.paymentStatus) ?? getString(paymentInfo?.status),
     );
 
-    const paymentMethod = getString(paymentInfo?.method) ?? null;
+    const paymentMethod = getString(paymentInfo?.method) ?? getString(o.paymentMethod) ?? null;
     const paymentProvider = getString(paymentInfo?.provider) ?? null;
     const paymentTid = getString(paymentInfo?.tid) ?? null;
 
@@ -1909,7 +1896,15 @@ export async function handleAdminOperationsGet(
           }
         : null,
     });
-    const paymentConfirmed = paymentState.kind === "paid" || paymentState.kind === "not_required";
+    const lifecycle = resolveOrderPaymentLifecycle(o, operationsNow);
+    const paymentReview = lifecycle.needsPaymentCheck || lifecycle.paymentState === "partial_cancel";
+    const paymentConfirmed = lifecycle.paymentState === "paid" || lifecycle.paymentState === "not_applicable";
+    const paymentNeedsCheck = paymentReview || (!paymentConfirmed &&
+      lifecycle.paymentState !== "canceled" && lifecycle.paymentState !== "refunded");
+    const paymentActionLabel = lifecycle.paymentState === "partial_cancel" ? "부분취소 결과 확인 필요"
+      : lifecycle.paymentState === "transfer" ? "입금 확인 필요"
+      : paymentReview || paymentState.kind === "pg_pending" ? "결제 승인·반영 상태 확인 필요"
+      : paymentState.actionLabel ?? "결제 상태 확인 필요";
     const dispatchPreparing =
       paymentConfirmed &&
       labelOrderStatus(getString(o.status) ?? undefined) === "배송준비중" &&
@@ -1942,10 +1937,10 @@ export async function handleAdminOperationsGet(
       paymentProvider,
       paymentTid,
 
-      paymentDisplayLabel: paymentState.label,
-      paymentStateKind: paymentState.kind,
-      paymentNeedsCheck: paymentState.needsCheck,
-      paymentActionLabel: paymentState.actionLabel,
+      paymentDisplayLabel: paymentReview ? paymentActionLabel : paymentState.label,
+      paymentStateKind: paymentReview ? "pg_pending" : paymentState.kind,
+      paymentNeedsCheck,
+      paymentActionLabel: paymentNeedsCheck ? paymentActionLabel : null,
 
       paymentInfo: {
         method: paymentMethod,
@@ -1961,7 +1956,7 @@ export async function handleAdminOperationsGet(
       },
 
       canSyncNicePayment,
-      workStageFacts: { paymentConfirmed, dispatchPreparing },
+      workStageFacts: { paymentConfirmed, dispatchPreparing, cancelFollowup: needsCancelReview(o) },
       amount: totalPrice ?? 0,
       shippingMethod,
 
@@ -2059,7 +2054,11 @@ export async function handleAdminOperationsGet(
         : null;
 
     const paymentDerived = deriveStringingPaymentLabel(a);
-    const workPaymentCheckRequired = !isStringingCanceledStatus(a.status) && needsStringingNicePaymentCheck(a);
+    const standalonePayment = isStandaloneNiceStringing(a)
+      ? resolvePaymentLifecycle({ kind: "stringing", record: a }, operationsNow) : null;
+    const workPaymentCheckRequired = standalonePayment?.needsPaymentCheck ||
+      standalonePayment?.paymentState === "partial_cancel" ||
+      (!isStringingCanceledStatus(a.status) && needsStringingNicePaymentCheck(a));
     const paymentSource = getString(a?.paymentSource) ?? "";
     const hasExplicitPaymentStatus = Boolean(getString(a?.paymentStatus));
     const hasPaymentSource = Boolean(paymentSource.trim());
@@ -2134,7 +2133,9 @@ export async function handleAdminOperationsGet(
       (a.packageApplied === true || paymentDerived.paymentLabel === "결제완료");
     const shippingFollowupRequired = !workPaymentCheckRequired && needsStringingShippingFollowup(a);
     const stringingShippingPendingReason = "교체완료 상태지만 배송/반송 운송장 정보가 없습니다.";
-    const stringingShippingNextAction = "배송/반송 운송장 등록 여부를 확인하세요.";
+    const needsAdminReview = workPaymentCheckRequired || cancel.status === "requested" ||
+      cancel.status === "approved_pending_pg_cancel" || needsCancelReview(a);
+    const stringingShippingNextAction = "반송·수령 준비";
 
     const amountNote = (() => {
       if (amount !== 0) return undefined;
@@ -2163,6 +2164,7 @@ export async function handleAdminOperationsGet(
         paymentConfirmed,
         stringingState,
         inbound,
+        cancelFollowup: needsCancelReview(a),
         blocked: ["취소", "환불", "결제취소", "환불완료", "결제실패", "부분취소"].includes(paymentDerived.paymentLabel) ||
           isStringingPaymentCancelled(getString(a.paymentStatus)),
       },
@@ -2203,9 +2205,7 @@ export async function handleAdminOperationsGet(
         })();
         return settlementLabelOf(anchor);
       })(),
-      href: linkedOrderId
-        ? `/admin/orders/${linkedOrderId}`
-        : `/admin/applications/stringing/${id}`,
+      href: `/admin/applications/stringing/${id}`,
       related,
       isIntegrated,
       warnReasons: warnByKey.get(`stringing_application:${id}`) ?? [],
@@ -2234,16 +2234,18 @@ export async function handleAdminOperationsGet(
         cancelStatus: cancel.status,
         refundAccountReady: cancel.refundAccountReady,
       }),
+      ...(!needsAdminReview && stringingState === "review" && inbound === "selfShipTracked"
+        ? { nextAction: "라켓 입고 확인" } : {}),
+      ...(!needsAdminReview && stringingState === "waiting" ? { nextAction: "교체 작업 대기" } : {}),
       ...(shippingFollowupRequired
         ? { stage: "운송장 확인", nextAction: stringingShippingNextAction }
         : {}),
       ...(workPaymentCheckRequired && cancel.status !== "requested"
-        ? { stage: "카드 결제 승인 확인", nextAction: "카드 결제 승인 확인 필요" }
+        ? { stage: "카드 결제 승인 확인", nextAction: "결제 승인·반영 상태 확인 필요" }
         : {}),
     };
   });
 
-  const operationsNow = new Date();
   const rentalItems: OpItem[] = rawRentals.map((r) => {
     const id = String(r._id);
     const u = r?.userId ? userMap.get(String(r.userId)) : null;
@@ -2289,6 +2291,7 @@ export async function handleAdminOperationsGet(
       : rentalWork.payment ? "pending" : undefined;
     const workStageFacts = {
       paymentConfirmed: rentalWork.paid,
+      cancelFollowup: needsCancelReview(r),
       rentalAwaitingHandoff: rentalWork.awaitingHandover,
       rentalHandoffPending: rentalWork.handover,
       rentalReturnDue: rentalStatusLabel === "대여중" && isRentalDueSoon(rentalDueAt) === true,
@@ -2434,29 +2437,24 @@ export async function handleAdminOperationsGet(
     },
   );
 
-  if (kind !== "all") merged = merged.filter((x) => x.kind === kind);
-
   if (q) {
-    /**
-     * 최종 메모리 필터는 "안전망"으로만 유지한다.
-     * - 1차 후보 추출은 DB $or 검색(primary ids set)에서 최대한 소화.
-     * - 여기서는 DB로 올리기 어려운 파생 문자열(예: ObjectId 부분검색, 파생 title)만 보정.
-     *
-     * TODO(admin-ops search/index)
-     * - 다음 단계에서는 order/rental/application의 식별자 exact/prefix 조회를 위한 인덱스
-     *   (_id 외 stringingApplicationId/orderId/rentalId, customer/userSnapshot/guest email)를 우선 검토.
-     * - 광범위 contains 검색(title 자유검색)은 이번 범위 밖이며, 필요 시 Atlas Search/full-text로 분리 검토.
-     */
+    // 연결 보강 문서는 최초 검색 일치 그룹의 판정에만 사용한다.
     const dbMatchedIds = {
       order: dbMatchedOrderIds,
       rental: dbMatchedRentalIds,
       application: dbMatchedAppIds,
       packagePurchase: dbMatchedPackagePurchaseIds,
     };
-    merged = merged.filter(
-      (item) =>
-        isMatchedByDbCandidate(item, dbMatchedIds) || matchesResidualMemoryFallback(item, q),
-    );
+    const matchedKeys = new Set(merged
+      .filter((item) => isMatchedByDbCandidate(item, dbMatchedIds))
+      .map(groupKeyOf));
+    merged = merged.filter((item) => matchedKeys.has(groupKeyOf(item)));
+  }
+
+  if (kind !== "all" && !q) merged = merged.filter((item) => item.kind === kind);
+  if (kind !== "all" && q) {
+    const keys = new Set(merged.filter((item) => item.kind === kind).map(groupKeyOf));
+    merged = merged.filter((item) => keys.has(groupKeyOf(item)));
   }
 
   // flow=1..8 (시나리오) 필터
@@ -2505,25 +2503,27 @@ export async function handleAdminOperationsGet(
             title: "PG 결제취소 감지 주문",
             description:
               "결제는 취소되었지만 주문 상태가 아직 완료/진행 상태입니다. 재고/포인트/연결 교체서비스 후처리를 진행하세요.",
-            nextAction: "취소 후처리하기",
+            nextAction: "결제 취소 후처리 확인 필요",
           },
         ]
       : [];
-    const signals = isTerminal
-      ? cancelFinalizationSignal
-      : [...cancelFinalizationSignal, ...buildItemSignals(item)];
+    const integrityReview = isTerminal && Boolean(item.warnReasons?.length);
+    const signals = isTerminal && !integrityReview ? [] : [
+      ...cancelFinalizationSignal,
+      ...buildItemSignals(item).filter((signal) => !isTerminal || signal.code === "WARN_INTEGRITY"),
+    ];
     return {
       ...item,
       workStageFacts: {
         ...item.workStageFacts,
-        cancelFollowup: isCancelProcessingItem(item) || item.needsCancelFinalization === true,
+        cancelFollowup: item.workStageFacts?.cancelFollowup || isCancelProcessingItem(item) || item.needsCancelFinalization === true,
         blocked: isTerminal || item.workStageFacts?.blocked === true,
       },
       signals,
       primarySignal: pickPrimarySignal(signals),
-      nextAction: isTerminal ? "후속 조치 없음" : item.nextAction,
-      reviewLevel: isTerminal ? "none" : item.reviewLevel,
-      needsReview: isTerminal ? false : item.needsReview,
+      nextAction: integrityReview ? "연결 문서 확인 필요" : isTerminal ? "처리 종료" : item.nextAction,
+      reviewLevel: integrityReview ? "action" : isTerminal ? "none" : item.reviewLevel,
+      needsReview: isTerminal ? integrityReview : item.needsReview,
     };
   });
 
@@ -2551,7 +2551,7 @@ export async function handleAdminOperationsGet(
   const hasRoutineNextAction = (group: AdminOperationsGroup) =>
     group.items.some(
       (item) =>
-        Boolean(item.nextAction?.trim()) && !String(item.nextAction).includes("후속 조치 없음"),
+        Boolean(item.nextAction?.trim()) && item.nextAction !== "처리 종료" && !String(item.nextAction).includes("후속 조치 없음"),
     );
   const hasCancelWorkflowPending = (group: AdminOperationsGroup) =>
     group.items.some(
@@ -2577,21 +2577,28 @@ export async function handleAdminOperationsGet(
             ? "pending"
             : "clean";
     const classified = { ...group, groupReviewLevel, groupNeedsReview, groupQueueBucket: queueBucket };
-    const operationPriority = isTerminalGroup ? "routine" : resolveOperationPriority(classified, operationsNow.getTime());
+    const operationPriority: NonNullable<AdminOperationsGroup["operationPriority"]> = isTerminalGroup ? "closed" : resolveOperationPriority(classified, operationsNow.getTime());
     const anchor = group.items.find(({ id, kind }) => id === group.anchorId && kind === group.anchorKind);
     let nextAction = group.nextAction;
-    if (operationPriority === "monitoring") {
-      nextAction = "구매확정/환불 요청 여부 모니터링";
-    } else if (!isTerminalGroup) {
+    if (operationPriority === "closed") {
+      nextAction = "처리 종료";
+    } else if (operationPriority === "monitoring") {
+      nextAction = "구매확정·후속 요청 모니터링";
+    } else {
       const cancelSignal = group.signals.find(({ code }) => code === "PG_CANCEL_FINALIZATION_REQUIRED" || code === "PG_CANCEL_BLOCKED_UNSETTLED" || code.startsWith("CANCEL_"));
       if (cancelSignal) nextAction = cancelSignal.nextAction ?? nextAction;
+      else if (group.items.some((item) => item.workStageFacts?.cancelFollowup)) nextAction = "결제 취소 후처리 확인 필요";
+      else if (anchor?.paymentNeedsCheck && anchor.paymentActionLabel) nextAction = anchor.paymentActionLabel;
       else if (anchor?.workStageFacts?.depositRefundPending) nextAction = anchor.nextAction ?? nextAction;
-      else if (group.linkedFlowStatusIssue) nextAction = group.linkedFlowStatusIssue.actionLabel;
-      else if (anchor?.paymentNeedsCheck && isOrderDeliveredStatus(anchor.statusLabel)) {
-        nextAction = anchor.paymentActionLabel ?? "결제 근거 확인 필요";
-      } else if (anchor?.kind === "order" && isOrderDeliveredStatus(anchor.statusLabel)) {
+      else if (group.linkedFlowStatusIssue) nextAction = group.linkedFlowStatusIssue.title;
+      else if (group.items.some((item) => item.shippingFollowupRequired)) nextAction = "반송·수령 준비";
+      else if (anchor && (isTerminalOperationItem(anchor) ||
+        (anchor.kind === "order" && isOrderDeliveredStatus(anchor.statusLabel)))) {
         const linkedWork = group.items.find((item) => item !== anchor && !isTerminalOperationItem(item));
-        nextAction = group.primarySignal?.nextAction ?? linkedWork?.nextAction ?? nextAction;
+        nextAction = linkedWork?.nextAction ?? group.primarySignal?.nextAction ?? "연결 업무 확인 필요";
+      } else if (anchor?.kind === "order" && anchor.workStageFacts?.paymentConfirmed && group.items.length > 1) {
+        const application = group.items.find((item) => item.kind === "stringing_application" && !isTerminalOperationItem(item));
+        if (application) nextAction = application.nextAction;
       } else if (anchor?.kind === "rental" && !anchor.paymentNeedsCheck &&
         group.items.some(({ kind }) => kind === "stringing_application")) {
         nextAction = inferNextActionForOperationGroup(group.items).nextAction;
@@ -2601,7 +2608,7 @@ export async function handleAdminOperationsGet(
   });
   const allGroups = q
     ? groupsWithQueue
-    : groupsWithQueue.filter((group) => !isOperationallyTerminalGroup(group));
+    : groupsWithQueue.filter((group) => group.operationPriority !== "closed");
 
   const isCautionQueueGroup = (group: AdminOperationsGroup) => group.groupQueueBucket === "caution";
   const isPendingQueueGroup = (group: AdminOperationsGroup) => group.groupQueueBucket === "pending";
@@ -2633,11 +2640,13 @@ export async function handleAdminOperationsGet(
     totalRepresentativeTasks: allGroups.length,
     actionableRepresentativeTasks: priorityCounts.actionable,
     monitoringRepresentativeTasks: priorityCounts.monitoring,
+    closedRepresentativeTasks: priorityCounts.closed,
     // 현재 목록 화면에서는 실제 오늘 생성/변경 기준이 아니라 남은 대표 업무 큐 기준입니다.
     todayRepresentativeTasks: allGroups.length,
   };
-  const operationSignalCounts = countOperationSignalGroups(allGroups);
-  const operationWorkStageCounts = countOperationWorkStages(allGroups);
+  const activeGroups = q ? allGroups.filter((group) => group.operationPriority !== "closed") : allGroups;
+  const operationSignalCounts = countOperationSignalGroups(activeGroups);
+  const operationWorkStageCounts = countOperationWorkStages(activeGroups);
 
   groups = allGroups;
 
@@ -2647,6 +2656,9 @@ export async function handleAdminOperationsGet(
     groups = groups.filter((group) => !isGroupWarn(group) && isGroupReview(group));
   if (warnFilter === "pending") groups = groups.filter((group) => isPendingQueueGroup(group));
   if (warnFilter === "clean") groups = groups.filter((group) => isCleanGroup(group));
+  if (groups !== allGroups) {
+    operationSignalCounts.linkedReview = groups.filter((group) => matchesOperationsQuickView(group, "linkedIssues")).length;
+  }
   const quickViewCounts = groups === allGroups ? priorityCounts : countOperationPriorityGroups(groups);
   if (view !== "all") {
     groups = groups.filter((group) => matchesOperationsQuickView(group, view));

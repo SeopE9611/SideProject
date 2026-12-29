@@ -136,12 +136,12 @@ test("종료 거래의 결제 예외와 보증금 확인을 각각 해당 빠른
     rental(8, "returned", "partial_cancel"),
   ]);
   const all = await route.list("pageSize=20");
-  assert.equal(all.items[0].work.nextAction, "후속 조치 없음");
-  assert.equal(all.items[1].work.nextAction, "후속 조치 없음");
+  assert.equal(all.items[0].work.nextAction, "처리 종료");
+  assert.equal(all.items[1].work.nextAction, "처리 종료");
   assert.equal(all.items[4].work.nextAction, "취소 요청 확인");
   assert.equal(all.items[5].work.nextAction, "보증금 환불 처리 결과 확인");
   assert.equal(all.items[6].work.depositLabel, "환불 완료");
-  assert.equal(all.items[6].work.nextAction, "후속 조치 없음");
+  assert.equal(all.items[6].work.nextAction, "처리 종료");
   const payment = await route.list("view=payment&pageSize=20");
   assert.deepEqual(payment.items.map((row) => row.id), [3, 4, 8].map((number) => String(id(number))));
   assert.ok(payment.items.every((row) => row.work.nextAction === "결제·PG 처리 결과 확인"));

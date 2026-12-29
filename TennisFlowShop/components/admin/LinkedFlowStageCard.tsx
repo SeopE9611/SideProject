@@ -67,7 +67,8 @@ const actionLabels: Record<LinkedFlowStage, string> = {
 export const linkedOrderWorkflowGrid =
   "grid overflow-hidden rounded-xl border border-border bg-card admin-md:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]";
 
-export function LinkedOrderWorkflowAction({ title, description, tone, children }: {
+export function LinkedOrderWorkflowAction({ title, description, tone, children, recordOnly }: {
+  recordOnly?: boolean;
   title: string;
   description?: ReactNode;
   tone?: "warning" | "urgent";
@@ -79,7 +80,7 @@ export function LinkedOrderWorkflowAction({ title, description, tone, children }
       tone === "urgent" ? "bg-destructive/10" : tone === "warning" ? "bg-warning/10" : "bg-primary/10",
     )}>
       <div>
-        <p className={cn("text-xs font-semibold", tone === "urgent" ? "text-destructive" : tone === "warning" ? "text-warning" : "text-primary")}>지금 할 일</p>
+        <p className={cn("text-xs font-semibold", tone === "urgent" ? "text-destructive" : tone === "warning" ? "text-warning" : "text-primary")}> {recordOnly ? "처리 기록" : "지금 할 일"}</p>
         <h2 id="admin-order-next-title" className="mt-2 text-xl font-semibold leading-tight tracking-tight sm:text-2xl">{title}</h2>
         {description && <div className={cn(adminTypography.caption, "mt-2 space-y-2")}>{description}</div>}
       </div>
@@ -210,6 +211,9 @@ export default function LinkedFlowStageCard({
   };
 
   const actionLabel = nextStage && (needsHandoffPreparation ? "인도 준비 처리" : actionLabels[nextStage]);
+  const workTitle = nextStage === "작업중" ? "교체 작업 대기"
+    : nextStage === "인도준비" ? needsHandoffPreparation ? "반송·수령 준비" : "교체 작업 진행 중"
+    : nextStage === "인도완료" ? "배송·수령 확인" : "신청 접수 확인";
   const buttonMotion = "duration-200 motion-reduce:transform-none motion-reduce:transition-none";
   const blockedHref = !paymentVerified ? "#admin-order-payment"
     : shippingStepBlocked ? shippingActionHref ?? "#admin-order-shipping" : "#admin-order-linked";
@@ -262,14 +266,19 @@ export default function LinkedFlowStageCard({
         </div>
       </section>
 
-      {!readOnly && !blockedReason && !reloadRequired && canConfirmBankTransfer ? (
-        <LinkedOrderWorkflowAction title="입금 확인" description="실제 입금 내역을 확인한 뒤 처리하세요.">
+      {!blockedReason && !reloadRequired && canConfirmBankTransfer ? (
+        <LinkedOrderWorkflowAction title="입금 확인 필요" description="실제 입금 내역을 확인한 뒤 처리하세요.">
+          {readOnly ? <Button asChild><Link href="#admin-order-payment" onClick={onSectionLink}>결제 정보 보기</Link></Button> :
           <Button disabled={isPending} className={buttonMotion} onClick={(event) => openDialog("bank", event.currentTarget)}>
             {isPending ? "처리 중…" : "입금 확인"} <ChevronRight aria-hidden="true" />
-          </Button>
+          </Button>}
+        </LinkedOrderWorkflowAction>
+      ) : readOnly && nextStage && !nextBlock ? (
+        <LinkedOrderWorkflowAction title={workTitle} description={nextDescription}>
+          <Button asChild><Link href="#admin-order-linked" onClick={onSectionLink}>교체 작업 사양 보기</Link></Button>
         </LinkedOrderWorkflowAction>
       ) : canRunNext && actionLabel ? (
-        <LinkedOrderWorkflowAction title={actionLabel} description={nextDescription}>
+        <LinkedOrderWorkflowAction title={workTitle} description={nextDescription}>
           <Button wrap="normal" disabled={isPending} className={buttonMotion}
             onClick={(event) => openDialog("next", event.currentTarget)}>
             {isPending ? "처리 중…" : actionLabel} <ChevronRight aria-hidden="true" />
@@ -278,11 +287,11 @@ export default function LinkedFlowStageCard({
       ) : !readOnly && reloadRequired ? (
         <LinkedOrderWorkflowAction title="최신 상태 확인" tone="warning"
           description={<p role="status">저장은 완료했습니다. 최신 상태를 확인하려면 페이지를 새로고침하세요.</p>} />
-      ) : !readOnly && nextStage && !blockedReason && nextBlock ? (
+      ) : nextStage && !blockedReason && nextBlock ? (
         <LinkedOrderWorkflowAction title={blockedTitle} description={nextBlock} tone="warning">
           <Button asChild wrap="normal" className={buttonMotion}>
             <Link href={blockedHref} onClick={onSectionLink}>
-              {blockedTitle} <ChevronRight aria-hidden="true" />
+              {!paymentVerified ? "결제 정보 보기" : shippingStepBlocked ? shippingActionHref ? "배송 정보 등록" : "배송 정보 보기" : "신청서 보기"} <ChevronRight aria-hidden="true" />
             </Link>
           </Button>
         </LinkedOrderWorkflowAction>

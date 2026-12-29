@@ -66,7 +66,7 @@ test("마이페이지 교체서비스 상세는 연결 거래 상태와 결제 �
   assert.match(client, /const canChangeWork = !readOnly && isStandaloneApplication && !isAdminApplicationClosed &&\s*!needsAdminCancelReview && canWorkWithPayment/);
   assert.match(adminWorkflow, /APPLICATION_STATUSES\.map/);
   assert.match(adminWorkflow, /await requestApplicationStatusChange\(applicationId, target, dialog\.before, dialog\.revision, dialog\.requestId\)/);
-  assert.match(client, /const adminPaymentReview = Boolean\(data\.workPaymentCheckRequired \|\| data\.paymentLifecycle\?\.needsPaymentCheck\)/);
+  assert.match(client, /const adminPaymentReview = Boolean\(data\.workPaymentCheckRequired \|\| data\.paymentLifecycle\?\.needsPaymentCheck \|\|\s*data\.paymentLifecycle\?\.paymentState === "partial_cancel"\)/);
   assert.match(
     client,
     /const adminPaymentStatusLabel = packageApplied && \(!data\.paymentLifecycle \|\| data\.paymentLifecycle\.paymentState === "package_applied"\)\s*\? isAdminCancelProcessing\s*\? "취소 처리 중"\s*:\s*adminPaymentReview\s*\? "결제 결과 확인 필요"\s*:\s*"패키지 이용"\s*:\s*paymentStatusLabel;/,
