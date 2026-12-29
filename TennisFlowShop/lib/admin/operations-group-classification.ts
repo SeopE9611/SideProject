@@ -251,25 +251,28 @@ export function countOperationWorkStages(groups: OperationGroupLike[]): Operatio
   return counts;
 }
 
+function priorityScope(group: OperationGroupLike) {
+  const priority = group.operationPriority ?? "routine";
+  return priority === "closed" || priority === "monitoring" ? priority : "actionable";
+}
+
 export function countOperationPriorityGroups(groups: OperationGroupLike[]) {
-  let monitoring = 0;
-  for (const group of groups) {
-    if (matchesOperationsQuickView(group, "monitoring")) monitoring += 1;
-  }
-  return { all: groups.length, actionable: groups.length - monitoring, monitoring };
+  const counts = { all: groups.length, actionable: 0, monitoring: 0, closed: 0 };
+  for (const group of groups) counts[priorityScope(group)] += 1;
+  return counts;
 }
 
 export function matchesOperationsQuickView(
   group: OperationGroupLike,
   view: AdminOperationsQuickView,
 ) {
+  if (group.operationPriority === "closed") return view === "all";
   if (isOperationWorkStage(view)) return classifyOperationWorkStages(group).has(view);
 
   switch (view) {
     case "actionable":
-      return group.operationPriority !== "monitoring";
     case "monitoring":
-      return group.operationPriority === "monitoring";
+      return priorityScope(group) === view;
     case "today":
       return isTodayQueueGroup(group);
     case "cancelRequests":

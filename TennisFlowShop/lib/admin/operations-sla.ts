@@ -176,6 +176,7 @@ export const OPERATION_PRIORITY_META = {
   immediate: { label: "즉시 처리", tone: "danger" },
   review: { label: "확인 필요", tone: "warning" },
   routine: { label: "일반 처리", tone: "neutral" },
+  closed: { label: "처리 종료", tone: "neutral" },
   monitoring: { label: "모니터링", tone: "neutral" },
 } as const satisfies Record<OperationPriority, { label: string; tone: string }>;
 
@@ -221,6 +222,7 @@ const OPERATION_PRIORITY_RANK: Record<OperationPriority, number> = {
   review: 1,
   routine: 2,
   monitoring: 3,
+  closed: 4,
 };
 
 export function compareOperationPriority(a: AdminOperationsGroup, b: AdminOperationsGroup) {

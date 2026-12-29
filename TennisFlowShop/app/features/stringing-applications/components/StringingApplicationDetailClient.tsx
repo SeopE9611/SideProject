@@ -1537,7 +1537,8 @@ export default function StringingApplicationDetailClient({
   const adminWorkStatus = getCommonApplicationStatusLabel(data.status) ?? data.status;
   const isAdminApplicationClosed = isAdminStringingShippingClosed(data) ||
     (isAdmin && ["완료", "done", "completed"].includes(normalizeStatusText(data.status)));
-  const adminPaymentReview = Boolean(data.workPaymentCheckRequired || data.paymentLifecycle?.needsPaymentCheck);
+  const adminPaymentReview = Boolean(data.workPaymentCheckRequired || data.paymentLifecycle?.needsPaymentCheck ||
+    data.paymentLifecycle?.paymentState === "partial_cancel");
   const isAdminCancelProcessing = [data.status, data.paymentLifecycle?.cancelRequestStatus, data.cancelRequest?.status].some(
     (status) => status === "취소처리중" || getCommonOrderStatusLabel(status) === "취소처리중" ||
       status === "approved_pending_finalization" || status === "approved_pending_pg_cancel",
@@ -1581,7 +1582,8 @@ export default function StringingApplicationDetailClient({
     if (adminPaymentReview) {
       return {
         tone: "warning",
-        title: data.workPaymentCheckRequired ? "카드 결제 승인 확인 필요" : "결제 결과 확인 필요",
+        title: data.paymentLifecycle?.paymentState === "partial_cancel"
+          ? "부분취소 결과 확인 필요" : "결제 승인·반영 상태 확인 필요",
         description: "결제 승인과 업무 반영 근거를 먼저 확인하세요.",
         actionLabel: "결제 근거 보기",
         actionHref: "#admin-stringing-payment",
@@ -1610,7 +1612,7 @@ export default function StringingApplicationDetailClient({
     if (isAdminApplicationClosed) {
       return {
         tone: "info",
-        title: "신청 처리 종료",
+        title: "처리 종료",
         description: "기존 작업 기록과 연결 문서를 확인할 수 있습니다.",
         actionLabel: "처리 이력 보기",
         actionHref: "#admin-stringing-history",
@@ -2582,24 +2584,22 @@ export default function StringingApplicationDetailClient({
   );
 
   const headerContext = isLinkedApplication ? "연계 교체서비스" : "단독 교체서비스";
-  const defaultGuide: AdminNextActionGuide = readOnly && nextActionGuide.tone !== "urgent" && !adminPaymentReview
-    ? { tone: "info", title: "교체 작업 현황 조회", description: "Demo에서는 처리 이력을 조회할 수 있습니다.", actionLabel: "처리 이력 보기", actionHref: "#admin-stringing-history" }
-    : !isLinkedApplication && !isAdminApplicationClosed && !needsAdminCancelReview && refundRecorded
+  const defaultGuide: AdminNextActionGuide = !isLinkedApplication && !isAdminApplicationClosed && !needsAdminCancelReview && refundRecorded
       ? { tone: "warning", title: "취소·환불 기록 확인", description: "결제 결과와 신청 상태를 확인해 주세요.", actionLabel: "결제·취소 보기", actionHref: "#admin-stringing-payment" }
       : isStandaloneApplication && !isAdminApplicationClosed && !needsAdminCancelReview && !canWorkWithPayment
-        ? { ...nextActionGuide, tone: "warning", title: adminPaymentReview ? nextActionGuide.title : "결제·입금 확인", description: "결제 내역과 업무 반영 근거를 확인해 주세요.", actionLabel: "결제 정보 보기", actionHref: "#admin-stringing-payment" }
-        : canChangeWork && hasAdminShippingConflict
+        ? { ...nextActionGuide, tone: "warning", title: adminPaymentReview ? nextActionGuide.title : lifecycleState === "transfer" ? "입금 확인 필요" : "결제 상태 확인 필요", description: "결제 내역과 업무 반영 근거를 확인해 주세요.", actionLabel: "결제 정보 보기", actionHref: "#admin-stringing-payment" }
+        : isStandaloneApplication && !isAdminApplicationClosed && !needsAdminCancelReview && canWorkWithPayment && hasAdminShippingConflict
           ? { tone: "warning", title: "수령 방식 정보 확인 필요", description: adminShippingConflictMessage, actionLabel: "배송 정보 보기", actionHref: "#admin-stringing-shipping" }
-          : shippingDone && canShowShippingCta
-            ? { tone: "info", title: hasUsableShippingRecord ? "배송·수령 기록 확인" : adminShippingActionLabel,
-                description: "등록 정보에서 완성 라켓의 반송·수령 기록을 확인하세요.", actionLabel: hasUsableShippingRecord ? "배송·수령 정보 보기" : adminShippingActionLabel,
-                actionHref: hasUsableShippingRecord ? "#admin-stringing-shipping" : shippingHref }
+          : shippingDone && isStandaloneApplication && !isAdminApplicationClosed && !needsAdminCancelReview && canWorkWithPayment
+            ? { tone: "info", title: hasUsableShippingRecord ? "배송·수령 기록 확인" : "반송·수령 준비",
+                description: "등록 정보에서 완성 라켓의 반송·수령 기록을 확인하세요.", actionLabel: hasUsableShippingRecord || readOnly ? "배송·수령 정보 보기" : adminShippingActionLabel,
+                actionHref: hasUsableShippingRecord || readOnly ? "#admin-stringing-shipping" : shippingHref }
             : nextActionGuide;
   const nextWorkGuide = adminWorkStatus === "검토 중"
-    ? { title: isVisit ? "매장 방문 접수 확인" : "라켓 입고 및 신청 확인", description: "실제 라켓 도착과 작업 사양을 확인하세요. 운송장 등록은 입고 기록이 아닙니다.", actionLabel: "접수완료로 변경", tone: "info" }
+    ? { title: isVisit ? "매장 방문 접수 확인" : inboundRequired ? "라켓 입고 확인" : "신청 내용 확인", description: "실제 라켓 도착과 작업 사양을 확인하세요. 운송장 등록은 입고 기록이 아닙니다.", actionLabel: "접수완료로 변경", tone: "info" }
     : adminWorkStatus === "접수완료"
-      ? { title: "스트링 교체 작업 시작", description: "접수한 라켓과 장착 사양을 확인하세요.", actionLabel: "작업 중으로 변경", tone: "info" }
-      : { title: "교체 작업 완료 처리", description: "라켓별 작업 사양과 실제 장착 결과를 확인하세요.", actionLabel: "교체완료로 변경", tone: "info" };
+      ? { title: "교체 작업 대기", description: "접수한 라켓과 장착 사양을 확인하세요.", actionLabel: "작업 중으로 변경", tone: "info" }
+      : { title: "교체 작업 진행 중", description: "라켓별 작업 사양과 실제 장착 결과를 확인하세요.", actionLabel: "교체완료로 변경", tone: "info" };
   const handleAdminSectionLink = (event: MouseEvent<HTMLAnchorElement>) => {
     const hash = event.currentTarget.getAttribute("href") ?? "";
     if (!hash.startsWith("#admin-stringing-") || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
@@ -2686,11 +2686,13 @@ export default function StringingApplicationDetailClient({
                       </div>
                     </TooltipProvider></div>
       </header>
-      {readOnly && <p className={adminTypography.caption}>Portfolio Demo 조회 전용</p>}
       <AdminStringingWorkflow applicationId={data.id} status={data.status} statusLabel={adminWorkStatus}
         workflowRevision={data.workflowRevision} pendingBankAmount={readOnly ? null : data.pendingBankAmount}
         paymentBadge={<Badge variant={getPaymentStatusBadgeSpec(adminPaymentStatusLabel).variant}>{adminPaymentStatusLabel}</Badge>}
-        guide={defaultGuide} nextGuide={nextWorkGuide} canChange={canChangeWork}
+        guide={readOnly && isStandaloneApplication && !isAdminApplicationClosed && !needsAdminCancelReview &&
+          !hasAdminShippingConflict && canWorkWithPayment && ["검토 중", "접수완료", "작업 중"].includes(adminWorkStatus)
+          ? { ...nextWorkGuide, tone: "info", actionLabel: "작업 정보 보기", actionHref: "#admin-stringing-spec" }
+          : defaultGuide} nextGuide={nextWorkGuide} canChange={canChangeWork}
         fulfillmentLabel={isLinkedApplication ? "부모 거래에서 확인" : isAdminApplicationClosed ? "기록 조회"
           : hasAdminShippingConflict ? "정보 충돌 · 확인 필요" : hasUsableShippingRecord ? "정보 등록됨" : "정보 미등록"}
         nextActionAllowed={!hasAdminShippingConflict} workflowClosed={isAdminApplicationClosed || refundRecorded || hasCompletedLinkedFulfillment}

@@ -90,7 +90,7 @@ import {
 } from "@/lib/orders/cancel-refund-policy";
 import { getPaymentDisplaySummary } from "@/lib/payments/payment-display";
 import { getCourierDisplayName } from "@/lib/shipping/courier-map";
-import { isOrderConfirmedStatus, isOrderDeliveredStatus, isOrderTerminalStatus } from "@/lib/status/flow-status";
+import { isOrderConfirmedStatus, isOrderDeliveredStatus, isOrderTerminalStatus, isStringingCompletedStatus } from "@/lib/status/flow-status";
 import { getCommonApplicationStatusLabel, getCommonOrderStatusLabel } from "@/lib/status-labels/base";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -920,7 +920,12 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
     paymentNiceSync: orderDetail.paymentNiceSync,
   });
   const lifecycle = orderDetail.paymentLifecycle;
-  const showPaymentReview = needsPaymentCheck || lifecycle?.needsPaymentCheck;
+  const showPaymentReview = lifecycle?.needsPaymentCheck ||
+    (needsPaymentCheck && lifecycle?.paymentState !== "canceled" && lifecycle?.paymentState !== "refunded");
+  const linkedWorkPending = latestLinkedApplication && !isCanceled &&
+    (isOrderConfirmedStatus(localStatus) || isOrderDeliveredStatus(localStatus)) &&
+    (!isStringingCompletedStatus(latestLinkedApplication.status) ||
+      normalizeAdminCancelRequestStatus(latestLinkedApplication.cancelRequestStatus) === "requested");
   // Keep the common guide's wording, and route the operator to the control or information it refers to.
   const isDispatchPreparation = orderGuide.nextAction === "배송중 처리 필요";
   const isVisitHandoff = orderGuide.nextAction === "방문 수령 완료 처리 필요";
@@ -972,12 +977,13 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
             actionLabel: linkedStringingDisplay.applicationId ? "연결 신청서 이력 보기" : undefined,
             actionHref: linkedStringingDisplay.applicationId ? `/admin/applications/stringing/${linkedStringingDisplay.applicationId}` : undefined,
           }
-      : showPaymentReview || hasUnresolvedReversal
+      : showPaymentReview || hasUnresolvedReversal || hasPaymentAmountMismatch
         ? {
             tone: "warning",
-            title: lifecycle?.needsPaymentCheck || hasUnresolvedReversal
-              ? "결제 결과 확인 필요"
-              : adminPaymentState.actionLabel ?? "결제 상태 확인 필요",
+            title: hasUnresolvedReversal ? "결제 취소 후처리 확인 필요"
+              : hasPaymentAmountMismatch ? "결제 금액 확인 필요"
+              : lifecycle?.needsPaymentCheck || adminPaymentState.kind === "pg_pending" ? "결제 승인·반영 상태 확인 필요"
+              : adminPaymentState.kind === "bank_pending" ? "입금 확인 필요" : adminPaymentState.actionLabel ?? "결제 상태 확인 필요",
             actionLabel: "결제 정보 확인",
             actionHref: "#admin-order-payment",
             description:
@@ -991,10 +997,13 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
                     ? "결제 실패 사유와 재결제 필요 여부를 확인하세요."
                     : "결제 반영 여부를 확인한 뒤 다음 처리 단계를 진행하세요.",
           }
+        : linkedWorkPending
+          ? { tone: "warning", title: "연결 신청서 확인 필요", description: "주문과 교체 작업의 처리 상태를 대조해 주세요.",
+              actionLabel: "신청서 보기", actionHref: `/admin/applications/stringing/${latestLinkedApplication.id}` }
         : isOrderFulfillmentClosed
           ? {
               tone: "success",
-              title: "주문 처리 종료",
+              title: "처리 종료",
               description: "결제 정보와 처리 이력에서 기존 기록을 확인할 수 있습니다.",
               actionLabel: "처리 이력 보기",
               actionHref: "#admin-order-history",
@@ -1002,7 +1011,7 @@ export default function OrderDetailClient({ orderId, readOnly = false }: Props) 
           : isOrderDeliveredStatus(localStatus)
             ? {
                 tone: "info",
-                title: "구매확정 및 환불 요청 확인",
+                title: "구매확정·후속 요청 모니터링",
                 description: "배송 또는 수령이 완료된 주문입니다.",
               }
             : needsStringingApplication
@@ -1282,22 +1291,26 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
     label: "배송·수령 정보 보기", href: "#admin-order-shipping",
   };
   if (isCancelProcessing || needsCancelFinalization || hasUnresolvedReversal) {
-    generalAction = { title: "결제·취소 결과 확인", description: "PG 결과와 주문 후처리 상태를 확인해 주세요.",
+    generalAction = { title: needsCancelFinalization ? "결제 취소 후처리 확인 필요" : "결제·취소 결과 확인", description: "PG 결과와 주문 후처리 상태를 확인해 주세요.",
       label: "결제·취소 정보 보기", href: needsCancelFinalization ? "#admin-order-cancel-controls" : "#admin-order-payment", tone: "urgent" };
   } else if (isCancelRequested) {
     generalAction = { title: "취소 요청 검토", description: "취소 사유와 환불 조건을 확인해 주세요.",
       label: "취소 요청 확인", href: cancelInfo ? "#admin-order-cancel" : "#admin-order-cancel-controls", tone: "urgent" };
+  } else if (hasPaymentAmountMismatch || lifecycle?.needsPaymentCheck || (isOrderFulfillmentClosed && showPaymentReview)) {
+    generalAction = { title: hasPaymentAmountMismatch ? "결제 금액 확인 필요" : "결제 승인·반영 상태 확인 필요",
+      description: "저장된 결제 근거와 주문 금액을 대조해 주세요.",
+      label: "결제 정보 확인", href: "#admin-order-payment", tone: "warning" };
   } else if (isOrderFulfillmentClosed) {
-    generalAction = { title: "주문 처리 종료", description: "완료된 주문의 처리 기록을 조회할 수 있습니다.",
+    generalAction = { title: "처리 종료", description: "완료된 주문의 처리 기록을 조회할 수 있습니다.",
       label: "처리 이력 보기", href: "#admin-order-history" };
   } else if (isBankConfirmation && !hasPaymentAmountMismatch) {
-    generalAction = { title: "무통장입금 확인", description: "실제 입금 내역과 주문 금액을 대조해 주세요.",
+    generalAction = { title: "입금 확인 필요", description: "실제 입금 내역과 주문 금액을 대조해 주세요.",
       label: "입금 확인", href: "#admin-order-payment", status: "결제완료" };
   } else if (isGeneralPaymentReview) {
-    generalAction = { title: "결제 근거 확인", description: "결제 승인과 주문 반영 근거를 대조해 주세요.",
+    generalAction = { title: adminPaymentState.kind === "pg_pending" ? "결제 승인·반영 상태 확인 필요" : "결제 근거 확인", description: "결제 승인과 주문 반영 근거를 대조해 주세요.",
       label: "결제 정보 확인", href: "#admin-order-payment", tone: "warning" };
   } else if (fulfillmentComplete) {
-    generalAction = { title: "완료 기록 및 후속 요청 확인", description: "구매확정 및 후속 요청을 확인해 주세요.",
+    generalAction = { title: "구매확정·후속 요청 모니터링", description: "배송 또는 수령이 완료된 주문입니다.",
       label: "처리 이력 보기", href: "#admin-order-history" };
   } else if (!hasShippingInfoRegistered) {
     const registration = isVisitPickup ? "방문 수령 정보 등록" : shippingMethodLabel === "택배 배송" ? "운송장 등록" : "배송 정보 등록";
@@ -1345,25 +1358,25 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
   const linkedShippingEditable = showLinkedShippingAction && !fulfillmentComplete && !hasProgressException;
   const linkedShippingHref = linkedShippingEditable && linkedStringingAppId
     ? `/admin/applications/stringing/${linkedStringingAppId}/shipping-update` : null;
-  const isSettledDelivery = fulfillmentComplete && !hasProgressException && !showPaymentReview && !hasPaymentAmountMismatch;
-  const hasLinkedTargetBlock = showLinkedWorkflow && stageBlockedReason && !readOnly && !isSettledDelivery;
-  const needsAmountReview = hasPaymentAmountMismatch && !isOrderFulfillmentClosed && nextActionGuide.tone !== "urgent";
+  const hasLinkedTargetBlock = showLinkedWorkflow && stageBlockedReason && !fulfillmentComplete &&
+    !showPaymentReview && nextActionGuide.tone !== "urgent";
+  const needsAmountReview = hasPaymentAmountMismatch && nextActionGuide.tone !== "urgent";
   const v3ActionHref = needsAmountReview ? "#admin-order-payment"
-    : hasLinkedTargetBlock ? "#admin-order-linked" : isSettledDelivery ? "#admin-order-history" : nextActionHref;
+    : hasLinkedTargetBlock ? "#admin-order-linked" : nextActionHref;
   const v3ActionTitle = needsAmountReview ? "결제 금액 확인 필요"
-    : hasLinkedTargetBlock ? "연결 신청서 확인 필요" : isSettledDelivery ? "완료 내역 조회" : nextActionGuide.title;
+    : hasLinkedTargetBlock ? "연결 신청서 확인 필요" : nextActionGuide.title;
   const v3ActionLabel = needsAmountReview ? "결제 정보 확인" : hasLinkedTargetBlock ? "교체 작업 사양 보기"
-    : isSettledDelivery ? "완료 내역 보기" : nextActionGuide.actionLabel
-      ?? (needsStringingApplication ? "교체 작업 사양 보기" : "배송·수령 정보 보기");
+    : nextActionGuide.actionLabel ?? (fulfillmentComplete ? "처리 이력 보기"
+      : needsStringingApplication ? "교체 작업 사양 보기" : "배송·수령 정보 보기");
   const v3ActionPanel = (
-    <LinkedOrderWorkflowAction title={v3ActionTitle}
+    <LinkedOrderWorkflowAction title={v3ActionTitle} recordOnly={v3ActionHref === "#admin-order-history"}
       tone={nextActionGuide.tone === "urgent" ? "urgent"
         : nextActionGuide.tone === "warning" || needsAmountReview || hasLinkedTargetBlock ? "warning" : undefined}
       description={
         <>
           <p>{needsAmountReview ? "저장된 결제 금액과 주문 금액 구성을 대조해 주세요."
             : hasLinkedTargetBlock ? stageBlockedReason
-              : isSettledDelivery ? "배송 또는 수령 처리가 끝났습니다." : nextActionGuide.description}</p>
+              : nextActionGuide.description}</p>
           {hasNiceUnsettledAmountShortage && (
             <p className={adminTypography.warning}>NICE 미정산금액 부족으로 자동 카드취소가 거절되었습니다.</p>
           )}
@@ -2439,7 +2452,6 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
           </div>
           <div className={cn("min-w-0 sm:col-span-2", isLinkedStringingOrder && "col-span-2")}>{headerActions}</div>
       </header>
-      {readOnly && <p className={adminTypography.caption}>Portfolio Demo 조회 전용</p>}
 
       {showLinkedWorkflow ? (
           <LinkedFlowStageCard
@@ -2458,7 +2470,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
             shippingInfo={orderDetail.shippingInfo}
             isVisitPickup={isVisitPickup}
             readOnly={readOnly}
-            blockedReason={stageBlockedReason}
+            blockedReason={linkedWorkPending ? "연결 신청서 확인 필요" : stageBlockedReason}
             paymentBadge={paymentBadge}
             fallbackAction={v3ActionPanel}
             onSectionLink={handleSectionLink}
@@ -2524,7 +2536,7 @@ NICE 미정산금액 부족으로 자동취소가 실패했습니다.
               </strong>
             </p>
           </section>
-          <LinkedOrderWorkflowAction title={generalAction.title} tone={generalAction.tone} description={
+          <LinkedOrderWorkflowAction title={generalAction.title} recordOnly={generalAction.href === "#admin-order-history"} tone={generalAction.tone} description={
             <>
               <p>{generalAction.description}</p>
               {hasNiceUnsettledAmountShortage && (

@@ -646,34 +646,37 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
     title: "처리 이력 조회", detail: "대여 상태와 최근 처리 내역을 확인하세요.",
     label: "처리 이력 보기", target: "history",
   };
-  if (readOnly) {
-    nextAction = { ...nextAction, title: "읽기 전용 조회", detail: "대여 정보와 기록을 조회할 수 있습니다." };
-  } else if (pgCancelPending) {
+  const settledRental = ((isCanceledState || isReturned) &&
+    (lifecycle?.paymentState === "canceled" || lifecycle?.paymentState === "refunded")) ||
+    (isReturned && paymentVerified && (refundComplete || data.amount?.deposit === 0));
+  if (pgCancelPending) {
     nextAction = { title: "PG 취소 결과 확인", detail: "PG 취소와 내부 반영 결과를 확인하세요.",
       label: "결제·취소 결과 확인", target: "payment", section: "admin-rental-payment", warning: true };
   } else if (hasCancelRequested) {
     nextAction = { title: "취소 요청 확인", detail: "고객 요청과 환불 정보를 검토하세요.",
       label: "취소 요청 보기", target: "payment", section: "admin-rental-cancel", warning: true };
-  } else if (refundUncertain && !isCanceledState) {
+  } else if (refundUncertain || lifecycle?.rentalDepositRefundStatus === "checking") {
     nextAction = { title: "보증금 환불 결과 확인", detail: "저장된 처리 결과와 결제 대사 내역을 확인하세요.",
       label: "환불 결과 확인", target: "payment", section: "admin-rental-deposit", warning: true };
+  } else if (settledRental && (isCanceledState || !hasLinkedApplication || isStringingComplete)) {
+    nextAction = { ...nextAction, title: "처리 종료", detail: "대여와 보증금 처리 기록을 조회할 수 있습니다." };
   } else if (isCanceledState || paymentException || (!isBankTransfer && paymentWaiting)) {
-    nextAction = { title: "결제 근거 확인", detail: "결제 승인과 업무 반영 근거를 확인하세요.",
+    nextAction = { title: lifecycle?.paymentState === "partial_cancel" ? "부분취소 결과 확인 필요" : "결제 승인·반영 상태 확인 필요", detail: "결제 승인과 업무 반영 근거를 확인하세요.",
       label: "결제 정보 보기", target: "payment", section: "admin-rental-payment", warning: true };
   } else if (canConfirmPayment) {
-    nextAction = { title: "무통장입금 확인", detail: "입금 내역을 대조한 뒤 결제를 확정하세요.",
+    nextAction = { title: "입금 확인 필요", detail: "입금 내역을 대조한 뒤 결제를 확정하세요.",
       label: "입금 확인", action: "confirmPayment" };
-  } else if (normalizedStatus === "paid" && hasLinkedApplication && !isStringingComplete) {
+  } else if ((normalizedStatus === "paid" || isReturned) && hasLinkedApplication && !isStringingComplete) {
     nextAction = { title: "연결 교체 작업 확인", detail: "스트링 교체가 완료되면 라켓을 인도할 수 있습니다.",
       label: "연결 교체 작업 보기", target: "work", section: "admin-rental-linked", warning: true };
   } else if (canHandoff) {
     nextAction = !isVisitPickup && !hasOutboundTracking
       ? { title: "인도 운송장 등록", detail: "택배사와 운송장번호를 등록하세요.", label: "운송장 등록", href: shippingHref }
-      : { title: isVisitPickup ? "방문 인도 확인" : "고객 수령 확인",
+      : { title: "대여 인도 대기",
           detail: "실제 인도를 확인한 시점부터 대여 기간을 계산합니다.",
           label: isVisitPickup ? "방문 인도 확인 및 시작" : "수령 확인 및 대여 시작", action: "out" };
   } else if (canReturn) {
-    nextAction = { title: overdueLabel ? "연체 및 반납 확인" : "라켓 반납 확인",
+    nextAction = { title: overdueLabel ? "연체 · 반납 확인 필요" : "반납 확인 필요",
       detail: "라켓을 실제로 돌려받고 상태를 확인한 뒤 처리하세요.",
       label: "반납 처리", action: "return", warning: Boolean(overdueLabel) };
   } else if (canMarkRefund) {
@@ -683,6 +686,12 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
   } else if (isReturned && !refundComplete && data.amount?.deposit > 0) {
     nextAction = { title: "보증금 처리 조건 확인", detail: "결제 수단과 환불 근거를 확인하세요.",
       label: "보증금 정보 보기", target: "payment", section: "admin-rental-deposit", warning: true };
+  }
+  if (readOnly && (nextAction.action || nextAction.href)) {
+    const payment = nextAction.action === "confirmPayment" || nextAction.action === "refundMark";
+    nextAction = { title: nextAction.title, detail: nextAction.detail, warning: nextAction.warning,
+      label: payment ? "결제·보증금 정보 보기" : "인도·반납 정보 보기", target: payment ? "payment" : "work",
+      section: payment ? nextAction.action === "refundMark" ? "admin-rental-deposit" : "admin-rental-payment" : "admin-rental-shipping" };
   }
 
   const showTab = (target: RentalDetailTab, section?: string) => {
@@ -820,7 +829,7 @@ export default function AdminRentalDetailClient({ readOnly = false }: { readOnly
           <section className={cn("flex min-w-0 flex-col justify-between gap-4 border-t p-4 sm:p-6 admin-md:border-l admin-md:border-t-0",
             nextAction.warning ? "bg-warning/10" : "bg-primary/5")} aria-labelledby="rental-next-action">
             <div>
-              <p className={cn("text-xs font-semibold", nextAction.warning ? "text-foreground" : "text-primary")}>지금 할 일</p>
+              <p className={cn("text-xs font-semibold", nextAction.warning ? "text-foreground" : "text-primary")}>{nextAction.target === "history" ? "처리 기록" : "지금 할 일"}</p>
               <h2 id="rental-next-action" className="mt-1 text-xl font-bold tracking-tight">{nextAction.title}</h2>
               <p className="mt-2 text-sm text-muted-foreground">{nextAction.detail}</p>
             </div>

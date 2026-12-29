@@ -858,7 +858,7 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
                   .some((status) => status === "approved_pending_finalization" ||
                     status === "취소처리중" || getCommonOrderStatusLabel(status) === "취소처리중");
                 const urgentAction = needsCancelFinalization
-                  ? "주문 취소 후처리 필요"
+                  ? "결제 취소 후처리 확인 필요"
                   : cancelProcessing
                     ? "PG 취소 진행 상태 확인"
                     : hasCancelRequest
@@ -915,29 +915,36 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
                 let nextAction: string;
                 if (urgentAction) {
                   nextAction = urgentAction;
-                } else if (requiresPaymentCheck && lifecyclePaymentState === "checking") {
+                } else if (reversal === "partial_cancel" || lifecyclePaymentState === "partial_cancel") {
+                  nextAction = "부분취소 결과 확인 필요";
+                } else if (requiresPaymentCheck && (lifecyclePaymentState === "checking" || paymentState.kind === "pg_pending")) {
                   nextAction = "결제 승인·반영 상태 확인 필요";
-                } else if (isTerminal) {
-                  nextAction = "후속 조치 없음";
                 } else if (requiresPaymentCheck) {
                   nextAction = lifecyclePaymentState === "transfer"
                     ? "입금 확인 필요"
                     : lifecyclePaymentState === "failed"
                       ? "결제 실패 확인"
                       : paymentState.actionLabel ?? "결제 상태 확인 필요";
-                } else if (isOrderFulfillmentComplete) {
-                  nextAction = "구매확정/환불 요청 여부 모니터링";
+                } else if (isTerminal) {
+                  nextAction = isLinkedProductOrder && !isStringingWorkComplete && linkedStatusLabel !== "반송완료" &&
+                    reversal !== "canceled" && reversal !== "refunded" && !isCancelFinalizedOrderStatus(order.status)
+                    ? "연결 신청서 확인 필요" : "처리 종료";
+                } else if (isOrderFulfillmentComplete && !needsStringingApplication &&
+                  (!isLinkedProductOrder || isStringingWorkComplete || linkedStatusLabel === "반송완료")) {
+                  nextAction = "구매확정·후속 요청 모니터링";
                 } else if (needsStringingApplication) {
                   nextAction = "교체 신청서 접수 여부 확인";
                 } else if (missingTrackingAction) {
                   nextAction = missingTrackingAction;
                 } else if (isApplication || isLinkedProductOrder) {
-                  if (isShippingComplete) {
-                    nextAction = "신청 상세에서 반송 완료 기록 확인";
+                  if (linkedStatusLabel === "반송완료") {
+                    nextAction = "반송 완료 기록 조회";
                   } else if (isStringingWorkComplete) {
-                    nextAction = "신청 상세에서 배송·반송 또는 수령 상태 확인";
+                    nextAction = "반송·수령 준비";
                   } else if (applicationStatus === "작업 중") {
-                    nextAction = "신청 상세에서 교체 작업 완료 여부 확인";
+                    nextAction = "교체 작업 진행 중";
+                  } else if (applicationStatus === "접수완료" || applicationStatus === "작업 대기") {
+                    nextAction = "교체 작업 대기";
                   } else {
                     // 목록 응답의 운송장 정보로는 실제 입고나 방문 접수를 확정할 수 없다.
                     nextAction = "신청 상세에서 입고·방문 접수 및 작업 상태 확인";
@@ -1043,7 +1050,7 @@ export default function OrdersClient({ preset, readOnly }: { preset: OrdersPrese
                       {!isApplication && isLinkedProductOrder && linkedStatusLabel && (
                         <p className={adminTypography.tableSecondary}>교체 상태 · {linkedStatusLabel}</p>
                       )}
-                      {nextAction !== "후속 조치 없음" && nextAction !== statusLabel && (
+                      {nextAction !== statusLabel && nextAction !== linkedStatusLabel && (
                         <p className={cn(
                           adminTypography.tableSecondary,
                           "[overflow-wrap:anywhere]",

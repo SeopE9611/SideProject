@@ -76,7 +76,7 @@ const isRentalOut = (status?: string | null) => {
 
 const isAppWaiting = (status?: string | null) => {
   const s = String(status ?? "").toLowerCase();
-  return s.includes("검토") || s.includes("접수완료");
+  return s.includes("검토") || s.includes("접수완료") || s === "작업 대기";
 };
 const isAppWorking = (status?: string | null) => {
   const s = String(status ?? "").toLowerCase();
@@ -118,7 +118,7 @@ const isApplicationClosed = (status?: string | null) => {
 
 const isRentalClosed = (status?: string | null) => {
   const st = String(status ?? "").toLowerCase();
-  return st.includes("취소") || st === "canceled" || st === "cancelled";
+  return st.includes("취소") || st === "canceled" || st === "cancelled" || st === "환불완료" || st === "refunded";
 };
 
 const isCancelProcessingStatus = (status?: string | null) => {
@@ -178,8 +178,8 @@ function getEffectiveRefundAccountReady(item: OpsLikeItem) {
 }
 
 function isTerminalOpsItem(item: OpsLikeItem) {
-  if (isCancelProcessing(item)) return false;
-  if (item.kind === "rental" && (isCancelRequested(item) || needsRentalDepositFollowup(item))) return false;
+  if (isCancelProcessing(item) || isCancelRequested(item) || item.paymentNeedsCheck) return false;
+  if (item.kind === "rental" && needsRentalDepositFollowup(item)) return false;
   if (item.needsCancelFinalization) return false;
   const cancelStatus = getEffectiveCancelStatus(item);
   if (cancelStatus === "approved") return true;
@@ -201,13 +201,13 @@ function terminalGuide(item?: OpsLikeItem | null): NextActionGuide {
   if (item?.kind === "order" || item?.kind === "rental") {
     return {
       stage: "통합 운영 종료 단계",
-      nextAction: "대표 주문/대여가 종료되어 후속 조치 없음",
+      nextAction: "처리 종료",
     };
   }
 
   return {
     stage: item?.kind === "stringing_application" ? "신청 종료 단계" : "운영 종료 단계",
-    nextAction: "후속 조치 없음",
+    nextAction: "처리 종료",
   };
 }
 
@@ -215,11 +215,15 @@ function inferStandaloneOrderGuide(item: OpsLikeItem): NextActionGuide {
   const isVisitPickup = isVisitPickupItem(item);
 
   if (item.needsCancelFinalization) {
-    return { stage: "PG 결제취소 감지 주문", nextAction: "주문 취소 후처리 필요" };
+    return { stage: "PG 결제취소 감지 주문", nextAction: "결제 취소 후처리 확인 필요" };
   }
 
+  if (item.paymentNeedsCheck) {
+    return { stage: "주문 결제 확인 단계", nextAction: item.paymentStateKind === "bank_pending"
+      ? "입금 확인 필요" : "결제 승인·반영 상태 확인 필요" };
+  }
   if (isOrderClosed(item.statusLabel)) {
-    return { stage: "주문 종료 단계", nextAction: "후속 조치 없음" };
+    return { stage: "주문 종료 단계", nextAction: "처리 종료" };
   }
 
   // 구매확정은 배송완료 이후의 최종 확정 상태이므로
@@ -227,7 +231,7 @@ function inferStandaloneOrderGuide(item: OpsLikeItem): NextActionGuide {
   if (isOrderConfirmed(item.statusLabel)) {
     return {
       stage: isVisitPickup ? "방문 수령 확정 완료 단계" : "주문 확정 완료 단계",
-      nextAction: "후속 조치 없음",
+      nextAction: "처리 종료",
     };
   }
 
@@ -239,7 +243,7 @@ function inferStandaloneOrderGuide(item: OpsLikeItem): NextActionGuide {
   if (isOrderDelivered(item.statusLabel)) {
     return {
       stage: isVisitPickup ? "방문 수령 완료 단계" : "배송 완료 단계",
-      nextAction: "구매확정/환불 요청 여부 모니터링",
+      nextAction: "구매확정·후속 요청 모니터링",
     };
   }
 
@@ -294,7 +298,7 @@ export function inferNextActionForOperationItem(item: OpsLikeItem): NextActionGu
 
     return {
       stage: "패키지 활성화 완료 단계",
-      nextAction: "후속 조치 없음",
+      nextAction: "처리 종료",
     };
   }
 
@@ -310,7 +314,7 @@ export function inferNextActionForOperationItem(item: OpsLikeItem): NextActionGu
       return {
         stage: "대여 결제 확인 단계",
         nextAction: item.paymentNeedsCheck && item.paymentStateKind !== "pending"
-          ? "결제 승인 또는 업무 반영 확인 필요" : "대여 결제 확인 필요",
+          ? "결제 승인·반영 상태 확인 필요" : "대여 결제 확인 필요",
       };
     }
     if (item.workStageFacts?.rentalAwaitingHandoff ?? isRentalAwaitingHandoff(item.statusLabel)) {
@@ -334,7 +338,7 @@ export function inferNextActionForOperationItem(item: OpsLikeItem): NextActionGu
     if (isRentalOut(item.statusLabel)) {
       const dueSoon = isRentalDueSoon(item.rentalDueAt);
       if (dueSoon === false) {
-        return { stage: "대여 진행 단계", nextAction: "후속 조치 없음" };
+        return { stage: "대여 진행 단계", nextAction: "대여 진행 중" };
       }
       return {
         stage: dueSoon ? "반납 확인 단계" : "대여 일정 확인 단계",
@@ -355,17 +359,17 @@ export function inferNextActionForOperationItem(item: OpsLikeItem): NextActionGu
     if (isAppWaiting(item.statusLabel)) {
       return {
         stage: "신청서 접수/검토 단계",
-        nextAction: "교체 작업 시작 처리 필요",
+        nextAction: item.statusLabel?.includes("검토") ? "신청 접수 확인" : "교체 작업 대기",
       };
     }
     if (isAppWorking(item.statusLabel)) {
       return {
         stage: "작업 진행 단계",
-        nextAction: "작업 완료 후 교체 완료 처리 필요",
+        nextAction: "교체 작업 진행 중",
       };
     }
     if (isAppDone(item.statusLabel)) {
-      return { stage: "교체 완료 단계", nextAction: "후속 조치 없음" };
+      return { stage: "교체 완료 단계", nextAction: "처리 종료" };
     }
   }
 
@@ -403,9 +407,6 @@ export function inferNextActionForOperationGroup(items: OpsLikeItem[]): NextActi
   const rental = items.find((it) => it.kind === "rental");
   const app = items.find((it) => it.kind === "stringing_application");
 
-  if (order && isTerminalOpsItem(order)) {
-    return terminalGuide(order);
-  }
   const processingCancels = items.filter((it) => isCancelProcessing(it));
   if (processingCancels.length > 0) {
     return {
@@ -445,13 +446,13 @@ export function inferNextActionForOperationGroup(items: OpsLikeItem[]): NextActi
     if (isAppWaiting(app.statusLabel)) {
       return {
         stage: "통합 주문 · 교체 작업 접수 단계",
-        nextAction: "교체 작업 시작 처리 필요",
+        nextAction: app.statusLabel?.includes("검토") ? "신청 접수 확인" : "교체 작업 대기",
       };
     }
     if (isAppWorking(app.statusLabel)) {
       return {
         stage: "통합 주문 · 교체 작업 단계",
-        nextAction: "작업 완료 후 교체 완료 처리 필요",
+        nextAction: "교체 작업 진행 중",
       };
     }
   }
@@ -465,7 +466,7 @@ export function inferNextActionForOperationGroup(items: OpsLikeItem[]): NextActi
     if (isAppWaiting(app.statusLabel)) {
       return {
         stage: "대여+교체 · 교체 작업 접수 단계",
-        nextAction: "교체 작업 시작 처리 필요",
+        nextAction: app.statusLabel?.includes("검토") ? "신청 접수 확인" : "교체 작업 대기",
       };
     }
     if (!isAppDone(app.statusLabel)) {

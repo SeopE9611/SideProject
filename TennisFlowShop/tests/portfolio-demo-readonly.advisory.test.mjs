@@ -37,7 +37,9 @@ test("Demo 주문 상세은 서버 조회 전용 상태를 클라이언트에 �
 
   assert.ok(page.includes("readOnly={isPortfolioDemoReadOnly()}"));
   assert.ok(detail.includes("readOnly?: boolean"));
-  assert.ok(detail.includes("Portfolio Demo 조회 전용"));
+  assert.match(read("app/admin/layout.tsx"), /isDemoReadOnly \? [\s\S]*포트폴리오 데모 · 조회 전용/);
+  assert.ok(!detail.includes("Portfolio Demo 조회 전용"));
+  assert.ok(detail.includes("if (readOnly || !orderDetail || isSyncingNice) return"));
   assert.ok(detail.includes("readOnly={readOnly}"));
   assert.ok(detail.includes("!readOnly &&"));
 });
@@ -72,7 +74,7 @@ test("신청서 상세 조회는 배포 host에 고정된 public API URL 대신 
   assert.ok(!adminPage.includes("NEXT_PUBLIC_API_URL"));
   assert.ok(!mypage.includes("NEXT_PUBLIC_API_URL"));
   assert.ok(!detail.includes("baseUrl"));
-  assert.ok(detail.includes("`/api/applications/stringing/${applicationId}`"));
+  assert.ok(detail.includes('`${isAdmin ? "/api/admin" : "/api"}/applications/stringing/${applicationId}`'));
 });
 
 test("Demo의 연결 교체서비스 상세은 mutation UI와 메모 변경을 차단한다", () => {
@@ -85,8 +87,13 @@ test("Demo의 연결 교체서비스 상세은 mutation UI와 메모 변경을 �
   assert.ok(page.includes("readOnly={isPortfolioDemoReadOnly()}"));
   assert.ok(detail.includes("Portfolio Demo에서는 편집할 수 없습니다."));
   assert.ok(detail.includes('readOnly\n      ? "주문 진행 단계 보기"'));
-  assert.ok(detail.includes('readOnly ? "작업 상태" : "작업 상태 관리"'));
-  assert.ok(detail.includes("접수·작업·완성 라켓 배송/수령 상태를 조회합니다."));
+  const workflow = read("app/features/stringing-applications/components/AdminStringingWorkflow.tsx");
+  assert.match(detail, /const canChangeWork = !readOnly && isStandaloneApplication/);
+  assert.match(detail, /pendingBankAmount=\{readOnly \? null : data\.pendingBankAmount\}/);
+  assert.ok(detail.includes("canChange={canChangeWork}"));
+  assert.ok(workflow.includes("!!next && canChange && nextActionAllowed"));
+  assert.ok(workflow.includes("!canChange || (target !=="));
+  assert.ok(!detail.includes("Demo에서는 처리 이력을 조회할 수 있습니다."));
   assert.ok(detail.includes("{isAdmin && !readOnly && ("));
   assert.ok(detail.includes("readOnly={readOnly}"));
   assert.ok(notes.includes("readOnly?: boolean"));
@@ -97,14 +104,11 @@ test("교체서비스 데이터 출처 Badge는 관리자 상세 헤더에만 �
   const detail = read(
     "app/features/stringing-applications/components/StringingApplicationDetailClient.tsx",
   );
-  const customerHero = detail.slice(
-    detail.indexOf("{!isAdmin && ("),
-    detail.indexOf("<StringingDetailShell isAdmin={isAdmin}>"),
-  );
-  const adminHeader = detail.slice(
-    detail.indexOf("<AdminPageHeader"),
-    detail.indexOf("<Button", detail.indexOf("<AdminPageHeader")),
-  );
+  const customerHero = detail.slice(detail.indexOf("{isAdmin ? adminDetail : ("), detail.indexOf("</StringingDetailShell>"));
+  const admin = detail.slice(detail.indexOf("const adminDetail = isAdmin ? ("), detail.indexOf("{isAdmin ? adminDetail : ("));
+  const adminHeader = admin.slice(admin.indexOf("<header"), admin.indexOf("</header>"));
+  assert.ok(customerHero.includes("<StringingDetailShell"));
+  assert.equal(detail.match(/<PortfolioDemoDataBadge /g)?.length, 1);
 
   assert.ok(
     detail.includes(
@@ -115,6 +119,6 @@ test("교체서비스 데이터 출처 Badge는 관리자 상세 헤더에만 �
   assert.ok(
     adminHeader.includes("<PortfolioDemoDataBadge kind={data.portfolioDemoDataKind} />"),
   );
-  assert.ok(adminHeader.includes("<ApplicationStatusBadge status={data.status} />"));
-  assert.ok(adminHeader.includes("variant={paymentStatusBadgeSpec.variant}"));
+  assert.ok(admin.includes("<AdminStringingWorkflow applicationId={data.id} status={data.status} statusLabel={adminWorkStatus}"));
+  assert.ok(admin.includes("paymentBadge={<Badge variant={getPaymentStatusBadgeSpec(adminPaymentStatusLabel).variant}"));
 });

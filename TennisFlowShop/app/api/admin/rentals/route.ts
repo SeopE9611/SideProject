@@ -155,7 +155,7 @@ function getRentalWork(doc: Document, now: Date, stringingStatus: string | null,
   const nextAction = cancel ? "취소 요청 확인"
     : refundState === "checking" ? "보증금 환불 처리 결과 확인"
     : payment ? paymentReview ? "결제·PG 처리 결과 확인" : "결제 확인 필요"
-    : canceled ? "후속 조치 없음"
+    : canceled ? "처리 종료"
     : linkConflict ? "연결 신청서 불일치 확인 필요"
     : stringingBlocked ? !stringingStatus ? "연결 신청서 확인 필요"
       : out || returned ? "교체 작업 상태 확인 필요" : "교체 작업 완료 필요"
@@ -165,6 +165,7 @@ function getRentalWork(doc: Document, now: Date, stringingStatus: string | null,
     : handover ? normalizeServicePickupMethod(doc.servicePickupMethod) === "SHOP_VISIT" ? "방문 수령 처리 필요"
       : normalizeShippingSide(doc.shipping?.outbound)?.trackingNumber ? "고객 수령 확인 필요" : "인도 운송장 등록 필요"
     : status === "paid" && !paid ? "결제 근거 확인 필요"
+    : returned && paid && (refundState === "completed" || doc.amount?.deposit === 0) ? "처리 종료"
     : "후속 조치 없음";
 
   return { lifecycle, awaitingHandover, matches: { payment, handover, out, overdue, deposit, cancel }, work: { nextAction, attention, depositLabel, depositActionLabel } };
