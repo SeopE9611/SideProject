@@ -512,6 +512,8 @@ function matchesOfflineFilter(filter, doc) {
     if (path === "$and") return expected.every((condition) => matchesOfflineFilter(condition, doc));
     if (path === "$or") return expected.some((condition) => matchesOfflineFilter(condition, doc));
     const actual = pathValue(doc, path);
+    if (expected === null) return actual == null;
+    if (Object.prototype.toString.call(expected) === "[object RegExp]") return typeof actual === "string" && expected.test(actual);
     if (expected && typeof expected === "object") {
       return Object.entries(expected).every(([operator, value]) => {
         if (operator === "$ne") return actual !== value;
@@ -701,4 +703,79 @@ test("실시간 리포트와 CSV는 환불만 있는 오프라인 월의 음수 
   assert.equal(report.series.length, 0);
   const csv = load("app/api/admin/reports/revenue/_lib/revenueReportCsv.ts");
   assert.match(csv.buildRevenueReportCsv(report), /오프라인 순매출,-30000,,/);
+});
+
+const work = load("app/admin/offline/_components/offlineWork.ts", { "@/lib/date/kst": offlineDate }, { URLSearchParams });
+
+test("오프라인 업무 조회는 페이지와 무관하게 공통 조건으로 집계하고 같은 조건으로 목록을 좁힌다", async () => {
+  const base = { occurredAt: oldWorkDay, kind: "stringing", status: "completed",
+    customerSnapshot: { name: "가상고객", phone: "010-0000-0000" }, payment: { status: "pending", method: "cash" } };
+  const rows = [
+    ...Array.from({ length: 21 }, () => base),
+    { ...base, status: "in_progress" }, { ...base, status: "received", payment: { status: "paid" } },
+    { ...base, status: "picked_up" }, { ...base, status: "canceled" }, { ...base, payment: { status: "refunded" } },
+    { ...base, kind: "package_sale" }, { ...base, kind: "etc" }, { ...base, kind: "etc", privatePaymentId: "excluded" },
+  ].map((row, i) => ({ ...row, _id: String(i) }));
+  const select = filter => rows.filter(row => matchesOfflineFilter(filter, row));
+  const db = { collection(name) {
+    assert.equal(name, "offline_service_records");
+    return {
+      countDocuments: async filter => select(filter).length,
+      find(filter) {
+        let result = select(filter);
+        return {
+          sort() { return this; },
+          skip(n) { result = result.slice(n); return this; },
+          limit(n) { result = result.slice(0, n); return this; },
+          toArray: async () => result,
+        };
+      },
+    };
+  } };
+  const { GET } = load("app/api/admin/offline/records/route.ts", {
+    "next/server": { NextResponse: { json: value => value } }, mongodb: { ObjectId },
+    "@/lib/admin.guard": { requireAdmin: async () => ({ ok: true, admin: { role: "admin" }, db }) },
+    "@/lib/admin/roles": { isSuperAdminRole: () => false }, "@/lib/date/kst": offlineDate,
+    "@/lib/offline/normalizers": load("lib/offline/normalizers.ts"), "@/lib/offline/payment-accounting": offlineAccounting,
+    "@/lib/audit": {}, "@/lib/admin/verifyAdminCsrf": {}, "@/lib/admin/appendAdminAudit": {}, "@/lib/offline/validators": {},
+  });
+  const list = query => GET(new Request("https://fixture.invalid/records?includeTasks=1&" + query));
+  const all = await list("");
+  assert.equal(all.items.length, 20);
+  assert.equal(all.total, 29);
+  const counts = { waiting: 21, received: 1, in_progress: 1, unpaid: 25 };
+  for (const [key, count] of Object.entries(counts)) {
+    const result = await list("task=" + key);
+    assert.equal(result.total, count);
+    assert.deepEqual({ ...result.taskCounts }, counts);
+    assert.ok(result.items.every(row => row.customerPhoneMasked === "010-****-0000"));
+  }
+  assert.equal((await list("task=waiting&page=2")).items.length, 1);
+  assert.equal((await list("quick=paid")).total, 1);
+  assert.equal((await list("quick=package_sale")).total, 1);
+  assert.equal((await list("name=가상&phone=01000000000&from=2026-10-01&to=2026-10-01&kind=stringing&status=in_progress&paymentMethod=cash&task=unpaid")).total, 1);
+  assert.equal((await list("name=미일치")).total, 0);
+  assert.equal((await list("phone=9999")).total, 0);
+});
+
+test("오프라인 업무 URL은 공개 조건만 복원하고 다음 작업은 결제와 수령을 분리한다", () => {
+  const filters = { from: "2026-10-01", to: "", kind: "stringing", status: "completed", paymentMethod: "cash", paymentStatus: "" };
+  const query = work.offlineQuery("unpaid", 2, { ...filters, name: "가상", phone: "0000" });
+  assert.doesNotMatch(query, /name|phone|0000/);
+  const state = work.readOfflineQuery(new URLSearchParams(query));
+  assert.equal(state.page, 2);
+  assert.equal(state.view, "unpaid");
+  assert.deepEqual({ ...state.filters }, { ...filters, name: "", phone: "" });
+  const action = (status, payment, fields) => work.nextWork({ kind: "stringing", status, payment: { status: payment }, ...fields });
+  assert.equal(action("received", "pending").status, "in_progress");
+  assert.equal(action("in_progress", "pending").status, "completed");
+  assert.equal(action("completed", "pending").payment, true);
+  assert.equal(action("completed", "paid").status, "picked_up");
+  assert.equal(action("picked_up", "pending").payment, true);
+  assert.equal(action("completed", "paid", { kind: "etc" }).status, undefined);
+  assert.equal(action("received", "paid", { packageUsage: { passId: "pass" } }).label, "보정 확인");
+  assert.equal(action("completed", "pending", { paymentExcluded: true }).payment, undefined);
+  for (const result of [action("picked_up", "paid"), action("canceled", "pending"), action("completed", "refunded")]) {
+    assert.equal(result.label, "기록 보기");
+  }
 });

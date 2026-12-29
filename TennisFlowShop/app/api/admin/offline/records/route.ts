@@ -8,7 +8,7 @@ import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
 import { appendAdminAudit } from "@/lib/admin/appendAdminAudit";
 import { offlineRecordCreateSchema } from "@/lib/offline/validators";
 import { maskPhone, normalizePhone } from "@/lib/offline/normalizers";
-import { parseKstYmdBoundary } from "@/lib/date/kst";
+import { getKstTodayRange, parseKstYmdBoundary } from "@/lib/date/kst";
 
 const KIND_VALUES = ["stringing", "package_sale", "etc"] as const;
 const STATUS_VALUES = ["received", "in_progress", "completed", "picked_up", "canceled"] as const;
@@ -127,6 +127,7 @@ function serializeRecord(d: Record<string, any>) {
         typeof d.points?.deductRevertReason === "string" ? d.points.deductRevertReason : null,
     },
     packageUsage: {
+      reverted: Boolean(d.packageUsage?.revertedAt),
       passId: d.packageUsage?.passId ? String(d.packageUsage.passId) : null,
       usedCount: typeof d.packageUsage?.usedCount === "number" ? d.packageUsage.usedCount : null,
       consumptionId: d.packageUsage?.consumptionId ? String(d.packageUsage.consumptionId) : null,
@@ -198,6 +199,41 @@ export async function GET(req: Request) {
   if (paymentStatus.filter) and.push({ "payment.status": paymentStatus.filter });
   if (paymentMethod.filter) and.push({ "payment.method": paymentMethod.filter });
 
+  // 상세 필터는 공통 모수에 적용하고 선택한 업무 조건은 목록에만 더한다.
+  const active = { "payment.status": { $ne: "refunded" }, "privatePaymentSync.paymentStatus": { $ne: "결제취소" } };
+  const tasks = {
+    received: { ...active, status: "received" },
+    in_progress: { ...active, status: "in_progress" },
+    waiting: { ...active, status: "completed", kind: "stringing" },
+    unpaid: {
+      status: { $ne: "canceled" }, "payment.status": "pending",
+      source: { $ne: "private_payment" }, revenueExcluded: { $ne: true },
+      privatePaymentId: { $exists: false }, privatePaymentSync: null, paymentAccounting: null,
+    },
+  };
+  const task = url.searchParams.get("task");
+  if (task && !Object.hasOwn(tasks, task)) {
+    return NextResponse.json({ message: "invalid task" }, { status: 400 });
+  }
+  const collection = guard.db.collection("offline_service_records");
+  const withTask = (key: keyof typeof tasks) => ({ $and: [...and, tasks[key]] });
+  const taskCounts = url.searchParams.get("includeTasks") === "1"
+    ? Object.fromEntries(await Promise.all((Object.keys(tasks) as (keyof typeof tasks)[]).map(
+        async key => [key, await collection.countDocuments(withTask(key))] as const,
+      )))
+    : undefined;
+  if (task) and.push(tasks[task as keyof typeof tasks]);
+  switch (url.searchParams.get("quick")) {
+    case "picked_up": and.push({ status: "picked_up" }); break;
+    case "paid": and.push({ "payment.status": "paid" }); break;
+    case "package_sale": and.push({ kind: "package_sale" }); break;
+    case "today": {
+      const today = getKstTodayRange();
+      const range = { $gte: parseDateBoundary(today.from, "from"), $lte: parseDateBoundary(today.to, "to") };
+      and.push({ $or: [{ occurredAt: range }, { occurredAt: null, createdAt: range }] });
+      break;
+    }
+  }
   const filter = and.length ? { $and: and } : {};
   const projection = {
     offlineCustomerId: 1,
@@ -218,7 +254,8 @@ export async function GET(req: Request) {
     revenueExcluded: 1,
     privatePaymentSync: 1,
   };
-  const total = await guard.db.collection("offline_service_records").countDocuments(filter);
+  const total = task && taskCounts && !url.searchParams.get("quick")
+    ? taskCounts[task] : await collection.countDocuments(filter);
   const items = await guard.db
     .collection("offline_service_records")
     .find(filter, { projection })
@@ -229,6 +266,7 @@ export async function GET(req: Request) {
 
   return NextResponse.json({
     items: items.map(serializeRecord),
+    taskCounts,
     canCorrectPayment: isSuperAdminRole(guard.admin.role),
     page,
     limit,
