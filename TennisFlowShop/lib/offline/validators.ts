@@ -105,6 +105,8 @@ export const offlineRecordCreateSchema = z.object({
 
 export const offlineRecordPatchSchema = z
   .object({
+    expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1),
+    mode: z.enum(["advance", "edit"]),
     userId: z.string().optional().nullable(),
     kind: z.enum(["stringing", "package_sale", "etc"]).optional(),
     occurredAt: dateInputSchema.optional(),

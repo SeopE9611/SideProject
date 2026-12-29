@@ -284,6 +284,7 @@ export async function POST(req: Request, ctx: Ctx) {
             privatePaymentId: _id,
           },
           {
+            $inc: { workRevision: 1 },
             $set: {
               privatePaymentSync: {
                 paymentStatus: "결제취소",

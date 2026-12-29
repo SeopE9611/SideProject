@@ -166,6 +166,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           ],
         },
         {
+          $inc: { workRevision: 1 },
           $set: {
             "packageUsage.reverted": true,
             "packageUsage.revertedAt": now,

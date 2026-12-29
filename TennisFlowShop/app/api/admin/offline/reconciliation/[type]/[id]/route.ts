@@ -55,6 +55,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ type: string;
     const result = await guard.db.collection("offline_service_records").updateOne(
       { _id },
       {
+        $inc: { workRevision: 1 },
         $set: {
           "packageUsage.reconcileStatus": status,
           "packageUsage.reconcileNote": note,

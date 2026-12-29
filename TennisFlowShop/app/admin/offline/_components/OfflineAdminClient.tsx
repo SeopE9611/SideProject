@@ -4,10 +4,11 @@ import OfflineRecordPaymentEditor from "./OfflineRecordPaymentEditor";
 import AdminConfirmDialog from "@/components/admin/AdminConfirmDialog";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useSearchParams } from "next/navigation";
-import { showSuccessToast } from "@/lib/toast";
+import { nextWork, workConflict } from "@/lib/offline/work";
+import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import {
   kinds as KIND_LABELS, statuses as RECORD_STATUS_LABELS, payments as PAYMENT_STATUS_LABELS,
-  methods as PAYMENT_METHOD_LABELS, tasks, views, nextWork, offlineQuery, readOfflineQuery, type View,
+  methods as PAYMENT_METHOD_LABELS, tasks, views, offlineQuery, readOfflineQuery, type View,
 } from "./offlineWork";
 import { adminTypography } from "@/components/admin/admin-typography";
 import { AdminSemanticBadge as Badge } from "@/components/admin/AdminSemanticBadge";
@@ -18,7 +19,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { FormattedNumberInput } from "@/components/ui/formatted-number-input";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { adminMutator } from "@/lib/admin/adminFetcher";
+import { AdminFetchError, adminMutator } from "@/lib/admin/adminFetcher";
 import {
   getKstMonthRange,
   getKstTodayRange,
@@ -399,6 +400,7 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
   const [recordsMessage, setRecordsMessage] = useState<string | null>(null);
   const [recordsMessageType, setRecordsMessageType] = useState<"success" | "error" | null>(null);
   const [editMessage, setEditMessage] = useState<string | null>(null);
+  const workAttempt = useRef<{ key: string; body: string } | null>(null);
   const [isEditingSubmit, setIsEditingSubmit] = useState(false);
 
   const [showFilters, setShowFilters] = useState(false);
@@ -622,24 +624,27 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
     (trigger.current?.isConnected ? trigger.current : document.getElementById("offline-records-heading"))?.focus();
   }
 
+  function refreshConflict(error: AdminFetchError) {
+    const conflict = (error.payload as { code?: string } | undefined)?.code === workConflict.code;
+    const message = error.status === 404 ? "작업 기록을 찾을 수 없습니다. 목록을 다시 확인해 주세요."
+      : conflict ? workConflict.message + " 입력은 유지됩니다. 패널을 닫고 최신 기록을 다시 열어 주세요."
+      : error.message;
+    setEditMessage(message);
+    showErrorToast(message);
+    void mutateRecords();
+    void mutateSummary();
+  }
+
   async function saveChanges(advance: boolean) {
     if (readOnly || !editingRecord || busy || paymentDraft || (advance && !action?.status)) return;
     setIsEditingSubmit(true);
     setEditMessage(null);
     try {
-      // PATCH에 버전 조건이 없어 먼저 목록을 갱신한다. 일반 진행은 상태만 전송한다.
-      const fresh = await authenticatedSWRFetcher(recordsKey) as typeof records;
-      const current = fresh?.items.find(item => item.id === editingRecord.id);
-      if (!current || current.updatedAt !== editingRecord.updatedAt || current.status !== editingRecord.status ||
-        (advance && nextWork(current).status !== action?.status)) {
-        void mutateRecords();
-        setEditMessage("기록이 변경되었거나 현재 목록에서 사라졌습니다. 다시 열어 확인해 주세요.");
-        return;
-      }
-      await adminMutator(`/api/admin/offline/records/${editingRecord.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(advance ? { status: action?.status } : {
+      // 목록에서 제외된 경우에도 단건 PATCH가 원래 확인한 버전을 원자적으로 검증한다.
+      const body = JSON.stringify({
+        expectedRevision: editingRecord.workRevision,
+        mode: advance ? "advance" : "edit",
+        ...(advance ? { status: action?.status } : {
           kind: editForm.kind,
           occurredAt: editForm.occurredAt && editForm.occurredAt !== originalEdit.occurredAt
             ? parseKstYmdBoundary(editForm.occurredAt, "from")?.toISOString()
@@ -692,6 +697,14 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
           memo: editForm.memo,
         }),
       });
+      const key = workAttempt.current?.body === body ? workAttempt.current.key : crypto.randomUUID();
+      workAttempt.current = { body, key };
+      await adminMutator(`/api/admin/offline/records/${editingRecord.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+        body,
+      });
+      workAttempt.current = null;
       dirty.current = false;
       setEditingRecord(null);
       setCorrection(false);
@@ -699,7 +712,11 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
       void mutateRecords();
       void mutateSummary();
     } catch (error) {
-      setEditMessage(error instanceof Error ? error.message : "수정 저장에 실패했습니다.");
+      if (error instanceof AdminFetchError && (error.status === 409 || error.status === 404)) {
+        refreshConflict(error);
+      } else {
+        setEditMessage(error instanceof Error ? error.message : "수정 저장에 실패했습니다.");
+      }
     } finally {
       setIsEditingSubmit(false);
     }
@@ -971,6 +988,7 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
               trigger.current = event.currentTarget;
               dirty.current = false;
               const existingLines = Array.isArray(r.lines) && r.lines.length > 0 ? r.lines : [{}];
+              workAttempt.current = null;
               setEditingRecord(r);
               const draft = {
                 kind: r.kind ?? "stringing",
@@ -1229,7 +1247,7 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
         )}
       </div>
       <Sheet open={creating} onOpenChange={open => { if (!open) closePanel(); }}>
-        <SheetContent className={sheetClass} aria-labelledby="offline-create-title" onCloseAutoFocus={restoreTrigger}>
+        <SheetContent hasOwnTitle className={sheetClass} aria-labelledby="offline-create-title" onCloseAutoFocus={restoreTrigger}>
           <SheetTitle id="offline-create-title" className="pr-12">{readOnly ? "고객 찾기" : "새 작업 등록"}</SheetTitle>
           <SheetDescription>{readOnly ? "조회 전용" : selected ? "2　작업 입력" : "1　고객 선택"}</SheetDescription>
           <fieldset disabled={busy} className="mt-4 min-w-0 space-y-4" onChangeCapture={() => { if (selected || isCustomerRegistrationOpen) dirty.current = true; }}>
@@ -2065,7 +2083,7 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
         </SheetContent>
       </Sheet>
       <Sheet open={Boolean(editingRecord)} onOpenChange={open => { if (!open) closePanel(); }}>
-        <SheetContent className={sheetClass} aria-labelledby="offline-detail-title" onCloseAutoFocus={restoreTrigger}>
+        <SheetContent hasOwnTitle className={sheetClass} aria-labelledby="offline-detail-title" onCloseAutoFocus={restoreTrigger}>
           <SheetTitle id="offline-detail-title">작업 상세</SheetTitle>
           <SheetDescription>{editingRecord?.customerName} · {editingRecord?.customerPhoneMasked} · {reception(editingRecord?.occurredAt)}</SheetDescription>
           {editingRecord && action && <div className="mt-4 space-y-5">
@@ -2110,22 +2128,22 @@ export default function OfflineAdminClient({ readOnly }: { readOnly: boolean }) 
                 disabled={readOnly || isEditingSubmit || correction}
                 onBusyChange={setMoneyBusy}
                 onDraftChange={setPaymentDraft}
+                onConflict={refreshConflict}
                 onSaved={(result) => {
+                  // 과거 결제 요청 재생 시 중간 작업 변경을 확인한 것으로 간주하지 않는다.
+                  if (result.workRevision !== editingRecord.workRevision + 1) {
+                    setEditMessage("기존 결제 요청이 처리되어 있습니다. 최신 작업을 다시 열어 주세요.");
+                    void mutateRecords();
+                    void mutateSummary();
+                    return;
+                  }
+                  setEditMessage(null);
                   setEditingRecord({ ...editingRecord, ...result });
                   setEditForm((value) => ({ ...value, paymentStatus: result.payment.status, paymentMethod: result.payment.method, paymentAmount: result.payment.amount }));
                   dirty.current = false;
                   setOriginalEdit({ ...originalEdit, paymentStatus: result.payment.status,
                     paymentMethod: result.payment.method, paymentAmount: result.payment.amount });
-                  void mutateRecords().then(data => {
-                    const updated = data?.items.find(item => item.id === editingRecord.id);
-                    if (updated && updated.status === editingRecord.status &&
-                      updated.memo === editingRecord.memo && updated.kind === editingRecord.kind &&
-                      updated.occurredAt === editingRecord.occurredAt &&
-                      JSON.stringify(updated.lines) === JSON.stringify(editingRecord.lines)) {
-                      setEditingRecord((previous: typeof editingRecord) => previous === null || previous.id !== updated.id
-                        ? previous : updated);
-                    }
-                  });
+                  void mutateRecords();
                   void mutateSummary();
                 }}
               />

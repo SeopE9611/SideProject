@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { isDeepStrictEqual } from "node:util";
 import { MongoClient, ObjectId } from "mongodb";
 import ts from "typescript";
 import { z } from "zod";
@@ -95,6 +96,9 @@ function modules(db) {
   });
   const offlinePackage = load("app/api/admin/offline/_lib/packageOrderOffline.ts");
   const common = {
+    "node:util": { isDeepStrictEqual },
+    "node:crypto": { createHash },
+    "@/lib/offline/work": load("lib/offline/work.ts"),
     mongodb: { ObjectId },
     "next/server": { NextResponse: Response },
     "@/lib/admin.guard": { requireAdmin: async () => ({ ok: true, db, admin: { _id: actor, role: "superadmin" } }) },
@@ -241,20 +245,21 @@ async function exerciseWrites(db, api, state, customer, commandErrors) {
   const records = db.collection("offline_service_records");
   const customers = db.collection("offline_customers");
   const audits = db.collection("audits");
-  const call = (handler, id, body, name) => handler(
+  const call = (handler, id, body, name, workRevision) => handler(
     new Request("https://integration.invalid/offline", {
       method: handler === api.patch ? "PATCH" : handler === api.remove ? "DELETE" : "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": `${runId}:${name}` },
+      headers: { "Content-Type": "application/json", "Idempotency-Key": `${runId}:${name}`,
+        ...(workRevision === undefined ? {} : { "X-Offline-Work-Revision": String(workRevision) }) },
       body: JSON.stringify(body),
     }),
     { params: Promise.resolve({ id: String(id) }) },
   );
-  const money = (id, body, key) => call(api.money, id, body, key);
+  const money = (id, body, key, workRevision = 0) => call(api.money, id, body, key, workRevision);
   const id = await seed(db, "offline_service_records", record(customer));
   assert.equal((await money(id, confirm, "confirm")).status, 200);
   assert.equal((await money(id, confirm, "confirm")).status, 200);
   assert.equal((await money(id, { ...confirm, amount: 1 }, "confirm")).status, 409);
-  assert.equal((await call(api.patch, id, { payment: { amount: 1 } }, "patch")).status, 409);
+  assert.equal((await call(api.patch, id, { expectedRevision: 1, mode: "edit", payment: { amount: 1 } }, "patch")).status, 409);
   assert.equal((await call(api.remove, id, { ids: [String(id)] }, "delete")).status, 409);
 
   const sessions = new Set();
@@ -270,7 +275,7 @@ async function exerciseWrites(db, api, state, customer, commandErrors) {
   const beforeConflict = commandErrors(112);
   let outcomes;
   try {
-    outcomes = await Promise.allSettled([money(id, refund, "refund-a"), money(id, refund, "refund-b")]);
+    outcomes = await Promise.allSettled([money(id, refund, "refund-a", 1), money(id, refund, "refund-b", 1)]);
   } finally {
     clearTimeout(timer);
     state.waitForRace = undefined;
@@ -279,7 +284,7 @@ async function exerciseWrites(db, api, state, customer, commandErrors) {
   assert.ok(outcomes.every((result) => result.status === "fulfilled"));
   assert.deepEqual(outcomes.map((result) => result.value.status).sort(), [200, 409]);
   assert.ok(commandErrors(112) > beforeConflict);
-  assert.equal((await money(id, refund, "stale")).status, 409);
+  assert.equal((await money(id, refund, "stale", 1)).status, 409);
   assert.equal((await money(id, confirm, "confirm")).status, 200);
   const saved = await records.findOne({ _id: id, ...marker });
   assert.equal(saved.payment.status, "refunded");

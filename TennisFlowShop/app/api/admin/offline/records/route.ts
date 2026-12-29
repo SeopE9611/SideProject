@@ -69,6 +69,7 @@ function formatLineSummary(
 function serializeRecord(d: Record<string, any>) {
   return {
     id: String(d._id),
+    workRevision: d.workRevision === undefined ? 0 : d.workRevision,
     offlineCustomerId: d.offlineCustomerId ? String(d.offlineCustomerId) : null,
     occurredAt:
       d.occurredAt instanceof Date
@@ -242,6 +243,7 @@ export async function GET(req: Request) {
     occurredAt: 1,
     createdAt: 1,
     updatedAt: 1,
+    workRevision: 1,
     status: 1,
     payment: 1,
     paymentAccounting: 1,
@@ -345,6 +347,7 @@ export async function POST(req: Request) {
           email: customer.email || null,
         },
         source: "offline_admin",
+        workRevision: 0,
         idempotencyKey,
         occurredAt: parsed.data.occurredAt ? new Date(parsed.data.occurredAt) : now,
         payment: {

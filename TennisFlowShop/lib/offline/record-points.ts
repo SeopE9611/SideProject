@@ -244,7 +244,7 @@ export async function handleOfflineRecordPoints(
               { "points.deductTxId": "" },
             ],
     },
-    { $set: { ...pointSet, updatedAt: now, updatedBy: admin._id } },
+    { $inc: { workRevision: 1 }, $set: { ...pointSet, updatedAt: now, updatedBy: admin._id } },
   );
 
   if (updateResult.matchedCount === 0) {
@@ -492,7 +492,7 @@ export async function handleOfflineRecordPointRevert(
             ],
           }),
     },
-    { $set: { ...pointSet, updatedAt: now, updatedBy: admin._id } },
+    { $inc: { workRevision: 1 }, $set: { ...pointSet, updatedAt: now, updatedBy: admin._id } },
   );
 
   if (updateResult.matchedCount === 0) {

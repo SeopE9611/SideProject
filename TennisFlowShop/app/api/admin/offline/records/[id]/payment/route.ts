@@ -1,3 +1,4 @@
+import { workConflict, workRevisionFilter } from "@/lib/offline/work";
 import { createHash } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
@@ -22,6 +23,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (!key || key.length > 200 || !parsed.success) {
     return NextResponse.json({ message: "요청 키와 금액, 날짜, 사유를 확인해 주세요." }, { status: 400 });
   }
+  const rawRevision = req.headers.get("X-Offline-Work-Revision");
+  const expectedRevision = rawRevision && /^(0|[1-9]\d*)$/.test(rawRevision) ? Number(rawRevision) : NaN;
   const action = parsed.data;
   if (action.action === "correct" && !isSuperAdminRole(guard.admin.role)) {
     return NextResponse.json({ message: "금전 정보 정정은 최고 관리자만 할 수 있습니다." }, { status: 403 });
@@ -47,6 +50,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         return record;
       }
 
+      // 결제 멱등성 재생을 먼저 처리하고, 신규 요청은 처음 확인한 작업 버전도 검사한다.
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision >= Number.MAX_SAFE_INTEGER) return "invalid" as const;
+      if ((record.workRevision === undefined ? 0 : record.workRevision) !== expectedRevision) return "conflict" as const;
       const next = changeOfflinePayment(record, action, key, String(guard.admin._id), now);
       const delta = (next.payment.status === "paid" ? next.payment.amount : 0) -
         (record.payment?.status === "paid" ? Number(record.payment.amount ?? 0) : 0);
@@ -54,11 +60,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         ? { "paymentAccounting.revision": action.revision }
         : { paymentAccounting: { $exists: false } };
       const updated = await records.findOneAndUpdate(
-        { _id, ...revision },
-        { $set: { payment: next.payment, paymentAccounting: next.accounting, updatedAt: now, updatedBy: guard.admin._id } },
+        { _id, ...revision, ...workRevisionFilter(expectedRevision) },
+        { $inc: { workRevision: 1 }, $set: { payment: next.payment, paymentAccounting: next.accounting, updatedAt: now, updatedBy: guard.admin._id } },
         { session, returnDocument: "after" },
       );
-      if (!updated) throw new OfflinePaymentConflict("기록이 변경됐습니다. 다시 확인해 주세요.");
+      if (!updated) return await records.findOne({ _id }, { session }) ? "conflict" as const : null;
       if (delta !== 0) {
         if (!record.offlineCustomerId) throw new OfflinePaymentConflict("연결된 고객을 확인할 수 없습니다.");
         const customer = await guard.db.collection("offline_customers").updateOne(
@@ -84,8 +90,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       }, req, session);
       return updated;
     });
+    if (result === "invalid") return NextResponse.json({ message: "작업 버전을 확인해 주세요." }, { status: 400 });
+    if (result === "conflict") return NextResponse.json(workConflict, { status: 409 });
     if (!result) return NextResponse.json({ message: "작업 기록을 찾을 수 없습니다." }, { status: 404 });
-    return NextResponse.json({ item: { payment: result.payment, paymentAccounting: result.paymentAccounting } });
+    return NextResponse.json({ item: { workRevision: result.workRevision ?? 0, payment: result.payment, paymentAccounting: result.paymentAccounting } });
   } catch (error) {
     if (error instanceof OfflinePaymentConflict) return NextResponse.json({ message: error.message }, { status: 409 });
     return NextResponse.json({ message: "금전 정보를 저장하지 못했습니다. 같은 요청으로 다시 시도해 주세요." }, { status: 500 });

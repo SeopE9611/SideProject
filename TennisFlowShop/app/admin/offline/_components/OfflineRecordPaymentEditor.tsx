@@ -4,15 +4,16 @@ import { useRef, useState } from "react";
 import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { adminMutator } from "@/lib/admin/adminFetcher";
+import { AdminFetchError, adminMutator } from "@/lib/admin/adminFetcher";
 import { parseKstYmdBoundary, toKstYmd } from "@/lib/date/kst";
 import { showSuccessToast } from "@/lib/toast";
 import type { OfflinePaymentAccounting, OfflinePaymentMethod, OfflinePaymentStatus } from "@/types/admin/offline";
 
 type Payment = { status: OfflinePaymentStatus; amount: number; method: OfflinePaymentMethod; paidAt?: string };
-type Result = { payment: Payment; paymentAccounting: OfflinePaymentAccounting };
+type Result = { workRevision: number; payment: Payment; paymentAccounting: OfflinePaymentAccounting };
 type PaymentRecord = {
   id: string;
+  workRevision: number;
   payment?: Payment;
   paymentAccounting?: OfflinePaymentAccounting;
   paymentExcluded?: boolean;
@@ -29,12 +30,13 @@ function ymd(value?: string | null) {
 }
 const money = (amount: number) => `${amount.toLocaleString("ko-KR")}원`;
 
-export default function OfflineRecordPaymentEditor({ record, canCorrect, disabled, onSaved, onBusyChange, onDraftChange }: {
+export default function OfflineRecordPaymentEditor({ record, canCorrect, disabled, onSaved, onBusyChange, onDraftChange, onConflict }: {
   record: PaymentRecord;
   canCorrect: boolean;
   disabled: boolean;
   onSaved: (result: Result) => void;
   onBusyChange: (busy: boolean) => void;
+  onConflict: (error: AdminFetchError) => void;
   onDraftChange?: (editing: boolean) => void;
 }) {
   const [action, setAction] = useState<Action | "">("");
@@ -109,7 +111,9 @@ export default function OfflineRecordPaymentEditor({ record, canCorrect, disable
     setError("");
     try {
       const result = await adminMutator<{ item: Result }>(`/api/admin/offline/records/${record.id}/payment`, {
-        method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body,
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": key, "X-Offline-Work-Revision": String(record.workRevision) },
+        body,
       });
       attempt.current = null;
       setAction("");
@@ -117,6 +121,7 @@ export default function OfflineRecordPaymentEditor({ record, canCorrect, disable
       onSaved(result.item);
       showSuccessToast("금전 정보를 기록했습니다.");
     } catch (cause) {
+      if (cause instanceof AdminFetchError && (cause.status === 409 || cause.status === 404)) onConflict(cause);
       setError(cause instanceof Error ? cause.message : "금전 정보를 기록하지 못했습니다.");
     } finally {
       inFlight.current = false;
