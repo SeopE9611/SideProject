@@ -114,6 +114,7 @@ function model(seed) {
       return table(name, options).filter((doc) => matches(doc, filter)).length;
     },
     async deleteMany(filter, options) {
+      await m.beforeDelete?.(filter, options);
       const docs = table(name, options);
       const remaining = docs.filter((doc) => !matches(doc, filter));
       const deletedCount = docs.length - remaining.length;
@@ -1879,12 +1880,12 @@ test("기존 결제의 집계용 날짜와 작업 수정·선택 삭제 보호�
     const excluded = offlineMoneyFixture(undefined, marker);
     assert.equal((await excluded.money(confirmMoney)).status, 409);
     const remove = excluded.route("app/api/admin/offline/records/bulk/route.ts").DELETE;
-    assert.equal((await excluded.call(remove, { ids: [String(appId)] })).status, 409);
+    assert.equal((await excluded.call(remove, { targets: [target(appId)] })).status, 409);
   }
   m.data.offline_service_records.push({ _id: requestedId, offlineCustomerId: userId, payment: { status: "pending", amount: 0 } });
-  assert.equal((await call(bulk, { ids: [String(appId), String(requestedId)] })).status, 409);
+  assert.equal((await call(bulk, { targets: [target(appId, 2), target(requestedId)] })).status, 409);
   assert.equal(m.data.offline_service_records.length, 2);
-  assert.equal((await call(bulk, { ids: [String(requestedId)] })).status, 200);
+  assert.equal((await call(bulk, { targets: [target(requestedId)] })).status, 200);
   assert.equal(m.data.offline_service_records.length, 1);
 });
 
@@ -2180,11 +2181,137 @@ test("오프라인 작업 Demo는 실제 CSRF 공통 경계에서 PATCH와 금�
   const csrf = load("lib/admin/verifyAdminCsrf.ts", {
     ...server, "@/lib/admin/adminCsrf": {}, "@/lib/admin/portfolio-demo-readonly.server": demo,
   });
-  for (const [path, method] of [[workPath, "PATCH"], ["app/api/admin/offline/records/[id]/payment/route.ts", "POST"]]) {
+  for (const [path, method] of [[workPath, "PATCH"], ["app/api/admin/offline/records/[id]/payment/route.ts", "POST"], [bulkPath, "DELETE"]]) {
     const handler = route(path, { "@/lib/admin/verifyAdminCsrf": csrf })[method];
     const result = await handler(new Request("https://synthetic.invalid/offline", { method }), { params: Promise.resolve({ id: String(appId) }) });
     assert.equal(result.status, 403);
     assert.equal((await result.json()).code, "PORTFOLIO_DEMO_READ_ONLY");
   }
   assert.equal(m.sessions?.length ?? 0, 0);
+});
+
+const bulkPath = "app/api/admin/offline/records/bulk/route.ts";
+function target(id, expectedRevision = 0) {
+  return { id: String(id), expectedRevision };
+}
+function bulkFixture(fields = {}) {
+  const { m, route, money, update } = workFixture({ points: {}, packageUsage: {}, ...fields });
+  const logs = [];
+  const handler = route(bulkPath, {
+    "@/lib/admin/appendAdminAudit": { appendAdminAudit: async (_, log) => logs.push(log) },
+  }).DELETE;
+  const row = m.data.offline_service_records[0];
+  m.data.offline_service_records.push({ ...row, _id: requestedId, workRevision: 3 }, { ...row, _id: userId, workRevision: 2 });
+  const remove = (targets, fn = handler) => fn(new Request("https://synthetic.invalid/bulk", {
+    method: "DELETE", body: JSON.stringify({ targets }),
+  }));
+  return { m, logs, remove, route, money, update, handler };
+}
+const pair = [target(appId), target(requestedId, 3)];
+
+test("오프라인 삭제는 레거시·다른 버전을 함께 삭제하고 통계·감사를 한 번만 반영한다", async () => {
+  const { m, logs, remove } = bulkFixture();
+  const untouched = clone(m.data.offline_service_records[2]);
+  const result = await remove(pair);
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).deletedCount, 2);
+  assert.deepEqual(m.data.offline_service_records, [untouched]);
+  assert.equal(m.data.offline_customers[0].stats.visitCount, 1);
+  assert.equal((await remove(pair)).status, 404);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].diff.deletedCount, 2);
+  assert.equal(logs[0].diff.ids.length, 2);
+});
+
+test("오프라인 삭제는 잘못된 대상, 중복, 버전 누락, 구버전, 초과 및 권한 오류를 쓰기 전에 거절한다", async () => {
+  const { m, remove, handler, route } = bulkFixture();
+  for (const invalid of [[], undefined, [target("bad")], [target(appId), target(appId)],
+    [target(appId), target(String(appId).toUpperCase(), 3)], [{ id: String(appId) }],
+    ...[-1, 1.5, "0", null, Number.MAX_SAFE_INTEGER + 1].map(v => [target(appId, v)]),
+    Array.from({ length: 101 }, () => target(new ObjectId()))]) {
+    assert.equal((await remove(invalid)).status, 400);
+  }
+  assert.equal((await handler(new Request("https://synthetic.invalid/bulk", {
+    method: "DELETE", body: JSON.stringify({ ids: [String(appId)] }),
+  }))).status, 400);
+  for (const status of [401, 403]) {
+    const reject = () => ({ ok: false, res: new Response(null, { status }) });
+    const denied = route(bulkPath, status === 401 ? { "@/lib/admin.guard": { requireAdmin: reject } }
+      : { "@/lib/admin/verifyAdminCsrf": { verifyAdminCsrf: reject } }).DELETE;
+    assert.equal((await remove(pair, denied)).status, status);
+  }
+  assert.equal(m.sessions?.length ?? 0, 0);
+});
+
+test("오프라인 삭제는 선택 뒤 보정·상태 복귀·결제 시 전체를 거부한다", async () => {
+  for (const change of [{ memo: "변경" }, { lines: [{ racketName: "수정" }] }, { payment: { amount: 5 } },
+    { status: "completed" }, { occurredAt: refundDate }, null]) {
+    const { m, remove, logs, update, money } = bulkFixture();
+    if (change) assert.equal((await update(editWork(0, change))).status, 200);
+    else assert.equal((await money(confirmMoney, "after-select", 0)).status, 200);
+    if (change?.status) assert.equal((await update(editWork(1, { status: "received" }))).status, 200);
+    const before = clone(m.data);
+    const response = await remove(pair);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, "OFFLINE_WORK_CONFLICT");
+    assert.deepEqual(m.data, before);
+    assert.equal(logs.length, 0);
+  }
+});
+
+test("오프라인 삭제는 원장·개인결제·포인트·패키지 혼합 대상과 일부 누락을 보호한다", async () => {
+  for (const fields of [{ paymentAccounting: { revision: 3, corrected: { refund: null } } },
+    { payment: { status: "refunded" } }, { privatePaymentSync: {} }, { source: "private_payment" },
+    { revenueExcluded: true }, { points: { grantTxId: "grant" } }, { points: { deductTxId: "use" } },
+    { packageUsage: { consumptionId: "use" } }]) {
+    const { remove, logs, m } = bulkFixture(fields);
+    assert.equal((await (await remove(pair)).json()).code, "DELETE_PROTECTED");
+    assert.equal(logs.length, 0);
+    assert.equal(m.data.offline_service_records.length, 3);
+  }
+  const { remove, m, logs } = bulkFixture();
+  assert.equal((await remove([target(appId), target(new ObjectId())])).status, 404);
+  assert.equal((await remove([target(appId, 3), target(requestedId)])).status, 409);
+  assert.equal(m.data.offline_service_records.length, 3);
+  assert.equal(logs.length, 0);
+});
+
+test("오프라인 삭제는 최종 버전 교차·부분 삭제·통계 오류를 트랜잭션 안에서 롤백한다", async () => {
+  for (const scenario of ["swap", "partial", "stats"]) {
+    const { m, remove, logs } = bulkFixture();
+    const before = clone(m.data);
+    m.beforeDelete = (_, { session }) => {
+      const rows = session.local.offline_service_records;
+      if (scenario === "stats") m.fail = name => name === "offline_customers";
+      else {
+        rows[0].workRevision = 3;
+        if (scenario === "swap") rows[1].workRevision = 0;
+      }
+    };
+    assert.equal((await remove(pair)).status, scenario === "stats" ? 500 : 409);
+    assert.equal(m.rollbacks, 1);
+    assert.deepEqual(m.data, before);
+    assert.equal(logs.length, 0);
+  }
+});
+
+test("오프라인 삭제 경합은 동일·부분 중복 요청 중 하나만 커밋하고 재시도에서 최초 버전을 유지한다", async () => {
+  for (const other of [pair, [target(requestedId, 3), target(userId, 2)]]) {
+    const { m, remove, logs } = bulkFixture();
+    const results = await Promise.all([remove(pair), remove(other)]);
+    assert.deepEqual(results.map(r => r.status).sort(), [200, 404]);
+    assert.ok(m.retries > 0);
+    assert.equal(logs.length, 1);
+    assert.equal(m.data.offline_service_records.length, 1);
+  }
+  const { m, remove, logs } = bulkFixture();
+  m.beforeDelete = () => {
+    m.beforeDelete = null;
+    m.data.offline_service_records[0].workRevision = 1;
+    m.version++;
+  };
+  assert.equal((await remove(pair)).status, 409);
+  assert.equal(m.retries, 1);
+  assert.equal(logs.length, 0);
+  assert.equal(m.data.offline_service_records.length, 3);
 });

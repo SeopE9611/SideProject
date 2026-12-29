@@ -36,3 +36,20 @@ export function offlineQuery(view: View, page: number, filters: ReturnType<typeo
   }
   return params.toString();
 }
+
+export type DeleteTarget = { id: string; expectedRevision: number };
+type PageRecord = { id: string; workRevision: number };
+
+export function changeSelection(previous: DeleteTarget[], rows: PageRecord[], checked: boolean) {
+  const selected = new Map(previous.map(item => [item.id, item]));
+  for (const { id, workRevision } of rows) {
+    if (!checked) selected.delete(id);
+    else if (!selected.has(id)) selected.set(id, { id, expectedRevision: workRevision });
+  }
+  return [...selected.values()];
+}
+
+export function selectionChanged(selected: DeleteTarget[], rows: PageRecord[]) {
+  return selected.some(target => !rows.some(row =>
+    row.id === target.id && row.workRevision === target.expectedRevision));
+}

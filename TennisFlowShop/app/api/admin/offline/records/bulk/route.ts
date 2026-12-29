@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { workRevisionFilter } from "@/lib/offline/work";
 import { protectsOfflinePayment } from "@/lib/offline/payment-accounting";
 import { NextResponse } from "next/server";
 import { ObjectId, type ClientSession } from "mongodb";
@@ -5,15 +7,15 @@ import { requireAdmin } from "@/lib/admin.guard";
 import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
 import { appendAdminAudit } from "@/lib/admin/appendAdminAudit";
 
-function toObjectIds(ids: unknown[]): ObjectId[] {
-  const uniqueIds = Array.from(
-    new Set(
-      ids.filter((id): id is string => typeof id === "string").filter((id) => ObjectId.isValid(id)),
-    ),
-  );
+// 목록 GET의 최대 페이지 크기와 동일하게 제한한다.
+const bulkSchema = z.object({
+  targets: z.array(z.object({
+    id: z.string().regex(/^[a-fA-F0-9]{24}$/).transform(id => id.toLowerCase()),
+    expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1),
+  }).strict()).min(1).max(100),
+}).strict();
 
-  return uniqueIds.map((id) => new ObjectId(id));
-}
+class DeleteConflict extends Error {}
 
 function hasActiveLinkedAccounting(record: any): boolean {
   const points = record?.points ?? {};
@@ -97,12 +99,13 @@ export async function DELETE(req: Request) {
   if (!csrf.ok) return csrf.res;
 
   const body = await req.json().catch(() => null);
-  const ids = Array.isArray(body?.ids) ? body.ids : [];
-  const objectIds = toObjectIds(ids);
-
-  if (objectIds.length === 0) {
-    return NextResponse.json({ message: "삭제할 오프라인 기록을 선택해주세요." }, { status: 400 });
+  const parsed = bulkSchema.safeParse(body);
+  if (!parsed.success || new Set(parsed.data.targets.map(target => target.id)).size !== parsed.data.targets.length) {
+    return NextResponse.json({ code: "INVALID_DELETE_TARGETS", message: "삭제할 작업과 버전을 확인한 후 다시 선택해 주세요." }, { status: 400 });
   }
+  const targets = parsed.data.targets;
+  const expected = new Map(targets.map(target => [target.id, target.expectedRevision]));
+  const objectIds = targets.map(target => new ObjectId(target.id));
 
   const recordsCol = guard.db.collection("offline_service_records");
   const session = guard.db.client.startSession();
@@ -122,7 +125,7 @@ export async function DELETE(req: Request) {
             projection: {
               _id: 1,
               offlineCustomerId: 1,
-              customerSnapshot: 1,
+              workRevision: 1,
               payment: 1,
               paymentAccounting: 1,
               source: 1,
@@ -136,8 +139,13 @@ export async function DELETE(req: Request) {
         )
         .toArray();
 
-      if (records.length === 0) {
+      if (records.length !== targets.length) {
         return { status: "not_found" as const };
+      }
+
+      for (const record of records) {
+        const revision = record.workRevision === undefined ? 0 : record.workRevision;
+        if (expected.get(String(record._id)) !== revision) throw new DeleteConflict();
       }
 
       const blockedRecords = records.filter((record) => protectsOfflinePayment(record) || hasActiveLinkedAccounting(record));
@@ -155,9 +163,14 @@ export async function DELETE(req: Request) {
       );
 
       const deleteResult = await recordsCol.deleteMany(
-        { _id: { $in: records.map((record: any) => record._id) } },
+        { $or: targets.map(({ id, expectedRevision }) => ({
+          _id: new ObjectId(id), ...workRevisionFilter(expectedRevision),
+        })) },
         { session },
       );
+
+      // 부분 삭제된 세션을 커밋하지 않도록 콜백 안에서 예외를 던진다.
+      if (deleteResult.deletedCount !== targets.length) throw new DeleteConflict();
 
       for (const customerId of customerIds) {
         await rebuildOfflineCustomerStats(guard.db, customerId, guard.admin._id, session);
@@ -169,6 +182,15 @@ export async function DELETE(req: Request) {
         recordIds: records.map((record: any) => String(record._id)),
       };
     });
+  } catch (error) {
+    if (error instanceof DeleteConflict) {
+      return NextResponse.json({
+        code: "OFFLINE_WORK_CONFLICT",
+        message: "선택한 작업 중 변경된 기록이 있습니다. 삭제된 작업은 없습니다. 최신 내용을 확인한 후 다시 선택해 주세요.",
+      }, { status: 409 });
+    }
+    console.error("[offline/records/bulk] transaction failed", error instanceof Error ? error.name : "unknown");
+    return NextResponse.json({ code: "DELETE_FAILED", message: "삭제 결과를 확인할 수 없습니다. 최신 목록을 확인해 주세요." }, { status: 500 });
   } finally {
     await session.endSession();
   }
@@ -179,7 +201,7 @@ export async function DELETE(req: Request) {
 
   if (transactionResult.status === "not_found") {
     return NextResponse.json(
-      { message: "삭제할 오프라인 기록을 찾을 수 없습니다." },
+      { code: "DELETE_TARGET_MISSING", message: "선택한 작업 중 찾을 수 없는 기록이 있습니다. 최신 목록을 확인해 주세요." },
       { status: 404 },
     );
   }
@@ -187,6 +209,7 @@ export async function DELETE(req: Request) {
   if (transactionResult.status === "blocked") {
     return NextResponse.json(
       {
+        code: "DELETE_PROTECTED",
         message:
           "결제·환불·개인결제 연결 기록은 삭제할 수 없습니다. 활성 포인트·패키지 처리가 있다면 먼저 해당 처리를 취소해 주세요.",
       },
