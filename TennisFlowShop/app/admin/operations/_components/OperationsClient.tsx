@@ -1173,6 +1173,8 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
                 (g.anchor.needsStringingApplication ? "교체 신청서 미접수" : null) ??
                 (primarySignal ? toOperatorSentence(primarySignal.title) : null) ??
                 cancelBadgeSpec(g.anchor.cancel?.status)?.label;
+              const linkedWarning = g.linkedFlowStatusIssue?.severity === "warning"
+                ? toOperatorSentence(g.linkedFlowStatusIssue.message) : null;
               const closed = g.operationPriority === "closed";
               const nextAction = closed ? null : toOperatorSentence(g.nextAction ?? g.anchor.nextAction);
               const paymentVariant =
@@ -1234,7 +1236,11 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
                   <AdminListCell className="[overflow-wrap:anywhere]">
                     {!isDuplicatePaymentStatus && <p className={adminTypography.tablePrimary}>{workflowStatusLabel}</p>}
                     {nextAction && nextAction !== paymentStatusLabel && nextAction !== workflowStatusLabel && <p className={adminTypography.tableSecondary}>{nextAction}</p>}
-                    {!closed && exceptionLabel && exceptionLabel !== nextAction && exceptionLabel !== workflowStatusLabel && <p className={adminDataTable.attentionText}>{exceptionLabel}</p>}
+                    {!closed && linkedWarning && <p className={adminDataTable.attentionText}>{linkedWarning}</p>}
+                    {!closed && exceptionLabel && exceptionLabel !== nextAction && exceptionLabel !== workflowStatusLabel &&
+                      (!linkedWarning || exceptionLabel !== g.linkedFlowStatusIssue?.title) && (
+                        <p className={adminDataTable.attentionText}>{exceptionLabel}</p>
+                      )}
                   </AdminListCell>
 
                   <AdminListCell className="[overflow-wrap:anywhere]">

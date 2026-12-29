@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { ObjectId } from "mongodb";
+import { compileTsModule } from "./helpers/compile-ts-module.mjs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -481,4 +483,133 @@ test("보증금 환불 판정을 종료·집계·안내·우선순위에 반영�
   assert.equal(cancel.priority, "immediate");
   assert.equal(cancel.terminal, false);
   assert.match(cancel.next, /환불 계좌 확인/);
+});
+
+// 대여 목록 계약과 같은 커서 방식으로 검색·보강·그룹화·페이지 응답을 함께 검증한다.
+function operationsFixture(collections) {
+  function matches(doc, query) {
+    return Object.entries(query).every(([key, expected]) => {
+      if (key === "$or") return expected.some((part) => matches(doc, part));
+      const value = key.split(".").reduce((obj, field) => obj?.[field], doc);
+      if (expected instanceof RegExp) return typeof value === "string" && expected.test(value);
+      if (expected?.$in) return expected.$in.some((id) => typeof value === typeof id && String(value) === String(id));
+      if (expected?.$ne) return value !== expected.$ne;
+      return value === expected;
+    });
+  }
+  const db = { collection: (name) => ({
+    find(query) {
+      let rows = (collections[name] ?? []).filter((doc) => matches(doc, query));
+      return {
+        project(fields) {
+          rows = rows.map(doc => Object.fromEntries(Object.entries(doc).filter(([key]) => fields[key])));
+          return this;
+        },
+        sort() { rows.sort((a, b) => b.createdAt - a.createdAt); return this; },
+        limit(size) { rows = rows.slice(0, size); return this; },
+        toArray: async () => rows,
+      };
+    },
+  }) };
+  const modules = [
+    "lib/admin-ops-normalize", "lib/admin/linked-flow-stage", "lib/admin/next-action-guidance",
+    "lib/payments/nice/stringing-payment-policy", "lib/admin/order-payment-display",
+    "lib/admin/operations-group-classification", "lib/admin/operations-sla", "lib/payments/payment-lifecycle-view",
+    "lib/admin/rental-work", "lib/order-shipping", "lib/admin/status-labels", "lib/rental-stringing-flow",
+    "lib/orders/cancel-finalization", "lib/search-email", "lib/status/flow-status",
+  ];
+  const { handleAdminOperationsGet } = compileTsModule("app/api/admin/operations/lib/operationsGetHandler.ts", {
+    ...Object.fromEntries(modules.map(path => ["@/" + path, loadOperationModule(path)])),
+    "@/app/features/stringing-applications/lib/collection": compileTsModule("app/features/stringing-applications/lib/collection.ts"),
+    "@/app/api/admin/_lib/packagePaymentCheckFilter": { createPackagePaymentCheckFilter: () => ({}) },
+    "@/lib/admin.guard": { requireAdmin: async () => ({ ok: true, db, admin: { _id: "admin" } }) },
+    "@/lib/admin/adminEndpointCostPolicy": { ADMIN_EXPENSIVE_ENDPOINT_POLICIES: {} },
+    "@/lib/admin/adminRateLimit": { enforceAdminRateLimit: async () => null },
+    "@/lib/portfolio-demo/tour.server": { getVerifiedPortfolioDemoTourContext: async () => null },
+    "@/lib/portfolio-demo/data-kind.server": { classifyPortfolioDemoData: () => null },
+    "@/lib/cancel-request/refund-account": {},
+    "next/server": { NextResponse: { json: value => value } },
+  });
+  return (q, filters = "&pageSize=20") => handleAdminOperationsGet(new Request(
+    "https://fixture.invalid/api/admin/operations?q=" + encodeURIComponent(q) + filters));
+}
+
+const oid = n => new ObjectId(String(n).padStart(24, "0"));
+const paid = { paymentStatus: "paid", paymentInfo: { method: "bank_transfer" }, totalPrice: 1000 };
+const order = { ...paid, _id: oid(1), status: "confirmed", stringingApplicationId: oid(2) };
+const application = { _id: oid(2), orderId: oid(1), customer: { name: "신청인" },
+  status: "교체완료", collectionMethod: "visit", paymentStatus: "paid" };
+
+test("연결 검색은 최초 일치 그룹만 부모 기준으로 분류하고 페이지를 나눈다", async () => {
+  const docs = {
+    orders: [order],
+    rental_orders: [{ ...paid, _id: oid(3), status: "returned", amount: { total: 1000, deposit: 0 }, stringingApplicationId: oid(4) }],
+    stringing_applications: [application, { ...application, _id: oid(4), orderId: null, rentalId: String(oid(3)) }],
+  };
+  const list = operationsFixture(docs);
+  const rental = await list(oid(4));
+  assert.equal(rental.groups[0].anchorKind, "rental");
+  assert.equal(rental.groups[0].operationPriority, "closed");
+  assert.equal(rental.groups[0].signals.length, 0);
+  for (const search of [order._id, application._id, "신청인"]) {
+    const result = await list(search);
+    assert.deepEqual(result.groups.map(g => [g.anchorKind, g.items.length, g.operationPriority]).sort(),
+      search === "신청인" ? [["order", 2, "closed"], ["rental", 2, "closed"]] : [["order", 2, "closed"]]);
+    assert.equal(result.operationSignalCounts.linkedReview, 0);
+  }
+  // 부모 보강 후에만 발견되는 비활성 신청서는 별도 검색 결과가 아니다.
+  docs.stringing_applications.push({ ...application, _id: oid(5), status: "취소", customer: { name: "별도 기록" } });
+  const page = await list("신청인", "&pageSize=1&page=2");
+  assert.equal(page.groups.length, 1);
+  assert.equal(page.pagination.totalGroups, 2);
+  assert.equal((await list("신청인", "&view=actionable")).pagination.totalGroups, 0);
+  docs.orders = [{ ...order, status: "delivered" }];
+  assert.equal((await list("신청인", "&view=monitoring")).groups[0].anchorId, String(order._id));
+  assert.equal((await list(application._id, "&kind=stringing_application")).groups[0].operationPriority, "monitoring");
+  docs.orders = [{ ...order, paymentInfo: { method: "bank_transfer", total: 990 } }];
+  assert.equal((await list("신청인", "&view=actionable")).groups[0].items[0].paymentNeedsCheck, true);
+  docs.orders = [{ ...order, paymentStatus: "결제취소" }];
+  assert.equal((await list("신청인", "&view=actionable")).groups[0].operationPriority, "immediate");
+
+  // 같은 이름의 최신 주문 4천 건이 먼저 조회되어도 신청서가 가리키는 이전 주문을 복원한다.
+  docs.orders = Array.from({ length: 4000 }, (_, index) => ({
+    ...paid, _id: oid(index + 100), createdAt: new Date(index + 1), customer: application.customer, status: "confirmed",
+  }));
+  docs.orders.push({ ...order, customer: application.customer, createdAt: new Date(0) });
+  const capped = await list("신청인", "&kind=order&integrated=1");
+  assert.equal(capped.pagination.totalGroups, 1);
+  assert.equal(capped.groups[0].anchorId, String(order._id));
+  assert.equal(capped.groups[0].operationPriority, "closed");
+});
+
+test("종결 상태의 연결 오류도 신호와 빠른 보기 및 다음 작업에 남는다", async () => {
+  const docs = { orders: [], stringing_applications: [application] };
+  const list = operationsFixture(docs);
+  for (const parent of [null, { ...order, stringingApplicationId: oid(8) }, { ...order, userId: oid(20) }]) {
+    docs.orders = parent ? [parent] : [];
+    docs.stringing_applications = [{ ...application, userId: oid(19) }];
+    const result = await list("신청인", "&view=linkedIssues");
+    assert.equal(result.operationSignalCounts.linkedReview, 1);
+    assert.equal(result.pagination.totalGroups, 1);
+    const [group] = result.groups;
+    assert.equal(group.operationPriority, "review");
+    assert.ok(group.signals.some(signal => signal.code === "WARN_INTEGRITY"));
+    assert.notEqual(group.nextAction, "처리 종료");
+    assert.match(group.linkedFlowStatusIssue.message, parent ? /불일치|일치하지|찾지 못/ : /찾지 못/);
+    assert.equal(group.items.at(-1).href, "/admin/applications/stringing/" + application._id);
+  }
+  docs.rental_orders = [{ ...paid, _id: oid(3), status: "returned", amount: { total: 1000, deposit: 0 } }];
+  docs.stringing_applications = [{ ...application, orderId: null, rentalId: oid(3) }];
+  const rental = await list("신청인", "&view=linkedIssues");
+  assert.equal(rental.groups[0].operationPriority, "review");
+  assert.equal(rental.groups[0].anchorKind, "rental");
+  assert.equal(rental.operationSignalCounts.linkedReview, 1);
+  docs.orders = [order];
+  docs.stringing_applications = [application, { ...application, _id: oid(7), customer: {} }];
+  for (const filters of ["&warnFilter=warn", "&warnFilter=clean"]) {
+    const result = await list("신청인", "&view=linkedIssues" + filters);
+    assert.equal(result.operationSignalCounts.linkedReview, result.pagination.totalGroups);
+    assert.equal(result.pagination.totalGroups, filters.endsWith("warn") ? 1 : 0);
+    if (result.groups.length) assert.equal(result.groups[0].items.length, 3);
+  }
 });

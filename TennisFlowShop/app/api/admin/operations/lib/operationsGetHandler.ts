@@ -329,7 +329,7 @@ function normalizeLinkedStatus(value: string | undefined) {
     .replace(/\s+/g, "");
 }
 
-function getLinkedOrderStringingStatusIssue(items: OpItem[]): LinkedFlowStatusIssue | null {
+function getLinkedFlowStatusIssue(items: OpItem[]): LinkedFlowStatusIssue | null {
   const order = items.find((item) => item.kind === "order");
   const application = items
     .filter(
@@ -347,27 +347,19 @@ function getLinkedOrderStringingStatusIssue(items: OpItem[]): LinkedFlowStatusIs
       const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       return bTime - aTime;
     })[0];
-  const integrityReason = items
-    .flatMap((item) => item.warnReasons ?? [])
-    .find((reason) =>
-      ["찾지 못했습니다", "DB에 없습니다", "불일치", "역방향 링크"].some((keyword) =>
-        reason.includes(keyword),
-      ),
-    );
-
-  if (integrityReason && (order || application)) {
-    const missing =
-      integrityReason.includes("찾지 못했습니다") || integrityReason.includes("DB에 없습니다");
-    const target = order ?? application!;
+  const integrityReason = items.find((item) => item.warnReasons?.length)?.warnReasons?.[0];
+  const target = order ?? items.find((item) => item.kind === "rental") ?? items[0];
+  if (integrityReason && target) {
+    const missing = integrityReason.includes("찾지 못했습니다");
     return {
       severity: "warning",
       code: missing ? "LINKED_DOC_MISSING" : "LINKED_DOC_REFERENCE_MISMATCH",
-      title: "연결 문서 확인 필요",
+      title: missing ? "연결 문서 누락" : "연결 문서 확인 필요",
       message: integrityReason,
       orderStatus: order?.statusLabel ?? "-",
-      applicationStatus: application?.statusLabel ?? "-",
-      actionHref: order ? `/admin/orders/${order.id}` : target.href,
-      actionLabel: order ? "통합 주문 관리" : "신청서 확인",
+      applicationStatus: items.find((item) => item.kind === "stringing_application")?.statusLabel ?? "-",
+      actionHref: target.href,
+      actionLabel: order ? "통합 주문 관리" : target.kind === "rental" ? "대여 확인" : "신청서 확인",
     };
   }
 
@@ -846,7 +838,7 @@ function buildGroups(list: OpItem[]): AdminOperationsGroup[] {
     const createdAt = ts ? new Date(ts).toISOString() : null;
     const signals = dedupeSignals(items.flatMap((it) => it.signals ?? []));
     const primarySignal = pickPrimarySignal(signals);
-    const linkedFlowStatusIssue = getLinkedOrderStringingStatusIssue(items);
+    const linkedFlowStatusIssue = getLinkedFlowStatusIssue(items);
     return {
       groupKey: key,
       anchorId: anchor.id,
@@ -973,19 +965,6 @@ function isMatchedByDbCandidate(
   if (item.kind === "rental") return matchedIds.rental.has(item.id);
   if (item.kind === "package_purchase") return matchedIds.packagePurchase.has(item.id);
   return matchedIds.application.has(item.id);
-}
-
-function matchesResidualMemoryFallback(item: OpItem, q: string) {
-  /**
-   * 메모리 안전망은 DB $or 후보 추출에서 아직 올리기 어려운 일부 contains 케이스만 담당한다.
-   * - id 부분검색(ObjectId 부분 일치)
-   * - 표시용 파생 title 문자열(예: "외 N개", "(N일)")의 부분 일치
-   *
-   * 검색의 주 기준은 DB 후보 추출이며, 이 함수는 보조 안전망으로만 사용한다.
-   */
-  const idContains = item.id.toLowerCase().includes(q);
-  const titleContains = (item.title ?? "").toLowerCase().includes(q);
-  return idContains || titleContains;
 }
 
 export async function handleAdminOperationsGet(
@@ -1406,6 +1385,25 @@ export async function handleAdminOperationsGet(
   }
   const dbMatchedRentalIds = new Set(rawRentals.map((r) => String(r?._id)));
 
+  // 최초 일치 ID는 유지한다. 검색 조건이나 후보 상한으로 빠진 부모만 컬렉션별로 한 번 보강한다.
+  const missingParentIds = (links: Map<string, string>, matched: Set<string>) =>
+    new Set([...links.keys()].filter((id) => !matched.has(id) && ObjectId.isValid(id)));
+  const missingOrders = missingParentIds(orderToApp, dbMatchedOrderIds);
+  const missingRentals = missingParentIds(rentalToApp, dbMatchedRentalIds);
+  const parentFilter = (ids: Set<string>): Record<string, unknown> => ({
+    _id: { $in: [...ids].flatMap(buildIdCandidates) },
+  });
+  if (missingOrders.size) {
+    const parents = await db.collection("orders").find(parentFilter(missingOrders))
+      .project(orderProjection).toArray();
+    rawOrders.push(...parents);
+  }
+  if (missingRentals.size) {
+    const parents = await db.collection("rental_orders").find(parentFilter(missingRentals))
+      .project(rentalProjection).toArray();
+    rawRentals.push(...parents);
+  }
+
   // 패키지 구매는 주문/신청서/대여 linked-flow와 분리된 단독 운영 항목으로 조회한다.
   const { packagePurchaseQuery, packagePurchaseProjection } = await measure(
     "operations.fetchPackagePurchases.buildFilter",
@@ -1481,11 +1479,11 @@ export async function handleAdminOperationsGet(
    */
   const linkOr: Array<Record<string, unknown>> = [];
   if (rawOrders.length > 0) {
-    const orderIds = rawOrders.map((o) => o?._id).filter(Boolean);
+    const orderIds = rawOrders.flatMap((o) => buildIdCandidates(String(o._id)));
     if (orderIds.length > 0) linkOr.push({ orderId: { $in: orderIds } });
   }
   if (rawRentals.length > 0) {
-    const rentalIds = rawRentals.map((r) => r?._id).filter(Boolean);
+    const rentalIds = rawRentals.flatMap((r) => buildIdCandidates(String(r._id)));
     if (rentalIds.length > 0) linkOr.push({ rentalId: { $in: rentalIds } });
   }
 
@@ -1493,34 +1491,7 @@ export async function handleAdminOperationsGet(
     const extraLinkedApps = await db
       .collection("stringing_applications")
       .find({ status: { $ne: "draft" }, $or: linkOr })
-      .project({
-        _id: 1,
-        createdAt: 1,
-        status: 1,
-        paymentStatus: 1,
-        paymentInfo: 1,
-        packageApplied: 1,
-        paymentSource: 1,
-        servicePaid: 1,
-        serviceFeeBefore: 1,
-        stringingApplicationId: 1,
-        totalPrice: 1,
-        serviceAmount: 1,
-        orderId: 1,
-        rentalId: 1,
-        customer: 1,
-        userSnapshot: 1,
-        guestName: 1,
-        guestEmail: 1,
-        cancelRequest: 1,
-        collectionMethod: 1,
-        shippingInfo: 1,
-        userId: 1,
-        isDemoData: 1,
-        demoSeedKey: 1,
-        isDemoInteraction: 1,
-        demoSessionId: 1,
-      })
+      .project(appProjection)
       .toArray();
 
     // rawApps에 없는 신청서만 추가 + 매핑 보강
@@ -1534,7 +1505,6 @@ export async function handleAdminOperationsGet(
         rawApps.push(a);
         existingAppIds.add(aid);
       }
-      dbMatchedAppIds.add(aid);
 
       if (!isActiveLinkedApplicationDoc(a)) {
         continue;
@@ -1788,6 +1758,8 @@ export async function handleAdminOperationsGet(
     }
   }
 
+  const ordersById = new Map(rawOrders.map((o) => [String(o._id), o]));
+  const rentalsById = new Map(rawRentals.map((r) => [String(r._id), r]));
   // 신청서 기준: 존재성 + 역방향 링크
   for (const a of asDocArray(rawApps)) {
     const aid = String(a._id);
@@ -1795,11 +1767,22 @@ export async function handleAdminOperationsGet(
       continue;
     }
     const oid = a?.orderId ? String(a.orderId) : null;
+    const rid = a?.rentalId ? String(a.rentalId) : null;
+    if (oid && rid) {
+      const reason = "신청서에 주문과 대여가 동시에 연결되어 있습니다.";
+      pushWarn("stringing_application", aid, reason);
+      pushWarn("order", oid, reason);
+      pushWarn("rental", rid, reason);
+    }
     if (oid) {
-      const o = rawOrders.find((x) => String(x._id) === oid);
+      const o = ordersById.get(oid);
       if (!o) {
-        pushWarn("stringing_application", aid, "신청서.orderId가 가리키는 주문이 DB에 없습니다.");
+        pushWarn("stringing_application", aid, missingOrders.has(oid)
+          ? "신청서에 연결된 주문을 찾지 못했습니다." : "신청서의 주문 참조 ID를 확인하세요.");
       } else {
+        if (a.userId && o.userId && String(a.userId) !== String(o.userId)) {
+          pushWarn("stringing_application", aid, "주문과 신청서의 회원 정보가 일치하지 않습니다.");
+        }
         const back = o?.stringingApplicationId ? String(o.stringingApplicationId) : null;
         if (!back) {
           pushWarn(
@@ -1817,12 +1800,15 @@ export async function handleAdminOperationsGet(
       }
     }
 
-    const rid = a?.rentalId ? String(a.rentalId) : null;
     if (rid) {
-      const r = rawRentals.find((x) => String(x._id) === rid);
+      const r = rentalsById.get(rid);
       if (!r) {
-        pushWarn("stringing_application", aid, "신청서.rentalId가 가리키는 대여가 DB에 없습니다.");
+        pushWarn("stringing_application", aid, missingRentals.has(rid)
+          ? "신청서에 연결된 대여를 찾지 못했습니다." : "신청서의 대여 참조 ID를 확인하세요.");
       } else {
+        if (a.userId && r.userId && String(a.userId) !== String(r.userId)) {
+          pushWarn("stringing_application", aid, "대여와 신청서의 회원 정보가 일치하지 않습니다.");
+        }
         const back = r?.stringingApplicationId ? String(r.stringingApplicationId) : null;
         if (!back) {
           pushWarn(
@@ -2219,9 +2205,7 @@ export async function handleAdminOperationsGet(
         })();
         return settlementLabelOf(anchor);
       })(),
-      href: linkedOrderId
-        ? `/admin/orders/${linkedOrderId}`
-        : `/admin/applications/stringing/${id}`,
+      href: `/admin/applications/stringing/${id}`,
       related,
       isIntegrated,
       warnReasons: warnByKey.get(`stringing_application:${id}`) ?? [],
@@ -2453,19 +2437,8 @@ export async function handleAdminOperationsGet(
     },
   );
 
-  if (kind !== "all") merged = merged.filter((x) => x.kind === kind);
-
   if (q) {
-    /**
-     * 최종 메모리 필터는 "안전망"으로만 유지한다.
-     * - 1차 후보 추출은 DB $or 검색(primary ids set)에서 최대한 소화.
-     * - 여기서는 DB로 올리기 어려운 파생 문자열(예: ObjectId 부분검색, 파생 title)만 보정.
-     *
-     * TODO(admin-ops search/index)
-     * - 다음 단계에서는 order/rental/application의 식별자 exact/prefix 조회를 위한 인덱스
-     *   (_id 외 stringingApplicationId/orderId/rentalId, customer/userSnapshot/guest email)를 우선 검토.
-     * - 광범위 contains 검색(title 자유검색)은 이번 범위 밖이며, 필요 시 Atlas Search/full-text로 분리 검토.
-     */
+    // 연결 보강 문서는 최초 검색 일치 그룹의 판정에만 사용한다.
     const dbMatchedIds = {
       order: dbMatchedOrderIds,
       rental: dbMatchedRentalIds,
@@ -2473,9 +2446,15 @@ export async function handleAdminOperationsGet(
       packagePurchase: dbMatchedPackagePurchaseIds,
     };
     const matchedKeys = new Set(merged
-      .filter((item) => isMatchedByDbCandidate(item, dbMatchedIds) || matchesResidualMemoryFallback(item, q))
+      .filter((item) => isMatchedByDbCandidate(item, dbMatchedIds))
       .map(groupKeyOf));
     merged = merged.filter((item) => matchedKeys.has(groupKeyOf(item)));
+  }
+
+  if (kind !== "all" && !q) merged = merged.filter((item) => item.kind === kind);
+  if (kind !== "all" && q) {
+    const keys = new Set(merged.filter((item) => item.kind === kind).map(groupKeyOf));
+    merged = merged.filter((item) => keys.has(groupKeyOf(item)));
   }
 
   // flow=1..8 (시나리오) 필터
@@ -2528,9 +2507,11 @@ export async function handleAdminOperationsGet(
           },
         ]
       : [];
-    const signals = isTerminal
-      ? cancelFinalizationSignal
-      : [...cancelFinalizationSignal, ...buildItemSignals(item)];
+    const integrityReview = isTerminal && Boolean(item.warnReasons?.length);
+    const signals = isTerminal && !integrityReview ? [] : [
+      ...cancelFinalizationSignal,
+      ...buildItemSignals(item).filter((signal) => !isTerminal || signal.code === "WARN_INTEGRITY"),
+    ];
     return {
       ...item,
       workStageFacts: {
@@ -2540,9 +2521,9 @@ export async function handleAdminOperationsGet(
       },
       signals,
       primarySignal: pickPrimarySignal(signals),
-      nextAction: isTerminal ? "처리 종료" : item.nextAction,
-      reviewLevel: isTerminal ? "none" : item.reviewLevel,
-      needsReview: isTerminal ? false : item.needsReview,
+      nextAction: integrityReview ? "연결 문서 확인 필요" : isTerminal ? "처리 종료" : item.nextAction,
+      reviewLevel: integrityReview ? "action" : isTerminal ? "none" : item.reviewLevel,
+      needsReview: isTerminal ? integrityReview : item.needsReview,
     };
   });
 
@@ -2675,6 +2656,9 @@ export async function handleAdminOperationsGet(
     groups = groups.filter((group) => !isGroupWarn(group) && isGroupReview(group));
   if (warnFilter === "pending") groups = groups.filter((group) => isPendingQueueGroup(group));
   if (warnFilter === "clean") groups = groups.filter((group) => isCleanGroup(group));
+  if (groups !== allGroups) {
+    operationSignalCounts.linkedReview = groups.filter((group) => matchesOperationsQuickView(group, "linkedIssues")).length;
+  }
   const quickViewCounts = groups === allGroups ? priorityCounts : countOperationPriorityGroups(groups);
   if (view !== "all") {
     groups = groups.filter((group) => matchesOperationsQuickView(group, view));
