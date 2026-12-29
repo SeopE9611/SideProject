@@ -26,7 +26,6 @@ export type PublicNewsCoverImage = {
 export type PublicNewsAttachment = {
   href: string;
   label: string;
-  originalFileName: string;
   byteSize: number;
 };
 

@@ -14,7 +14,6 @@ export type PublicProgramCoverImage = {
 export type PublicProgramAttachment = {
   href: string;
   label: string;
-  originalFileName: string;
   byteSize: number;
 };
 export type PublicProgram = {

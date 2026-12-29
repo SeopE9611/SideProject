@@ -1,3 +1,4 @@
+import { publicAttachmentLabel } from "@/features/content/public-attachment";
 import { readStoredContentViewCount } from "@/features/content-views/content-views.contract";
 import { PROGRAM_LIST_ORDER, findMongoContentNeighbors, type NeighborAnchor } from "@/features/content/public-content-neighbors";
 import { bodyImageSizes } from "@/features/news/body-image-assets";
@@ -44,8 +45,8 @@ export function isValidPublishedProgramDocument(
 
 const attachment = (document: WithId<Document>) => {
   const value = validAttachment(document);
-  return value ? { href: `/api/programs/${encodeURIComponent(document.slug)}/attachment`, label: value.label,
-    originalFileName: value.originalFileName, byteSize: value.byteSize } : null;
+  return value ? { href: `/api/programs/${encodeURIComponent(document.slug)}/attachment`,
+    label: publicAttachmentLabel(value), byteSize: value.byteSize } : null;
 };
 const image = (cover?: PublicGalleryCoverReference | null) => cover ?
   { src: cover.mediaUrl, altText: cover.altText, width: cover.width, height: cover.height } : null;
@@ -115,6 +116,5 @@ export async function findPublishedProgramAttachmentBySlug(slug: string) {
     .findOne({ ...publicFilter(now), slug });
   if (!document || !isValidPublishedProgramDocument(document, { requireBody: true, now })) return null;
   const value = validAttachment(document);
-  return value ? { programId: document._id.toHexString(), bucket: value.bucket, objectPath: value.objectPath,
-    originalFileName: value.originalFileName } : null;
+  return value ? { programId: document._id.toHexString(), bucket: value.bucket, objectPath: value.objectPath } : null;
 }

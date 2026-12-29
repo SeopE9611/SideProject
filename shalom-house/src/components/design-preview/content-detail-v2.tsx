@@ -17,7 +17,6 @@ const listLabel = "시안 목록으로";
 const pdfHref = base + "/sample-pdf";
 const samplePdf = {
   label: "화면 검토용 첨부 문서",
-  originalFileName: "2026년_가을_공개_시설_안내_및_방문_전_확인_사항_전체_자료_디자인_검토용.pdf",
   byteSize: 37743,
   href: pdfHref,
 };
