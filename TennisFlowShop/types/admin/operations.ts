@@ -163,6 +163,8 @@ export type OperationGroupCounts = {
   /** 운영업무 목록에 노출되는 전체 대표 업무 수 */
   totalRepresentativeTasks: number;
   todayRepresentativeTasks?: number;
+  actionableRepresentativeTasks?: number;
+  monitoringRepresentativeTasks?: number;
 };
 
 export type OperationSignalCounts = {
@@ -229,6 +231,8 @@ export type OperationWorkStageCounts = Record<OperationWorkStage, number>;
 export type AdminOperationsQuickView =
   | OperationWorkStage
   | "all"
+  | "actionable"
+  | "monitoring"
   | "today"
   | "cancelRequests"
   | "paymentCheck"
@@ -260,6 +264,8 @@ export interface AdminOperationsListResponseDto {
     page: number;
     pageSize: number;
     totalGroupsAll: number;
+    /** 상세 필터 적용 후, 빠른 보기 적용 전의 대표 업무 수 */
+    quickViewCounts?: { all: number; actionable: number; monitoring: number };
     filteredGroupsCount: number;
     totalGroups: number;
   };

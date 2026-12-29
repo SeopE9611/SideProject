@@ -18,6 +18,7 @@ import { inferNextActionForOperationGroup, inferNextActionForOperationItem, isRe
 import { getNiceStringingPaymentLabel, isStandaloneNiceStringing, needsStringingNicePaymentCheck } from "@/lib/payments/nice/stringing-payment-policy";
 import { getAdminOrderPaymentState } from "@/lib/admin/order-payment-display";
 import {
+  countOperationPriorityGroups,
   countOperationSignalGroups,
   countOperationWorkStages,
   isOperationWorkStage,
@@ -906,6 +907,8 @@ function parseWarnSort(v: string | null): AdminOperationsWarnSort {
 function parseQuickView(v: string | null): AdminOperationsQuickView {
   if (isOperationWorkStage(v)) return v;
   if (
+    v === "actionable" ||
+    v === "monitoring" ||
     v === "today" ||
     v === "cancelRequests" ||
     v === "paymentCheck" ||
@@ -2618,6 +2621,7 @@ export async function handleAdminOperationsGet(
   const standaloneStringingRepresentativeRows = allGroups.filter(
     (group) => group.anchorKind === "stringing_application",
   ).length;
+  const priorityCounts = countOperationPriorityGroups(allGroups);
   const operationGroupCounts = {
     orderManagementRepresentativeRows:
       allGroups.filter((group) => group.anchorKind === "order").length +
@@ -2627,6 +2631,8 @@ export async function handleAdminOperationsGet(
     packageRepresentativeRows: allGroups.filter((group) => group.anchorKind === "package_purchase")
       .length,
     totalRepresentativeTasks: allGroups.length,
+    actionableRepresentativeTasks: priorityCounts.actionable,
+    monitoringRepresentativeTasks: priorityCounts.monitoring,
     // 현재 목록 화면에서는 실제 오늘 생성/변경 기준이 아니라 남은 대표 업무 큐 기준입니다.
     todayRepresentativeTasks: allGroups.length,
   };
@@ -2641,6 +2647,7 @@ export async function handleAdminOperationsGet(
     groups = groups.filter((group) => !isGroupWarn(group) && isGroupReview(group));
   if (warnFilter === "pending") groups = groups.filter((group) => isPendingQueueGroup(group));
   if (warnFilter === "clean") groups = groups.filter((group) => isCleanGroup(group));
+  const quickViewCounts = groups === allGroups ? priorityCounts : countOperationPriorityGroups(groups);
   if (view !== "all") {
     groups = groups.filter((group) => matchesOperationsQuickView(group, view));
   }
@@ -2685,6 +2692,7 @@ export async function handleAdminOperationsGet(
         page,
         pageSize,
         totalGroupsAll: allGroups.length,
+        quickViewCounts,
         filteredGroupsCount,
         totalGroups: filteredGroupsCount,
       },

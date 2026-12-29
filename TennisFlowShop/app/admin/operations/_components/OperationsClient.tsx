@@ -152,6 +152,16 @@ const QUICK_VIEWS: Array<{
 }> = [
   { key: "all", label: "전체", description: "모든 운영 업무를 확인합니다." },
   {
+    key: "actionable",
+    label: "처리할 업무",
+    description: "즉시 처리, 확인 필요, 일반 처리 업무를 확인합니다.",
+  },
+  {
+    key: "monitoring",
+    label: "모니터링",
+    description: "완료 후 모니터링 중인 업무를 확인합니다.",
+  },
+  {
     key: "today",
     label: "대표 업무",
     description: "주문·대여·단독 교체서비스 기준 대표 업무를 확인합니다.",
@@ -670,7 +680,7 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
   const taskCounts = error || isLoading ? undefined : data?.operationSignalCounts;
   const quickCounts: Partial<Record<AdminOperationsQuickView, number>> = {
     ...(error || isLoading ? undefined : data?.operationWorkStageCounts),
-    all: error || isLoading ? undefined : data?.operationGroupCounts?.totalRepresentativeTasks,
+    ...(error || isLoading ? undefined : data?.pagination.quickViewCounts),
     paymentCheck: taskCounts?.paymentCheck,
     cancelRequests: taskCounts?.cancelRequests,
     shippingMissing: taskCounts?.shippingMissing,
@@ -850,6 +860,8 @@ export default function OperationsClient({ portfolioDemo = false }: { portfolioD
 
         <nav aria-label="운영 업무 빠른 보기" className="my-4 flex flex-wrap items-start gap-2">
           {quickViewButton("all")}
+          {quickViewButton("actionable")}
+          {quickViewButton("monitoring")}
           {quickViewButton("paymentCheck")}
           {QUICK_VIEW_GROUPS.map(({ label, views }) => (
             <details key={label} open={views.includes(activeQuickView) || undefined}>

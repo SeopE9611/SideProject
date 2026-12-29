@@ -9,7 +9,7 @@ import type {
 
 type OperationGroupLike = Pick<
   AdminOperationsGroup,
-  "groupQueueBucket" | "items" | "linkedFlowStatusIssue"
+  "operationPriority" | "groupQueueBucket" | "items" | "linkedFlowStatusIssue"
 >;
 
 function normalizeText(value?: string | null) {
@@ -251,6 +251,14 @@ export function countOperationWorkStages(groups: OperationGroupLike[]): Operatio
   return counts;
 }
 
+export function countOperationPriorityGroups(groups: OperationGroupLike[]) {
+  let monitoring = 0;
+  for (const group of groups) {
+    if (matchesOperationsQuickView(group, "monitoring")) monitoring += 1;
+  }
+  return { all: groups.length, actionable: groups.length - monitoring, monitoring };
+}
+
 export function matchesOperationsQuickView(
   group: OperationGroupLike,
   view: AdminOperationsQuickView,
@@ -258,6 +266,10 @@ export function matchesOperationsQuickView(
   if (isOperationWorkStage(view)) return classifyOperationWorkStages(group).has(view);
 
   switch (view) {
+    case "actionable":
+      return group.operationPriority !== "monitoring";
+    case "monitoring":
+      return group.operationPriority === "monitoring";
     case "today":
       return isTodayQueueGroup(group);
     case "cancelRequests":
