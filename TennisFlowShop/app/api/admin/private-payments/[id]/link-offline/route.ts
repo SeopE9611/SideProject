@@ -183,6 +183,7 @@ export async function POST(req: Request, ctx: Ctx) {
       .filter(Boolean)
       .join("\n");
     const record = {
+      workRevision: 0,
       offlineCustomerId: customer._id,
       userId: customer.linkedUserId ?? null,
       customerSnapshot: {

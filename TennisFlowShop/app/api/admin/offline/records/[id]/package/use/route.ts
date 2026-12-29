@@ -197,6 +197,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       const updateResult = await records.updateOne(
         { _id: recordId, ...emptyPackageUsageFilter },
         {
+          $inc: { workRevision: 1 },
           $set: {
             "packageUsage.passId": passId,
             "packageUsage.usedCount": usedCount,

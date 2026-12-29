@@ -705,7 +705,10 @@ test("실시간 리포트와 CSV는 환불만 있는 오프라인 월의 음수 
   assert.match(csv.buildRevenueReportCsv(report), /오프라인 순매출,-30000,,/);
 });
 
-const work = load("app/admin/offline/_components/offlineWork.ts", { "@/lib/date/kst": offlineDate }, { URLSearchParams });
+const work = {
+  ...load("app/admin/offline/_components/offlineWork.ts", { "@/lib/date/kst": offlineDate }, { URLSearchParams }),
+  ...load("lib/offline/work.ts"),
+};
 
 test("오프라인 업무 조회는 페이지와 무관하게 공통 조건으로 집계하고 같은 조건으로 목록을 좁힌다", async () => {
   const base = { occurredAt: oldWorkDay, kind: "stringing", status: "completed",
@@ -742,6 +745,7 @@ test("오프라인 업무 조회는 페이지와 무관하게 공통 조건으�
   const list = query => GET(new Request("https://fixture.invalid/records?includeTasks=1&" + query));
   const all = await list("");
   assert.equal(all.items.length, 20);
+  assert.equal(all.items[0].workRevision, 0);
   assert.equal(all.total, 29);
   const counts = { waiting: 21, received: 1, in_progress: 1, unpaid: 25 };
   for (const [key, count] of Object.entries(counts)) {

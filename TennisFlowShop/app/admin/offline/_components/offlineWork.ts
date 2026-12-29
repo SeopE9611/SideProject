@@ -1,4 +1,3 @@
-import type { OfflineKind, OfflineStatus, OfflinePaymentStatus } from "@/types/admin/offline";
 import { parseKstYmdBoundary } from "@/lib/date/kst";
 
 export const kinds = { stringing: "스트링 작업", package_sale: "패키지 판매", etc: "기타" };
@@ -36,37 +35,4 @@ export function offlineQuery(view: View, page: number, filters: ReturnType<typeo
     if (filters[key]) params.set(key, filters[key]);
   }
   return params.toString();
-}
-
-type Work = {
-  kind: OfflineKind;
-  status: OfflineStatus;
-  payment?: { status: OfflinePaymentStatus };
-  paymentAccounting?: unknown;
-  paymentExcluded?: boolean;
-  privatePaymentSync?: { paymentStatus?: string };
-  packageUsage?: { passId?: string; consumptionId?: string; reverted?: boolean };
-};
-
-export function nextWork(record: Work): { label: string; status?: OfflineStatus; issue?: string; payment?: boolean } {
-  const usage = record.packageUsage;
-  const paid = record.payment?.status;
-  if (usage?.passId && !usage.consumptionId && !usage.reverted) {
-    return { label: "보정 확인", issue: "패키지 차감 연결 확인 필요" };
-  }
-  if (record.privatePaymentSync?.paymentStatus === "결제취소") {
-    return { label: "기록 보기", issue: "개인결제 취소됨" };
-  }
-  if (record.status === "canceled" || paid === "refunded") return { label: "기록 보기" };
-  if (record.kind === "stringing") {
-    if (record.status === "received") return { label: "작업 시작", status: "in_progress" };
-    if (record.status === "in_progress") return { label: "완료 처리", status: "completed" };
-  }
-  if (paid === "pending" && !record.paymentExcluded && !record.paymentAccounting) {
-    return { label: record.status === "picked_up" ? "결제 기록 확인" : "결제 기록", payment: true };
-  }
-  if (record.kind === "stringing" && record.status === "completed" && paid === "paid") {
-    return { label: "수령 확인", status: "picked_up" };
-  }
-  return { label: "기록 보기" };
 }

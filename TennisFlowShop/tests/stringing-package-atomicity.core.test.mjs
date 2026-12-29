@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { Socket } from "node:net";
@@ -484,11 +485,13 @@ test("offline package use and revert routes retain caller-owned transactions and
   const ctx = { params: Promise.resolve({ id: String(appId) }) };
   const used = await use(request({ passId: String(passId), usedCount: 1 }), ctx);
   assert.equal(used.status, 200, await used.text());
+  assert.equal(m.data.offline_service_records[0].workRevision, 1);
   assert.equal(m.data.service_passes[0].remainingCount, 2);
   const restored = await revert(request({ reason: "synthetic" }), ctx);
   assert.equal(restored.status, 200, await restored.text());
   assert.equal(m.data.service_passes[0].remainingCount, 3);
   assert.equal((await revert(request({ reason: "synthetic" }), ctx)).status, 409);
+  assert.equal(m.data.offline_service_records[0].workRevision, 2);
   assert.equal(m.data.service_passes[0].remainingCount, 3);
   assert.equal(m.effects, 2);
 });
@@ -1786,25 +1789,26 @@ function offlineMoneyFixture(payment = { status: "pending", amount: 35000, metho
     audits: [],
   });
   const stubs = {
+    "node:util": { isDeepStrictEqual }, "@/lib/offline/work": load("lib/offline/work.ts"),
     "node:crypto": { createHash }, mongodb: { ObjectId }, zod: { z }, "next/server": { NextResponse: Response },
     "@/lib/mongodb": { default: Promise.resolve(m.db.client) },
     "@/lib/admin.guard": { requireAdmin: async () => ({ ok: true, db: m.db, admin: { _id: userId, role } }) },
     "@/lib/admin/roles": load("lib/admin/roles.ts"),
     "@/lib/admin/verifyAdminCsrf": { verifyAdminCsrf: () => ({ ok: true }) },
     "@/lib/audit": offlineAudit,
-    "@/lib/admin/appendAdminAudit": { appendAdminAudit: async () => {} },
+    "@/lib/admin/appendAdminAudit": { appendAdminAudit: async () => { m.effects++; } },
     "@/lib/date/kst": offlineKst,
     "@/lib/offline/payment-accounting": offlineAccounting,
     "@/lib/offline/validators": offlineValidators,
     "@/app/api/admin/offline/_lib/packageOrderOffline": offlinePackage,
   };
-  const route = (path) => load(path, stubImports(path, stubs));
-  const call = (handler, body, key = "synthetic-money", id = appId) => handler(
-    new Request("https://synthetic.invalid/offline", { method: "POST", headers: { "Idempotency-Key": key }, body: JSON.stringify(body) }),
+  const route = (path, overrides = {}) => load(path, stubImports(path, { ...stubs, ...overrides }));
+  const call = (handler, body, key = "synthetic-money", id = appId, workRevision = m.data.offline_service_records[0]?.workRevision ?? 0) => handler(
+    new Request("https://synthetic.invalid/offline", { method: "POST", headers: { "Idempotency-Key": key, "X-Offline-Work-Revision": String(workRevision) }, body: JSON.stringify(body) }),
     { params: Promise.resolve({ id: String(id) }) },
   );
   const post = route("app/api/admin/offline/records/[id]/payment/route.ts").POST;
-  return { m, route, call, money: (body, key) => call(post, body, key) };
+  return { m, route, call, money: (body, key, revision) => call(post, body, key, appId, revision) };
 }
 
 test("오프라인 결제·환불 재시도는 원결제와 고객 통계를 보존하고 같은 키의 다른 내용을 거절한다", async () => {
@@ -1864,8 +1868,8 @@ test("기존 결제의 집계용 날짜와 작업 수정·선택 삭제 보호�
   const { m, money, route, call } = offlineMoneyFixture({ status: "paid", method: "cash", amount: 94000 });
   const patch = route("app/api/admin/offline/records/[id]/route.ts").PATCH;
   const bulk = route("app/api/admin/offline/records/bulk/route.ts").DELETE;
-  assert.equal((await call(patch, { payment: { amount: 1 } })).status, 409);
-  assert.equal((await call(patch, { memo: "일반 수정", payment: { status: "paid", method: "cash", amount: 94000 }, occurredAt: refundDate })).status, 200);
+  assert.equal((await call(patch, { mode: "edit", expectedRevision: 0, payment: { amount: 1 } })).status, 409);
+  assert.equal((await call(patch, { mode: "edit", expectedRevision: 0, memo: "일반 수정", payment: { status: "paid", method: "cash", amount: 94000 }, occurredAt: refundDate })).status, 200);
   assert.equal(m.data.offline_service_records[0].payment.paidAt, undefined);
   assert.equal(m.data.offline_service_records[0].paymentAccounting.paid.occurredAt.toISOString(), saleDate);
   assert.equal((await money({ ...refundMoney, revision: 0, amount: 94000 }, "legacy-refund")).status, 200);
@@ -1896,6 +1900,7 @@ test("일반 작업 등록은 미결제·결제완료를 받고 최초 환불과
   assert.equal((await call(post, paid, "paid-create")).status, 201);
   assert.equal((await call(post, paid, "paid-create")).status, 201);
   assert.equal(m.data.offline_service_records.at(-1).paymentAccounting.paid.amount, 35000);
+  assert.equal(m.data.offline_service_records.at(-1).workRevision, 0);
   assert.equal(m.data.offline_customers[0].stats.totalPaid, 35000);
 });
 
@@ -2017,4 +2022,169 @@ test("발생일 집계는 결제일 근거가 없는 기존 작업 기록 4건�
   assert.equal(result.total.paidCount, 4);
   assert.equal(result.total.netAmount, 94000);
   assert.ok(records.every((record) => record.payment.paidAt === undefined));
+});
+
+const workPath = "app/api/admin/offline/records/[id]/route.ts";
+const advance = (expectedRevision, status) => ({ mode: "advance", expectedRevision, status });
+const editWork = (expectedRevision, changes) => ({ mode: "edit", expectedRevision, ...changes });
+
+function workFixture(fields = {}) {
+  const fixture = offlineMoneyFixture(undefined, {
+    kind: "stringing", status: "received", memo: "기존", updatedAt: new Date(saleDate),
+    lines: [{ racketName: "테스트", tensionMain: "48", mountingFee: 1000 }],
+    points: { earn: 100 }, packageUsage: { passId: "pass", consumptionId: "use" }, ...fields,
+  });
+  const patch = fixture.route(workPath).PATCH;
+  return { ...fixture, update: (body, key) => fixture.call(patch, body, key) };
+}
+
+test("오프라인 작업 진행은 미결제 완료를 허용하고 결제 후에만 수령 처리한다", async () => {
+  const { m, update, money } = workFixture();
+  const initial = clone(m.data.offline_service_records[0]);
+  for (const bad of [undefined, null, -1, "0", 0.5, Number.MAX_SAFE_INTEGER]) {
+    assert.equal((await update(advance(bad, "in_progress"))).status, 400);
+  }
+  assert.equal((await update({ ...advance(0, "in_progress"), memo: "덮어쓰기" })).status, 400);
+  assert.equal((await update({ ...advance(0, "in_progress"), workRevision: 9 })).status, 400);
+  assert.equal((await update(advance(0, "completed"))).status, 409);
+  assert.equal(m.effects, 0);
+  assert.equal((await update(advance(0, "in_progress"), "start")).status, 200);
+  assert.equal((await update(advance(0, "in_progress"), "start")).status, 200);
+  assert.equal((await update(advance(0, "in_progress"), "other")).status, 409);
+  assert.equal((await update(advance(1, "completed"), "finish")).status, 200);
+  assert.equal((await update(advance(2, "picked_up"))).status, 409);
+  const completed = m.data.offline_service_records[0];
+  assert.equal(completed.workRevision, 2);
+  for (const key of Object.keys(initial).filter(k => !["status", "updatedAt"].includes(k))) {
+    assert.deepEqual(completed[key], initial[key]);
+  }
+  assert.equal((await money(confirmMoney, "confirm", 2)).status, 200);
+  assert.equal((await money(confirmMoney, "confirm", 2)).status, 200);
+  assert.equal((await update(advance(3, "picked_up"))).status, 200);
+  assert.equal(m.data.offline_service_records[0].workRevision, 4);
+  assert.equal(m.data.offline_service_records[0].paymentAccounting.revision, 1);
+  assert.equal(m.effects, 3);
+  assert.equal(m.data.audits.length, 1);
+  for (const fields of [{ kind: "etc" }, { kind: "package_sale" }, { status: "canceled" },
+    { payment: { status: "refunded" } }, { privatePaymentSync: { paymentStatus: "결제취소" } },
+    { packageUsage: { passId: "pass" } }]) {
+    assert.equal((await workFixture(fields).update(advance(0, "in_progress"))).status, 409);
+  }
+});
+
+test("오프라인 작업 최초 동시 수정 및 트랜잭션 재시도는 원래 버전만 허용한다", async () => {
+  for (const fields of [{}, { workRevision: 0 }]) {
+    const { m, update } = workFixture(fields);
+    const result = await Promise.all([update(advance(0, "in_progress"), "A"), update(editWork(0, { status: "canceled" }), "B")]);
+    assert.deepEqual(result.map(r => r.status).sort(), [200, 409]);
+    assert.ok(m.retries > 0);
+    assert.equal(m.effects, 1);
+    assert.equal(m.data.offline_service_records[0].workRevision, 1);
+  }
+});
+
+test("오프라인 보정은 같은 시각의 A→B→A와 같은 목표 상태도 구분하고 무변경 저장은 건너뛴다", async () => {
+  const { m, update } = workFixture();
+  const change = editWork(0, { status: "completed", memo: "수정" });
+  assert.equal((await update(change, "edit")).status, 200);
+  assert.equal((await update(change, "different")).status, 409);
+  assert.equal((await update(editWork(1, { status: "received", memo: "기존" }))).status, 200);
+  m.data.offline_service_records[0].updatedAt = new Date(saleDate);
+  assert.equal((await update(change, "edit")).status, 409);
+  assert.equal((await update(editWork(2, { memo: "기존" }))).status, 200);
+  assert.equal(m.effects, 2);
+  assert.equal(m.data.offline_service_records[0].workRevision, 2);
+});
+
+test("오프라인 최종 갱신 직전 버전 충돌과 삭제를 구별하고 잘못된 감사 로그를 남기지 않는다", async () => {
+  for (const removed of [false, true]) {
+    const { m, update } = workFixture({ workRevision: 4 });
+    m.hook = ({ name, options, update: write }) => {
+      if (name !== "offline_service_records" || !write) return;
+      const rows = options.session.local.offline_service_records;
+      if (removed) rows.pop();
+      else rows[0].workRevision++;
+    };
+    const result = await update(editWork(4, { memo: "저장 금지" }));
+    assert.equal(result.status, removed ? 404 : 409);
+    if (!removed) {
+      assert.equal((await result.json()).code, "OFFLINE_WORK_CONFLICT");
+      assert.equal(m.data.offline_service_records[0].memo, "기존");
+    }
+    assert.equal(m.effects, 0);
+    assert.equal(m.data.audits.length, 0);
+  }
+});
+
+test("오프라인 작업과 결제 경합은 양방향으로 차단하고 환불·무효화 이후에도 이전 보정을 거절한다", async () => {
+  const { m, update, money } = workFixture();
+  assert.equal((await money(confirmMoney, "pay", 0)).status, 200);
+  assert.equal((await update(editWork(0, { payment: { amount: 10 } }))).status, 409);
+  assert.equal((await update(advance(0, "in_progress"))).status, 409);
+  assert.equal((await money(refundMoney, "refund", 1)).status, 200);
+  assert.equal((await update(editWork(1, { memo: "환불 전" }))).status, 409);
+  assert.equal((await money({ action: "correct", correction: "void_refund", revision: 2, reason: "기록 오류" }, "void", 2)).status, 200);
+  assert.equal((await update(editWork(2, { memo: "무효화 전" }))).status, 409);
+  assert.equal(m.effects, 0);
+  assert.equal(m.data.audits.length, 3);
+  assert.equal(m.data.offline_service_records[0].payment.amount, 35000);
+  for (const patch of [{ status: "canceled" }, { payment: { amount: 10 } }]) {
+    const other = workFixture();
+    assert.equal((await other.update(editWork(0, patch))).status, 200);
+    assert.equal((await other.money(confirmMoney, "old", 0)).status, 409);
+    assert.equal(other.m.data.audits.length, 0);
+    assert.equal(other.m.data.offline_customers[0].stats.totalPaid, 0);
+    assert.equal(other.m.data.offline_service_records[0].paymentAccounting, undefined);
+  }
+});
+
+test("오프라인 작업 PATCH 인증 및 CSRF 거부는 세션과 쓰기를 시작하지 않는다", async () => {
+  const { m, route, call } = workFixture();
+  for (const status of [401, 403]) {
+    const reject = () => ({ ok: false, res: new Response(null, { status }) });
+    const handler = route(workPath, status === 401 ? { "@/lib/admin.guard": { requireAdmin: reject } }
+      : { "@/lib/admin/verifyAdminCsrf": { verifyAdminCsrf: reject } }).PATCH;
+    assert.equal((await call(handler, advance(0, "in_progress"))).status, status);
+  }
+  assert.equal(m.sessions?.length ?? 0, 0);
+  assert.equal(m.effects, 0);
+});
+
+test("오프라인 작업 개인결제·패키지·포인트 변경 뒤 이전 요청과 버전 없는 신규 결제를 거절한다", async () => {
+  for (const changes of [
+    { source: "private_payment", revenueExcluded: true, privatePaymentSync: { paymentStatus: "결제취소" } },
+    { packageUsage: { passId: "pass", revertedAt: new Date() } },
+    { points: { earn: 200 } },
+  ]) {
+    const { m, update } = workFixture();
+    await m.db.collection("offline_service_records").updateOne({ _id: appId }, { $set: changes, $inc: { workRevision: 1 } });
+    assert.equal((await update(editWork(0, { memo: "오래된 내용" }))).status, 409);
+    assert.equal(m.effects, 0);
+    if (changes.revenueExcluded) {
+      assert.equal((await update(editWork(1, { payment: { amount: 1 } }))).status, 409);
+    }
+  }
+  const { route, m } = workFixture();
+  const pay = route("app/api/admin/offline/records/[id]/payment/route.ts").POST;
+  const result = await pay(new Request("https://synthetic.invalid/offline", {
+    method: "POST", headers: { "Idempotency-Key": "old-client" }, body: JSON.stringify(confirmMoney),
+  }), { params: Promise.resolve({ id: String(appId) }) });
+  assert.equal(result.status, 400);
+  assert.equal(m.data.audits.length, 0);
+});
+
+test("오프라인 작업 Demo는 실제 CSRF 공통 경계에서 PATCH와 금전 처리를 거부한다", async () => {
+  const { route, m } = workFixture();
+  const server = { "next/server": { NextResponse: Response } };
+  const demo = load("lib/admin/portfolio-demo-readonly.server.ts", { ...server, "server-only": {} }, { PORTFOLIO_DEMO_MODE: "true" });
+  const csrf = load("lib/admin/verifyAdminCsrf.ts", {
+    ...server, "@/lib/admin/adminCsrf": {}, "@/lib/admin/portfolio-demo-readonly.server": demo,
+  });
+  for (const [path, method] of [[workPath, "PATCH"], ["app/api/admin/offline/records/[id]/payment/route.ts", "POST"]]) {
+    const handler = route(path, { "@/lib/admin/verifyAdminCsrf": csrf })[method];
+    const result = await handler(new Request("https://synthetic.invalid/offline", { method }), { params: Promise.resolve({ id: String(appId) }) });
+    assert.equal(result.status, 403);
+    assert.equal((await result.json()).code, "PORTFOLIO_DEMO_READ_ONLY");
+  }
+  assert.equal(m.sessions?.length ?? 0, 0);
 });
