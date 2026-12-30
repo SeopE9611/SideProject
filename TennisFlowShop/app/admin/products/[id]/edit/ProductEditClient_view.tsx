@@ -25,7 +25,8 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { runAdminActionWithToast } from "@/lib/admin/adminActionHelpers";
-import { AdminFetchError, adminMutator } from "@/lib/admin/adminFetcher";
+import { ProductDeleteNotice, deleteNotice, type DeleteNotice } from "../../ProductDeleteNotice";
+import { AdminFetchError, adminMutator, getAdminErrorMessage } from "@/lib/admin/adminFetcher";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import {
   UNSAVED_CHANGES_MESSAGE,
@@ -35,7 +36,7 @@ import { normalizeFeatureScoresTo100 } from "@/lib/product-feature-score";
 import { supabase } from "@/lib/supabase";
 import { SUPABASE_STORAGE_BUCKET } from "@/lib/storage-config";
 import { blockPortfolioDemoStorageUpload } from "@/lib/storage-upload.client";
-import { showErrorToast } from "@/lib/toast";
+import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { adminFormHintTooltipClass } from "@/lib/tooltip-style";
 import { cn } from "@/lib/utils";
 import type {
@@ -143,7 +144,7 @@ function EditLoadingSkeleton() {
   );
 }
 
-export default function ProductEditClient({ productId }: { productId: string }) {
+export default function ProductEditClient({ productId, readOnly }: { productId: string; readOnly: boolean }) {
   // 기본 정보
   const [basicInfo, setBasicInfo] = useState({
     name: "",
@@ -746,6 +747,7 @@ export default function ProductEditClient({ productId }: { productId: string }) 
   useUnsavedChangesGuard(isDirty && !submitting && !uploading && !deleting);
 
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
+  const [notice, setNotice] = useState<DeleteNotice>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const isInitialClientLoading = isLoading || (isValidating && baselineRef.current === null);
 
@@ -757,6 +759,7 @@ export default function ProductEditClient({ productId }: { productId: string }) 
         body: JSON.stringify({ ...fields, expectedRevision: initialRevision.current }),
       });
     } catch (err) {
+      if (method === "DELETE" && deleteNotice(err)) throw err;
       if (err instanceof AdminFetchError && [404, 409].includes(err.status)) setConflict(true);
       throw err;
     }
@@ -1092,22 +1095,23 @@ export default function ProductEditClient({ productId }: { productId: string }) 
   };
 
   const handleDelete = () => {
-    if (uploading || submitting || submitRef.current || deleting || deleteRef.current) return;
+    if (readOnly || uploading || submitting || submitRef.current || deleting || deleteRef.current) return;
     if (conflict) return setReloadOpen(true);
     setDeleteDialogOpen(true);
   };
 
   const executeDelete = async () => {
-    if (conflict || deleteRef.current || submitRef.current || !baselineRef.current) return;
+    if (readOnly || conflict || deleteRef.current || submitRef.current || !baselineRef.current) return;
     deleteRef.current = true;
     setDeleting(true);
     try {
-      const result = await runAdminActionWithToast({
-        action: () => changeProduct("DELETE"),
-        successMessage: "상품이 삭제되었습니다.",
-        fallbackErrorMessage: "삭제 중 오류가 발생했습니다.",
-      });
-      if (result) router.push("/admin/products");
+      await changeProduct("DELETE");
+      showSuccessToast("상품이 삭제되었습니다.");
+      router.push("/admin/products");
+    } catch (error) {
+      const block = deleteNotice(error);
+      if (block) setNotice(block);
+      else showErrorToast(getAdminErrorMessage(error));
     } finally {
       setDeleting(false);
       deleteRef.current = false;
@@ -1192,18 +1196,20 @@ export default function ProductEditClient({ productId }: { productId: string }) 
             actions={
               <>
                 <StepIndicator current={currentStepIndex + 1} total={STEPS.length} />
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  ref={deleteButton}
-                  onClick={handleDelete}
-                  disabled={isInitialClientLoading || uploading || submitting || deleting}
-                  className="gap-1"
-                >
-                  <Delete className="h-4 w-4" />
-                  삭제
-                </Button>
+                {!readOnly && (
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    ref={deleteButton}
+                    onClick={handleDelete}
+                    disabled={isInitialClientLoading || uploading || submitting || deleting}
+                    className="gap-1"
+                  >
+                    <Delete className="h-4 w-4" />
+                    삭제
+                  </Button>
+                )}
               </>
             }
           />
@@ -2823,21 +2829,26 @@ export default function ProductEditClient({ productId }: { productId: string }) 
         onConfirm={() => window.location.reload()}
         restoreFocus={() => reloadButton.current?.focus()}
       />
-      <ProductEditDialogs
-        open={deleteDialogOpen}
-        restoreFocus={() => deleteButton.current?.focus()}
-        onOpenChange={(open) => { if (!deleteRef.current) setDeleteDialogOpen(open); }}
-        confirmDisabled={deleting}
-        onConfirm={() => {
-          void executeDelete();
-        }}
-        title="상품 삭제 확인"
-        description={`영향 개수: 1개 상품\n이 작업은 되돌릴 수 없습니다. 정말 삭제하시겠습니까?`}
-        confirmText="삭제"
-        severity="danger"
-        eventKey="admin-products-edit-delete"
-        eventMeta={{ productId }}
-      />
+      {!readOnly && (
+        <>
+          <ProductEditDialogs
+            open={deleteDialogOpen}
+            restoreFocus={() => { if (!notice) deleteButton.current?.focus(); }}
+            onOpenChange={(open) => { if (!deleteRef.current) setDeleteDialogOpen(open); }}
+            confirmDisabled={deleting}
+            onConfirm={() => {
+              void executeDelete();
+            }}
+            title="상품 삭제 확인"
+            description={`${basicInfo.name || "상품명 없음"}\n이 작업은 되돌릴 수 없습니다. 정말 삭제하시겠습니까?`}
+            confirmText="삭제"
+            severity="danger"
+            eventKey="admin-products-edit-delete"
+            eventMeta={{ productId }}
+          />
+          <ProductDeleteNotice notice={notice} close={() => setNotice(null)} restoreFocus={() => deleteButton.current?.focus()} />
+        </>
+      )}
     </>
   );
 }

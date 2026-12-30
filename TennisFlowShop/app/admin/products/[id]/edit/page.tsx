@@ -1,5 +1,5 @@
 import ProductEditClient from "@/app/admin/products/[id]/edit/ProductEditClient";
-import React from "react";
+import { isPortfolioDemoReadOnly } from "@/lib/admin/portfolio-demo-readonly.server";
 
 import type { Metadata } from "next";
 
@@ -13,5 +13,5 @@ interface Props {
 
 export default async function EditProductPage({ params }: Props) {
   const { id } = await params;
-  return <ProductEditClient productId={id} />;
+  return <ProductEditClient productId={id} readOnly={isPortfolioDemoReadOnly()} />;
 }
