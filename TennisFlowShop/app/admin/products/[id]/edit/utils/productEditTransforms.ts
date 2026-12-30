@@ -92,6 +92,38 @@ export function normalizeHybridState(product: ProductDetail): ProductEditHydbrid
   };
 }
 
+export function availableVariantStock(rows: ProductVariantInventory[]) {
+  return rows.reduce((sum, row) => sum + (!row.isSoldOut && Number.isFinite(row.stock) ? row.stock : 0), 0);
+}
+
+export function initialBasicInfo(p: ProductDetail, main: HybridMainSpec) {
+  return withHybridDefaults({
+    name: p.name ?? "",
+    sku: p.sku ?? "",
+    shortDescription: p.shortDescription ?? "",
+    description: p.description ?? "",
+    brand: p.brand ?? "",
+    material: p.material ?? "",
+    gauge: p.gauge ?? "",
+    color: p.color ?? "",
+    length: p.length ?? "",
+    price: Number(p.price ?? 0),
+    mountingFee: Number(p.mountingFee ?? 0),
+    shippingFee: Number(p.shippingFee ?? 3000),
+  }, main);
+}
+
+export function withHybridDefaults(info: ProductBasicInfoForm, main: HybridMainSpec) {
+  if (info.material !== "hybrid") return info;
+  return {
+    ...info,
+    brand: info.brand || main.brand || "",
+    gauge: info.gauge || main.gauge || "",
+    color: info.color || main.color || "",
+    length: info.length || "12",
+  };
+}
+
 export function buildProductEditInitialSnapshot(product: ProductDetail): string {
   const hybridState = normalizeHybridState(product);
 
@@ -170,7 +202,11 @@ export function buildProductEditInitialSnapshot(product: ProductDetail): string 
 }
 
 export function buildProductEditSnapshot(input: ProductEditSnapshotInput): string {
-  return JSON.stringify(input);
+  // 입력을 지운 게이지 칸은 처음부터 비어 있던 칸과 같다. 저장 배열 순서는 유지한다.
+  const gaugeInputsByColor = Object.fromEntries(
+    Object.entries(input.gaugeInputsByColor).filter(([, value]) => value !== ""),
+  );
+  return JSON.stringify({ ...input, gaugeInputsByColor });
 }
 
 export function sanitizeUploadFileName(fileName: string, timestamp = Date.now()): string {

@@ -16,6 +16,7 @@ interface StepNavigationProps {
   canGoNext?: boolean;
   backHref?: string;
   onBackClick?: (e: React.MouseEvent) => void;
+  hideSubmit?: boolean;
   submitLabel?: string;
   className?: string;
 }
@@ -31,6 +32,7 @@ export function StepNavigation({
   canGoNext = true,
   backHref = "/admin/products",
   onBackClick,
+  hideSubmit = false,
   submitLabel = "저장",
   className,
 }: StepNavigationProps) {
@@ -69,7 +71,7 @@ export function StepNavigation({
         )}
 
         {/* Next step or Submit */}
-        {isLastStep ? (
+        {isLastStep ? hideSubmit ? null : (
           <Button
             type="submit"
             variant="default"
