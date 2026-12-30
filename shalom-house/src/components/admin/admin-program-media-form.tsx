@@ -1,9 +1,12 @@
 "use client";
+
+import { withProgramReturn } from "@/components/admin/program-return";
 import { FormEvent, useState } from "react";
 import { uploadAdminPdf } from "@/lib/client-pdf-transfer";
 import { AdminContentMediaSummary } from "./admin-content-media-summary";
 import { useAdminFormDirtyGuard } from "@/lib/use-admin-unsaved-changes-guard";
 export type AdminProgramMediaFormProps = {
+  returnTo?: string;
   programId: string;
   expectedUpdatedAt: string;
   editable: boolean;
@@ -92,7 +95,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
       setError({ form: "현재 서버 응답을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요." });
       return;
     }
-    navigateAfterSave(() => window.location.assign(body.redirectTo!));
+    navigateAfterSave(() => window.location.assign(withProgramReturn(body.redirectTo!, props.returnTo)));
   }
   async function saveCover(event: FormEvent) {
     event.preventDefault();

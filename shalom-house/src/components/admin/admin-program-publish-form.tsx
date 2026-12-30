@@ -1,5 +1,7 @@
 "use client";
 
+import { withProgramReturn } from "@/components/admin/program-return";
+
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
@@ -9,6 +11,7 @@ import {
 } from "@/features/programs/program.admin-validation";
 
 export type AdminProgramPublishFormProps = {
+  returnTo?: string;
   postId: string;
   expectedUpdatedAt: string;
 };
@@ -86,7 +89,7 @@ export function AdminProgramPublishForm(props: AdminProgramPublishFormProps) {
       ) {
         const fallback = `/admin/programs/${props.postId}?published=1`;
         const redirectTo = responseBody.redirectTo.startsWith("/admin/programs/") ? responseBody.redirectTo : fallback;
-        router.push(redirectTo);
+        router.push(withProgramReturn(redirectTo, props.returnTo));
         router.refresh();
         return;
       }

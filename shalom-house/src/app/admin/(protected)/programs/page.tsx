@@ -158,7 +158,7 @@ export default async function AdminProgramsPage({ searchParams }: { searchParams
                   </p>
                   <p>
                     <strong className={styles.label}>게시 상태 </strong>
-                    <SemanticStatusBadge tone={publicationTone[item.publicationStatus]}>{getProgramPublicationStatusLabel(item.publicationStatus)}</SemanticStatusBadge>
+                    <SemanticStatusBadge tone={publicationTone[item.publicationStatus]}>{item.requiresReapproval && item.publicationStatus === "draft" ? "수정용 초안" : getProgramPublicationStatusLabel(item.publicationStatus)}</SemanticStatusBadge>
                   </p>
                   <p>
                     <strong className={styles.label}>승인 상태 </strong>

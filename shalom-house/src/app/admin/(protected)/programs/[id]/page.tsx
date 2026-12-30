@@ -1,6 +1,7 @@
 import { NewsRichBody } from "@/components/news/news-rich-body";
 import { formatAdminDate } from "@/lib/format-admin-date";
 import { AdminContentDetailLayout } from "@/components/admin/admin-content-detail-layout";
+import { withProgramReturn } from "@/components/admin/program-return";
 import { getAdminListReturnHref } from "@/lib/admin-list-return";
 import { AdminSectionNavigation } from "@/components/admin/admin-section-navigation";
 import { SemanticStatusBadge, type SemanticStatusTone } from "@/components/ui/semantic-status-badge";
@@ -72,6 +73,7 @@ export default async function AdminProgramDetailPage({
   const canRequestReview = Boolean(admin && hasAdminPermission(admin, "content.request_review"));
   const canDecideReview = Boolean(admin && hasAdminPermission(admin, "content.decide_review"));
   const canPublish = Boolean(admin && hasAdminPermission(admin, "content.publish"));
+  const canRevise = post.canStartRevision && canUpdate && canPublish;
   const canDirectPublish = Boolean(admin && hasAdminPermission(admin, "content.direct_publish"));
   const auditHistory = await listAdminProgramAuditHistory({ contentId: post.id });
   const coverOptions = await listAdminPublicGalleryCoverOptions();
@@ -97,7 +99,7 @@ export default async function AdminProgramDetailPage({
             <>
               {post.isEditable && canUpdate ? (
                 <Link
-                  href={`/admin/programs/${post.id}/edit`}
+                  href={withProgramReturn(`/admin/programs/${post.id}/edit`, backHref)}
                   className="inline-flex min-h-11 items-center rounded-control bg-primary px-5 py-2 font-semibold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 >
                   프로그램 수정
@@ -134,12 +136,13 @@ export default async function AdminProgramDetailPage({
               ? [{ id: "admin-program-direct-publish-heading", label: "바로 게시" }]
               : []),
             ...(post.canRequestReview && canRequestReview
-              ? [{ id: "admin-program-request-review-heading", label: isRejectedDraft ? "재검토 요청" : "검토 요청" }]
+              ? [{ id: "admin-program-request-review-heading", label: isRejectedDraft || post.requiresReapproval ? "재검토 요청" : "검토 요청" }]
               : []),
             ...(post.canDecideReview && canDecideReview
               ? [{ id: "admin-program-decide-review-heading", label: "검토 결과 처리" }]
               : []),
             ...(post.canPublish && canPublish ? [{ id: "admin-program-publish-heading", label: "게시" }] : []),
+            ...(canRevise ? [{ id: "program-revision-heading", label: "수정용 초안으로 전환" }] : []),
             ...(post.canManagePublicationState && canPublish
               ? [{ id: "admin-program-publication-state-heading", label: "게시 상태 변경" }]
               : []),
@@ -150,6 +153,9 @@ export default async function AdminProgramDetailPage({
         />
       }
     >
+      {post.isEditable && post.requiresReapproval ? (
+        <aside className="admin-notice">수정용 초안입니다. 수정 후 다시 검토를 요청해 주세요. 승인 후 게시할 수 있습니다.</aside>
+      ) : null}
       {!post.isEditable ? (
         <aside className="admin-notice">
           {isPendingReview ? (
@@ -159,7 +165,7 @@ export default async function AdminProgramDetailPage({
             </>
           ) : isApprovedReview ? (
             <>
-              <p className="font-semibold">검토 승인이 완료된 프로그램입니다.</p>
+              <p className="font-semibold">{post.canStartRevision ? "게시가 중단된 프로그램입니다." : "검토 승인이 완료된 프로그램입니다."}</p>
               <p className="mt-2 text-small text-muted-foreground">
                 최종 공개 내용을 확인한 뒤 아래 게시 절차를 진행해 주세요.
               </p>
@@ -220,6 +226,7 @@ export default async function AdminProgramDetailPage({
       </section>
 
       <AdminProgramMediaForm
+        returnTo={backHref}
         programId={post.id}
         expectedUpdatedAt={post.updatedAt}
         editable={post.isEditable && canUpdate}
@@ -274,7 +281,7 @@ export default async function AdminProgramDetailPage({
       {post.canRequestReview && canRequestReview ? (
         <AdminWorkflowPanel
           id="admin-program-request-review-heading"
-          title={isRejectedDraft ? "재검토 요청" : "검토 요청"}
+          title={isRejectedDraft || post.requiresReapproval ? "재검토 요청" : "검토 요청"}
           description={
             <>
               {isRejectedDraft ? (
@@ -292,7 +299,7 @@ export default async function AdminProgramDetailPage({
             </>
           }
         >
-          <AdminProgramReviewRequestForm postId={post.id} expectedUpdatedAt={post.updatedAt} />
+          <AdminProgramReviewRequestForm returnTo={backHref} postId={post.id} expectedUpdatedAt={post.updatedAt} />
         </AdminWorkflowPanel>
       ) : null}
 
@@ -310,7 +317,7 @@ export default async function AdminProgramDetailPage({
             </>
           }
         >
-          <AdminProgramReviewDecisionForm postId={post.id} expectedUpdatedAt={post.updatedAt} />
+          <AdminProgramReviewDecisionForm returnTo={backHref} postId={post.id} expectedUpdatedAt={post.updatedAt} />
         </AdminWorkflowPanel>
       ) : null}
 
@@ -328,7 +335,17 @@ export default async function AdminProgramDetailPage({
             </>
           }
         >
-          <AdminProgramPublishForm postId={post.id} expectedUpdatedAt={post.updatedAt} />
+          <AdminProgramPublishForm returnTo={backHref} postId={post.id} expectedUpdatedAt={post.updatedAt} />
+        </AdminWorkflowPanel>
+      ) : null}
+
+      {canRevise ? (
+        <AdminWorkflowPanel
+          id="program-revision-heading"
+          title="내용 수정"
+          description="내용이나 사진을 수정하려면 수정용 초안으로 전환해 주세요. 기존 승인이 초기화되며 수정 후 다시 검토와 승인을 받아야 합니다."
+        >
+          <AdminProgramPublicationStateForm revision postId={post.id} expectedUpdatedAt={post.updatedAt} />
         </AdminWorkflowPanel>
       ) : null}
 
@@ -346,7 +363,7 @@ export default async function AdminProgramDetailPage({
             </>
           }
         >
-          <AdminProgramPublicationStateForm postId={post.id} expectedUpdatedAt={post.updatedAt} />
+          <AdminProgramPublicationStateForm returnTo={backHref} postId={post.id} expectedUpdatedAt={post.updatedAt} />
         </AdminWorkflowPanel>
       ) : null}
 

@@ -1,4 +1,6 @@
 "use client";
+
+import { withProgramReturn } from "@/components/admin/program-return";
 import { AdminNewsRichEditor } from "./admin-news-rich-editor";
 import { newsBodyToDocument, type NewsBodyDocument } from "@/features/news/news.rich-text";
 import { AdminDraftPdf, draftPdfRecoveryMessage, saveDraftPdf, type DraftPdf, type DraftPdfChange } from "./admin-draft-pdf";
@@ -24,6 +26,8 @@ export type AdminProgramDraftFormProps =
   | { mode: "create" }
   | {
       mode: "edit";
+      returnTo?: string;
+      requiresReapproval?: boolean;
       programId: string;
       expectedUpdatedAt: string;
       pdfEditable?: boolean;
@@ -52,6 +56,7 @@ const fields = [
   ["sortOrder", "정렬 순서", "number"],
 ] as const;
 export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
+  const returnTo = props.mode === "edit" ? props.returnTo : undefined;
   const router = useRouter();
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
   const [errors, setErrors] = useState<AdminProgramDraftFieldErrors>({});
@@ -129,7 +134,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
             pdfChange, attachment?.label ?? "첨부 PDF", d.get("draftPdfSafetyConfirmed") === "on");
           const id = body.id;
           const mediaHref = typeof id === "string" && /^[a-f0-9]{24}$/.test(id)
-            ? `/admin/programs/${id}#program-media-heading`
+            ? withProgramReturn(`/admin/programs/${id}#program-media-heading`, returnTo)
             : "/admin/programs";
           if (error) {
             setPdfRecovery({ href: mediaHref, error });
@@ -142,10 +147,11 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
           return;
         }
         navigateAfterSave(() => {
-          router.push(
+          router.push(withProgramReturn(
             body.redirectTo ??
               (props.mode === "create" ? "/admin/programs?created=1" : `/admin/programs/${props.programId}?updated=1`),
-          );
+            returnTo,
+          ));
           router.refresh();
         });
         return;
@@ -197,7 +203,9 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
       {fields.map(([name, label, kind]) => {
         const help =
           name === "slug"
-            ? "공개 주소의 마지막 부분입니다. 영문 소문자, 숫자와 하이픈(-)으로 입력해 주세요. 예를 들어 daily-life를 입력하면 /life/programs/daily-life 주소로 연결됩니다."
+            ? props.mode === "edit" && props.requiresReapproval
+              ? "기존 공개 주소를 유지하기 위해 수정용 초안에서는 변경할 수 없습니다."
+              : "공개 주소의 마지막 부분입니다. 영문 소문자, 숫자와 하이픈(-)으로 입력해 주세요. 예를 들어 daily-life를 입력하면 /life/programs/daily-life 주소로 연결됩니다."
             : name === "body"
               ? "본문에 제목·목록·링크를 추가할 수 있습니다."
               : name === "operationStatusLabel"
@@ -265,6 +273,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
                 type={kind === "number" ? "number" : "text"}
                 required={required}
                 maxLength={maxLength}
+                readOnly={name === "slug" && props.mode === "edit" && props.requiresReapproval}
                 pattern={name === "slug" ? "[a-z0-9]+(?:-[a-z0-9]+)*" : undefined}
                 autoCapitalize={name === "slug" ? "none" : undefined}
                 spellCheck={name === "slug" ? false : undefined}
@@ -316,7 +325,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
         <p className="break-words text-small">현재 첨부 PDF · {attachment.originalFileName}</p>
       ) : null}
       </fieldset>
-      <AdminStickyFormActions cancelHref={props.mode === "create" ? "/admin/programs" : `/admin/programs/${props.programId}`}>
+      <AdminStickyFormActions cancelHref={props.mode === "create" ? "/admin/programs" : withProgramReturn(`/admin/programs/${props.programId}`, returnTo)}>
         <Button type="submit" disabled={busy || imageUploading || Boolean(pdfError)}>
           {busy ? "저장 중…" : props.mode === "create" ? "초안 저장" : "변경 사항 저장"}
         </Button>

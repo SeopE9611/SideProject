@@ -6,7 +6,7 @@ import { MongoServerError, ObjectId, type ClientSession, type Db, type Filter, t
 import type { AdminPrincipal } from "@/features/admin-auth/admin-auth.types";
 import { getMongoClient, getMongoDatabase } from "@/lib/mongodb";
 
-import { insertProgramAuditEvent } from "./program.audit-repository";
+import { hasProgramUnpublishEvent, insertProgramAuditEvent } from "./program.audit-repository";
 import {
   createProgramAuditSnapshot,
   getDraftChangedFields,
@@ -50,6 +50,7 @@ export type AdminProgramListItem = {
   createdAt: string;
   updatedAt: string;
   isPubliclyVisible: boolean;
+  requiresReapproval: boolean;
 };
 
 export type AdminProgramDetail = AdminProgramListItem & {
@@ -61,6 +62,7 @@ export type AdminProgramDetail = AdminProgramListItem & {
   isEditable: boolean;
   canRequestReview: boolean;
   canDirectPublish: boolean;
+  canStartRevision: boolean;
   canDecideReview: boolean;
   canPublish: boolean;
   canManagePublicationState: boolean;
@@ -143,7 +145,7 @@ export type ChangeAdminProgramPublicationStateResult =
       id: string;
       slug: string;
       action: AdminProgramPublicationAction;
-      publicationStatus: "review" | "archived";
+      publicationStatus: "review" | "archived" | "draft";
       publishedAt: string | null;
       updatedAt: string;
     }
@@ -324,6 +326,7 @@ function hasValidActiveProgramState(document: Pick<MongoProgramDocument,
 
 function toAdminProgramListItem(document: WithId<MongoProgramDocument>, now: Date): AdminProgramListItem | null {
   if (
+    (document.requiresReapproval !== undefined && document.requiresReapproval !== true) ||
     !isValidProgramSlug(document.slug) ||
     !(typeof document.category === "string" && document.category.trim().length > 0) ||
     !isProgramPublicationStatus(document.publicationStatus) ||
@@ -345,6 +348,7 @@ function toAdminProgramListItem(document: WithId<MongoProgramDocument>, now: Dat
   return {
     id: document._id.toString(),
     slug: document.slug,
+    requiresReapproval: document.requiresReapproval === true,
     category: document.category,
     title: document.title,
     summary: document.summary,
@@ -412,6 +416,7 @@ export async function findAdminProgramPostById(id: string, now: Date = new Date(
         bodyImages: 1,
         operationStatusLabel: 1,
         sortOrder: 1,
+        requiresReapproval: 1,
         publicationStatus: 1,
         approvalStatus: 1,
         publishedAt: 1,
@@ -443,10 +448,13 @@ export async function findAdminProgramPostById(id: string, now: Date = new Date(
     purpose: document.purpose,
     body: document.body,
     isEditable: isEditableDraftState(document.publicationStatus, document.approvalStatus, document.publishedAt),
-    canDirectPublish: isEditableDraftState(document.publicationStatus, document.approvalStatus, document.publishedAt),
+    canStartRevision: !document.requiresReapproval &&
+      isApprovedReviewState(document.publicationStatus, document.approvalStatus, document.publishedAt) &&
+      await hasProgramUnpublishEvent(database, document._id, document.updatedAt),
+    canDirectPublish: !document.requiresReapproval && isEditableDraftState(document.publicationStatus, document.approvalStatus, document.publishedAt),
     canRequestReview: isEditableDraftState(document.publicationStatus, document.approvalStatus, document.publishedAt),
     canDecideReview: isPendingReviewState(document.publicationStatus, document.approvalStatus, document.publishedAt),
-    canPublish: isApprovedReviewState(document.publicationStatus, document.approvalStatus, document.publishedAt),
+    canPublish: !document.requiresReapproval && isApprovedReviewState(document.publicationStatus, document.approvalStatus, document.publishedAt),
     coverGalleryItemId: document.coverGalleryItemId?.toHexString() ?? null,
     attachment: document.attachment ?? null,
     canManagePublicationState: isPublishedApprovedState(
@@ -478,7 +486,7 @@ async function changeProgramAndInsertAudit(input: {
   const collection = input.database.collection<MongoProgramDocument>(PROGRAM_COLLECTION_NAME);
   const before = await collection.findOneAndUpdate(
     input.filter,
-    { $set: input.set },
+    { $set: input.set, ...(input.action === "review_approved" ? { $unset: { requiresReapproval: "" as const } } : {}) },
     {
       session: input.session,
       returnDocument: "before",
@@ -488,6 +496,7 @@ async function changeProgramAndInsertAudit(input: {
   if (!before) return null;
   const after: MongoProgramDocument = {
     _id: before._id,
+    requiresReapproval: input.action === "review_approved" ? undefined : input.set.requiresReapproval ?? before.requiresReapproval,
     slug: input.set.slug ?? before.slug,
     category: input.set.category ?? before.category,
     title: input.set.title ?? before.title,
@@ -540,6 +549,33 @@ export async function changeAdminProgramPublicationState(input: {
   const eventId = new ObjectId();
   const nextUpdatedAt = createNextUpdatedAt(input.expectedUpdatedAt, input.now ?? new Date());
   return runProgramAdminTransaction(async ({ database, session }) => {
+    if (input.action === "revise") {
+      const current = await database.collection<MongoProgramDocument>(PROGRAM_COLLECTION_NAME)
+        .findOne({ _id: programId, ...activeDocumentFilter }, { session });
+      if (!current) return { ok: false, reason: "not_found" };
+      if (!isValidActiveProgramDocument(current)) return { ok: false, reason: "not_manageable" };
+      if (current.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()) return { ok: false, reason: "edit_conflict" };
+      if (current.requiresReapproval ||
+          !isApprovedReviewState(current.publicationStatus, current.approvalStatus, current.publishedAt) ||
+          !await hasProgramUnpublishEvent(database, programId, current.updatedAt, session))
+        return { ok: false, reason: "not_manageable" };
+      const revision = await changeProgramAndInsertAudit({
+        database, session, programId, eventId, actor: input.actor, action: "revision_started", toVersionAt: nextUpdatedAt,
+        filter: {
+          _id: programId, ...activeDocumentFilter, updatedAt: input.expectedUpdatedAt,
+          publicationStatus: "review", approvalStatus: "approved", publishedAt: { $type: "null" },
+          requiresReapproval: { $exists: false },
+        },
+        set: {
+          publicationStatus: "draft", approvalStatus: "pending", publishedAt: null,
+          requiresReapproval: true, updatedAt: nextUpdatedAt,
+        },
+        changedFields: ["publicationStatus", "approvalStatus", "requiresReapproval"],
+      });
+      if (!revision) return { ok: false, reason: "edit_conflict" };
+      return { ok: true, id: programId.toHexString(), slug: current.slug, action: input.action,
+        publicationStatus: "draft", publishedAt: null, updatedAt: nextUpdatedAt.toISOString() };
+    }
     const change = await changeProgramAndInsertAudit({
       database,
       session,
@@ -618,6 +654,7 @@ export async function directPublishAdminProgramPost(input: {
       action: "direct_published",
       toVersionAt: transitionAt,
       filter: {
+        requiresReapproval: { $exists: false },
         _id: programId,
         ...activeDocumentFilter,
         publicationStatus: "draft",
@@ -645,7 +682,7 @@ export async function directPublishAdminProgramPost(input: {
       .collection<MongoProgramDocument>(PROGRAM_COLLECTION_NAME)
       .findOne({ _id: programId }, { session });
     if (!current || current.deletedAt != null) return { ok: false, reason: "not_found" };
-    if (!isEditableDraftState(current.publicationStatus, current.approvalStatus, current.publishedAt))
+    if (current.requiresReapproval || !isEditableDraftState(current.publicationStatus, current.approvalStatus, current.publishedAt))
       return { ok: false, reason: "not_direct_publishable" };
     if (current.updatedAt.getTime() !== input.expectedUpdatedAt.getTime())
       return { ok: false, reason: "edit_conflict" };
@@ -673,6 +710,7 @@ export async function publishAdminProgram(input: {
       action: "published",
       toVersionAt: publicationTime,
       filter: {
+        requiresReapproval: { $exists: false },
         _id: programId,
         ...activeDocumentFilter,
         publicationStatus: "review",
@@ -729,6 +767,7 @@ export async function updateAdminProgramDraft(input: {
         return { ok: false, reason: "edit_conflict" };
       if (!Array.isArray(current.body) || !current.body.every(isNonEmptyString))
         return { ok: false, reason: "not_editable" };
+      if (current.requiresReapproval && input.draft.slug !== current.slug) return { ok: false, reason: "not_editable" };
       const resolved = resolveNewsBodyUpdate(current.body, current.bodyDocument, input.draft.body, input.draft.bodyDocument);
       if (!resolved.ok) return resolved;
       const bodyImages = resolveBodyImageAssets(
@@ -869,7 +908,9 @@ export async function decideAdminProgramReview(input: {
             approvalStatus: "rejected",
             updatedAt: nextUpdatedAt,
           },
-      changedFields: approved ? ["approvalStatus"] : ["publicationStatus", "approvalStatus"],
+      changedFields: (before) => approved
+        ? before.requiresReapproval ? ["approvalStatus", "requiresReapproval"] : ["approvalStatus"]
+        : ["publicationStatus", "approvalStatus"],
     });
     if (change)
       return {
@@ -928,6 +969,7 @@ export async function listAdminProgramPosts(input: {
         summary: 1,
         operationStatusLabel: 1,
         sortOrder: 1,
+        requiresReapproval: 1,
         publicationStatus: 1,
         approvalStatus: 1,
         publishedAt: 1,

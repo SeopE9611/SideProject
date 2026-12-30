@@ -13,6 +13,17 @@ import {
 import { isProgramApprovalStatus, isProgramPublicationStatus, isValidProgramSlug } from "./program.types";
 import { ADMIN_PROGRAM_ATTACHMENT_MAX_BYTES, isValidProgramAttachmentLabel, normalizeProgramAttachmentFileName } from "./program.media-validation";
 export const PROGRAM_AUDIT_COLLECTION_NAME = "program_audit_events";
+type RevisionState = Pick<ProgramAuditSnapshot, "publicationStatus" | "approvalStatus"> & {
+  requiresReapproval: boolean;
+};
+
+function validRevisionState(value: unknown, after: boolean) {
+  return typeof value === "object" && value !== null &&
+    "publicationStatus" in value && value.publicationStatus === (after ? "draft" : "review") &&
+    "approvalStatus" in value && value.approvalStatus === (after ? "pending" : "approved") &&
+    "requiresReapproval" in value && value.requiresReapproval === after;
+}
+
 export type MongoProgramAuditEventDocument = {
   _id: ObjectId;
   schemaVersion: 1;
@@ -22,8 +33,8 @@ export type MongoProgramAuditEventDocument = {
   occurredAt: Date;
   fromVersionAt: Date | null;
   toVersionAt: Date;
-  before: ProgramAuditSnapshot | null;
-  after: ProgramAuditSnapshot;
+  before: ProgramAuditSnapshot | RevisionState | null;
+  after: ProgramAuditSnapshot | RevisionState;
   changedFields: ProgramAuditChangedField[];
 };
 const validDate = (v: unknown): v is Date => v instanceof Date && !Number.isNaN(v.getTime());
@@ -112,6 +123,15 @@ export async function insertProgramAuditEvent(input: {
     new Set(changedFields).size !== changedFields.length
   )
     throw new Error("감사 이벤트 데이터가 유효하지 않습니다.");
+  const revision = input.action === "revision_started";
+  const before = revision && input.before ? {
+    publicationStatus: input.before.publicationStatus, approvalStatus: input.before.approvalStatus, requiresReapproval: false,
+  } : input.before;
+  const after = revision ? {
+    publicationStatus: input.after.publicationStatus, approvalStatus: input.after.approvalStatus, requiresReapproval: true,
+  } : input.after;
+  if (revision && (!validRevisionState(before, false) || !validRevisionState(after, true)))
+    throw new Error("수정용 초안 전환 상태가 유효하지 않습니다.");
   await input.database.collection<MongoProgramAuditEventDocument>(PROGRAM_AUDIT_COLLECTION_NAME).insertOne(
     {
       _id: input.eventId,
@@ -122,8 +142,8 @@ export async function insertProgramAuditEvent(input: {
       occurredAt: input.occurredAt,
       fromVersionAt: input.fromVersionAt,
       toVersionAt: input.toVersionAt,
-      before: input.before,
-      after: input.after,
+      before,
+      after,
       changedFields,
     },
     { session: input.session },
@@ -139,6 +159,7 @@ const adminAuditActionLabels: Record<string, string> = {
   published: "게시",
   direct_published: "바로 게시",
   unpublished: "게시 중단",
+  revision_started: "수정용 초안 전환",
   archived: "보관",
   soft_deleted: "삭제",
   restored: "복구",
@@ -155,6 +176,7 @@ const adminAuditFieldLabels: Record<string, string> = {
   operationStatusLabel: "운영 상태",
   sortOrder: "표시 순서",
   deletedAt: "삭제일",
+  requiresReapproval: "재검토 필요 여부",
   publicationStatus: "게시 상태",
   approvalStatus: "승인 상태",
   publishedAt: "게시일",
@@ -175,6 +197,17 @@ type AdminAuditProjection = {
   fromVersionAt?: unknown;
   toVersionAt?: unknown;
 };
+
+// 최초 승인과 게시 중단은 동일한 상태이므로 현재 버전의 중단 기록만 인정한다.
+export async function hasProgramUnpublishEvent(database: Db, programId: ObjectId, updatedAt: Date, session?: ClientSession) {
+  const event = await database.collection<MongoProgramAuditEventDocument>(PROGRAM_AUDIT_COLLECTION_NAME).findOne({
+    programId, schemaVersion: 1, action: "unpublished", toVersionAt: updatedAt, occurredAt: updatedAt,
+    "before.publicationStatus": "published", "before.approvalStatus": "approved",
+    "before.publishedAt": { $type: "date" },
+    "after.publicationStatus": "review", "after.approvalStatus": "approved", "after.publishedAt": { $type: "null" },
+  }, { session, projection: { _id: 1 } });
+  return event !== null;
+}
 
 export async function listAdminProgramAuditHistory(input: {
   contentId: string;
@@ -215,7 +248,9 @@ export async function listAdminProgramAuditHistory(input: {
       typeof event.actor?.displayName === "string" && event.actor.displayName.trim().length > 0 &&
       (event.fromVersionAt === null || validDate(event.fromVersionAt)) && validDate(event.toVersionAt) &&
       (event.occurredAt as Date).getTime() === (event.toVersionAt as Date).getTime() &&
-      (event.before === null || validSnapshot(event.before)) && validSnapshot(event.after) &&
+      (event.action === "revision_started"
+        ? validRevisionState(event.before, false) && validRevisionState(event.after, true)
+        : (event.before === null || validSnapshot(event.before)) && validSnapshot(event.after)) &&
       Array.isArray(event.changedFields) &&
       event.changedFields.every((field) => typeof field === "string" && programAuditChangedFields.includes(field as never)) &&
       new Set(event.changedFields).size === event.changedFields.length;
@@ -233,7 +268,9 @@ export async function listAdminProgramAuditHistory(input: {
         actionLabel: adminAuditActionLabels[event.action as string] ?? "기타 변경",
         actorDisplayName: (event.actor!.displayName as string).trim(),
         occurredAt: (event.occurredAt as Date).toISOString(),
-        changedFieldLabels: (event.changedFields as string[])
+        changedFieldLabels: event.action === "revision_started"
+          ? ["게시 상태 (게시 중단 → 수정용 초안)", "승인 상태 (승인 완료 → 승인 대기)", "재검토 필요"]
+          : (event.changedFields as string[])
           .map((field) => adminAuditFieldLabels[field])
           .filter((label): label is string => Boolean(label)),
       },
