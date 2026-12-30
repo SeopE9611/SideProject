@@ -116,8 +116,9 @@ export async function findPaymentOrder(
   db: Db,
   payment: OrderPaymentContext,
   linkedOrderId?: string | null,
+  session?: import("mongodb").ClientSession,
 ) {
-  const order = await db.collection("orders").findOne({ idemKey: orderPaymentKey(payment) });
+  const order = await db.collection("orders").findOne({ idemKey: orderPaymentKey(payment) }, { session });
   if (!order) return { state: "missing" } as const;
   if (!hasOrderOwner(order, payment.userId) || (linkedOrderId && String(order._id) !== linkedOrderId)) {
     return { state: "conflict" } as const;

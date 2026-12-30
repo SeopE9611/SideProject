@@ -16,6 +16,7 @@ import { racketBrandLabel } from "@/lib/constants";
 
 export async function calculateCheckoutPayableAmount(params: {
   db: Db;
+  onProduct?: (product: import("mongodb").Document) => void;
   userId: string | null;
   items: Array<{
     productId: string;
@@ -42,6 +43,7 @@ export async function calculateCheckoutPayableAmount(params: {
           ...productVisibilityFilterFor(await getVisibilityViewerFromCookies()),
         });
         if (!prod) throw new Error("PRODUCT_NOT_AVAILABLE");
+        params.onProduct?.(prod);
         return {
           name: prod?.name ?? "알 수 없는 상품",
           price: getEffectiveProductPrice(prod),

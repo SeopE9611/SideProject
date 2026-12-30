@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { Socket } from "node:net";
 import vm from "node:vm";
@@ -91,6 +91,7 @@ function model(seed) {
       return clone(table(name, options).find((d) => matches(d, filter)) ?? null);
     },
     find(filter, options) {
+      m.onFind?.(name, options);
       const cursor = { sort() { return cursor; }, limit() { return cursor; },
         async next() { return clone(table(name, options).find((d) => matches(d, filter)) ?? null); },
         async toArray() { return clone(table(name, options).filter((d) => matches(d, filter))); } };
@@ -157,6 +158,7 @@ function model(seed) {
           const version = m.version; session.local = clone(m.data);
           try {
             const result = await fn();
+            await m.beforeCommit?.(session);
             if (version !== m.version) { m.retries++; continue; }
             m.data = session.local; m.version++; m.commits++;
             return result;
@@ -164,7 +166,7 @@ function model(seed) {
           finally { session.local = null; }
         }
         throw new Error("SYNTHETIC_RETRY_EXHAUSTED");
-      }, async endSession() { assert.equal(session.local, null); } };
+      }, async endSession() { assert.equal(session.local, null); session.ended = true; } };
     (m.sessions ??= []).push(session);
     return session;
   } };
@@ -2784,4 +2786,148 @@ test("상품 수정 초기값과 자동 반영 결과가 같고 실제 입력과
   ]) assert.notEqual(snapshot({ ...form, ...change }), baseline);
   assert.equal(snapshot({ ...form, gaugeInputsByColor: { black: "" },
     images: reorderMainImage(reorderMainImage(form.images, 1), 1) }), baseline);
+});
+
+const purchasePath = "lib/payments/nice/purchase-intent.ts";
+const sessionStore = { tossPaymentSessions: db => db.collection("toss_payment_sessions") };
+const nicePurchaseModule = load(purchasePath, stubImports(purchasePath, {
+  mongodb: { ObjectId }, "node:crypto": { createHmac, timingSafeEqual },
+  "@/lib/payments/toss/session": sessionStore,
+}), { ORDER_ACCESS_TOKEN_SECRET: "synthetic" });
+const preparation = load("lib/payments/nice/product-prepare.ts", {
+  mongodb: { ObjectId }, "./purchase-intent": nicePurchaseModule, "@/lib/payments/toss/session": sessionStore,
+});
+
+function prepareProduct(m, docs = clone(m.data.products), rental = false, amount = 1000, extra = {}) {
+  const flow = rental ? "rental_order" : "checkout_order";
+  const payload = rental ? { stringing: { requested: !!docs.length, stringId: String(docs[0]?._id) } }
+    : { items: docs.map((doc, i) => ({ productId: String(doc._id), selectedGauge: String(i), selectedColor: String(i) })), ...extra };
+  return preparation.saveNicePreparation(m.db, {
+    flow, payload, amount, userId: String(userId),
+  }, {
+    flowType: flow, amount, provider: "nicepay", niceOrderId: String(new ObjectId()), status: "ready",
+    expiresAt: new Date(Date.now() + 1800000), userId: String(userId),
+    ...(rental ? { rentalPayload: payload } : { checkoutPayload: payload }),
+  }, docs);
+}
+
+test("NICE 상품 보호 정렬·중복·통합 참조와 독립 버전, 준비 선커밋 후 삭제 거부", async () => {
+  const { m, send, logs, tags } = adminProductFixture();
+  const first = m.data.products[0];
+  Object.assign(first, { productRevision: 7, updatedAt: new Date(1000), price: 1000 });
+  const original = clone(first);
+  const second = { _id: requestedId, paymentGuardRevision: 3 };
+  m.data.products.push(second);
+  const writes = [];
+  m.hook = ({ filter, update }) => { if (update?.$inc?.paymentGuardRevision) writes.push(String(filter._id)); };
+  const intent = await prepareProduct(m, [second, first, first]);
+  assert.deepEqual(writes, [String(productId), String(requestedId)]);
+  assert.deepEqual(m.data.products[0], { ...original, paymentGuardRevision: 1 });
+  assert.equal(m.data.products[1].paymentGuardRevision, 4);
+  assert.equal(m.data.nice_purchase_intents[0].revision, intent.revision);
+  assert.equal((await prepareProduct(m, [second, first, first])).revision, intent.revision);
+  const reads = [];
+  m.onFind = (name, options) => reads.push([name, options.session]);
+  const before = clone(m.data);
+  assert.equal((await send("DELETE", 7)).status, 409);
+  assert.ok(reads.length >= 6 && reads.every(([, s]) => s === m.sessions.at(-1)));
+  assert.deepEqual(m.data, before);
+  assert.equal(logs.length + tags.length, 0);
+  assert.ok(m.sessions.every(s => s.ended));
+  const other = adminProductFixture();
+  const items = [{ kind: "racket", productId: String(productId) }];
+  await prepareProduct(other.m, [], false, 1000, { items });
+  await prepareProduct(other.m, [], true);
+  assert.equal(other.m.data.products[0].paymentGuardRevision, undefined);
+  await prepareProduct(other.m, [], false, 1000, { items,
+    stringingApplicationInput: { lines: [{ stringProductId: productId }], stringTypes: ["custom", String(productId)] } });
+  assert.equal(other.m.data.products[0].paymentGuardRevision, 1);
+  assert.equal((await other.send("DELETE", 0)).status, 409);
+});
+
+test("NICE 상품 보호 판매 정보 변경·누락·잘못된 내부 버전과 다중 상품 롤백", async () => {
+  for (const fields of [{ isDeleted: true }, { isVisible: false }, { price: 99 }, { productRevision: 1 },
+    ...[null, -1, 0.1, "0", Number.MAX_SAFE_INTEGER].map(paymentGuardRevision => ({ paymentGuardRevision }))]) {
+    const { m } = adminProductFixture();
+    const docs = clone(m.data.products);
+    Object.assign(m.data.products[0], fields);
+    const before = clone(m.data);
+    await assert.rejects(prepareProduct(m, docs), preparation.ProductUnavailable);
+    assert.deepEqual(m.data, before);
+  }
+  const { m } = adminProductFixture();
+  await assert.rejects(prepareProduct(m, [...m.data.products, { _id: requestedId }]), preparation.ProductUnavailable);
+  await assert.rejects(prepareProduct(m, [{ _id: "bad" }]), preparation.ProductUnavailable);
+  assert.equal(m.data.products[0].paymentGuardRevision, undefined);
+  assert.equal(m.data.toss_payment_sessions.length, 0);
+});
+
+test("NICE 상품 보호 일반·대여 세션 저장 실패 시 기존 구매 의도와 상품 복구", async () => {
+  for (const rental of [true, false]) {
+    const { m } = adminProductFixture();
+    await prepareProduct(m, undefined, rental);
+    const before = clone(m.data);
+    m.fail = name => name === "toss_payment_sessions";
+    await assert.rejects(prepareProduct(m, undefined, rental, 2000), /SYNTHETIC_WRITE_FAILURE/);
+    assert.equal(m.rollbacks, 1);
+    assert.deepEqual(m.data, before);
+    assert.ok(m.sessions.every(s => s.ended));
+  }
+});
+
+test("NICE 상품 보호 B01 검사 직후 준비 커밋 또는 준비 도중 삭제 커밋 시 패자가 재검사한다", async () => {
+  for (const rental of [true, false]) {
+    for (const deleteFirst of [true, false]) {
+      const { m, send, logs, tags } = adminProductFixture();
+      const prepare = () => prepareProduct(m, undefined, rental);
+      const remove = () => send("DELETE", 0);
+      m.beforeCommit = async () => {
+        m.beforeCommit = null;
+        assert.equal(logs.length + tags.length, 0);
+        if (deleteFirst) assert.equal((await remove()).status, 200);
+        else assert.ok(await prepare());
+      };
+      if (deleteFirst) await assert.rejects(prepare(), preparation.ProductUnavailable);
+      else assert.equal((await remove()).status, 409);
+      assert.equal(m.retries, 1);
+      assert.equal(m.data.products[0].isDeleted, deleteFirst ? true : undefined);
+      assert.equal(m.data.products[0].paymentGuardRevision, deleteFirst ? undefined : 1);
+      assert.equal(m.data.toss_payment_sessions.length, deleteFirst ? 0 : 1);
+      assert.equal(m.data.nice_purchase_intents.length, deleteFirst ? 0 : 1);
+      assert.equal(logs.length, Number(deleteFirst));
+      assert.equal(tags.length, Number(deleteFirst));
+    }
+  }
+});
+
+test("NICE 상품 보호 역순 복수 상품 동시 준비는 재시도 후 요청별 한 세션만 저장한다", async () => {
+  const { m } = adminProductFixture();
+  m.data.products.push({ _id: requestedId });
+  await Promise.all([prepareProduct(m), prepareProduct(m, clone(m.data.products).reverse())]);
+  assert.equal(m.retries, 1);
+  assert.equal(m.data.toss_payment_sessions.length, 2);
+  assert.equal(new Set(m.data.toss_payment_sessions.map(s => String(s._id))).size, 2);
+  assert.ok(m.data.products.every(p => p.paymentGuardRevision === 2));
+});
+
+test("NICE 상품 보호 커밋 응답 유실은 새 세션을 자동 생성하지 않고 관리자의 내부값 지정도 거부한다", async () => {
+  const { m, send } = adminProductFixture();
+  const start = m.db.client.startSession;
+  m.db.client.startSession = () => {
+    const session = start();
+    const run = session.withTransaction;
+    session.withTransaction = async fn => {
+      await run(fn);
+      throw new Error("SYNTHETIC_UNKNOWN_COMMIT");
+    };
+    return session;
+  };
+  await assert.rejects(prepareProduct(m), /SYNTHETIC_UNKNOWN_COMMIT/);
+  assert.equal(m.data.toss_payment_sessions.length, 1);
+  assert.equal(m.data.products[0].paymentGuardRevision, 1);
+  assert.ok(m.sessions[0].ended);
+  m.db.client.startSession = start;
+  assert.equal((await send("PUT", 0, { paymentGuardRevision: 999 })).status, 200);
+  assert.equal(m.data.products[0].paymentGuardRevision, 1);
+  assert.equal(m.data.products[0].productRevision, 1);
 });

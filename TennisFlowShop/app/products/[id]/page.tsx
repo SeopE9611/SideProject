@@ -136,7 +136,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
         db.collection("products").findOne({
           _id: productObjectId,
           ...productVisibilityFilterFor(await getVisibilityViewerFromCookies()),
-        }, { projection: { productRevision: 0 } }),
+        }, { projection: { productRevision: 0, paymentGuardRevision: 0 } }),
       {
         retries: 2,
         delayMs: 150,

@@ -215,7 +215,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       .collection("products")
       .findOne(
         { _id: new ObjectId(id), isDeleted: { $ne: true } },
-        { projection: { isDeleted: 0 } },
+        { projection: { paymentGuardRevision: 0, isDeleted: 0 } },
       );
 
     if (!prod) {
@@ -373,26 +373,34 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     const db = await getDb();
     const products = db.collection("products");
     const _id = new ObjectId(id);
-    const beforeDoc = await products.findOne({ _id });
-    if (!beforeDoc || beforeDoc.isDeleted === true || productRevision(beforeDoc) !== expected) {
-      return mutationConflict(beforeDoc, true);
-    }
+    const session = db.client.startSession();
+    let beforeDoc;
     try {
-      const block = await productDeleteBlock(db, _id);
-      if (block) return NextResponse.json(block, { status: 409 });
-    } catch {
+      beforeDoc = await session.withTransaction(async () => {
+        const doc = await products.findOne({ _id }, { session });
+        if (!doc || doc.isDeleted === true || productRevision(doc) !== expected) {
+          throw mutationConflict(doc, true);
+        }
+        // 삭제 쓰기 자체가 Prepare와 경합한다. 거래 검사에서 거부하면 함께 롤백한다.
+        const result = await products.updateOne(mutationFilter(_id, expected), {
+          $set: { isDeleted: true, deletedAt: new Date() },
+          $inc: { productRevision: 1 },
+        }, { session });
+        if (!result.matchedCount) throw mutationConflict(doc, true);
+        const block = await productDeleteBlock(db, _id, new Date(), session);
+        if (block) throw NextResponse.json(block, { status: 409 });
+        return doc;
+      }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" } });
+    } catch (error) {
+      if (error instanceof Response) return error;
       return NextResponse.json({
         code: "PRODUCT_DELETE_GUARD_UNAVAILABLE",
         title: "삭제 가능 여부를 확인하지 못했습니다.",
-        message: "상품은 삭제되지 않았습니다. 잠시 후 다시 시도해 주세요.",
+        message: "상품 목록을 새로고침하여 삭제 결과를 확인해 주세요.",
       }, { status: 503 });
+    } finally {
+      await session.endSession();
     }
-    const filter = mutationFilter(_id, expected);
-    const result = await products.updateOne(filter, {
-      $set: { isDeleted: true, deletedAt: new Date() },
-      $inc: { productRevision: 1 },
-    });
-    if (!result.matchedCount) return mutationConflict(await products.findOne({ _id }), true);
     revalidateTag(HOME_PRODUCTS_CACHE_TAG);
     const before = toProductAuditSnapshot(beforeDoc);
     await appendAdminAudit(

@@ -1,12 +1,14 @@
+import { ProductUnavailable, saveNicePreparation } from "@/lib/payments/nice/product-prepare";
+import type { Document } from "mongodb";
 import { rentalStringingOptionError, rentalStringingOptionProjection, type RentalStringStock } from "@/app/features/rentals/api/rental-stringing-options";
 import { hasGuestRentalCookieAccess } from "@/lib/auth/guest-resource-access.server";
-import { NICE_PURCHASE_CHECK_MESSAGE, nicePurchaseReceiptCookie, prepareNicePurchase } from "@/lib/payments/nice/purchase-intent";
+import { NICE_PURCHASE_CHECK_MESSAGE, nicePurchaseReceiptCookie } from "@/lib/payments/nice/purchase-intent";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import clientPromise from "@/lib/mongodb";
 import { RefundAccountSchema } from "@/lib/cancel-request/refund-account";
 import { buildNiceOrderName, createNiceOrderId } from "@/lib/payments/nice/server";
 import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
-import { ensureTossPaymentSessionIndexes, tossPaymentSessions } from "@/lib/payments/toss/session";
+import { ensureTossPaymentSessionIndexes } from "@/lib/payments/toss/session";
 import { getPointsSummary } from "@/lib/points.service";
 import { productVisibilityFilterFor, racketVisibilityFilterFor } from "@/lib/public-visibility";
 import { getVisibilityViewerFromCookies } from "@/lib/public-visibility-viewer";
@@ -108,6 +110,7 @@ export async function POST(req: Request) {
 
     const client = await clientPromise;
     const db = client.db();
+    const quoted: Document[] = [];
     const viewer = await getVisibilityViewerFromCookies();
 
     const racketObjectId = new ObjectId(parsed.data.racketId);
@@ -145,10 +148,11 @@ export async function POST(req: Request) {
         .collection<RentalStringStock>("products")
         .findOne(
           { _id: new ObjectId(sid), ...productVisibilityFilterFor(viewer) },
-          { projection: { price: 1, mountingFee: 1, ...rentalStringingOptionProjection } },
+          { projection: { productRevision: 1, isVisible: 1, price: 1, mountingFee: 1, ...rentalStringingOptionProjection } },
         );
       if (!s)
         return NextResponse.json({ success: false, error: "STRING_NOT_FOUND" }, { status: 404 });
+      quoted.push(s);
       const optionError = rentalStringingOptionError(s, parsed.data.stringing);
       if (optionError) {
         return NextResponse.json({ success: false, error: optionError.code }, { status: optionError.status });
@@ -215,7 +219,8 @@ export async function POST(req: Request) {
       pointsToUse: pointsUsed,
       guestInfo: parsed.data.guestInfo ?? null,
     };
-    const nicePurchaseIntent = await prepareNicePurchase(db, {
+    const now = new Date();
+    const nicePurchaseIntent = await saveNicePreparation(db, {
       flow: "rental_order", userId: userId, amount, payload: rentalPayload,
       guestProof: req.headers.get("Nice-Purchase-Proof"),
       completionReceipt: cookieStore.get(nicePurchaseReceiptCookie("rental_order"))?.value,
@@ -223,20 +228,13 @@ export async function POST(req: Request) {
       previousScope: req.headers.get("Nice-Purchase-Scope"),
       startNew: req.headers.get("Nice-Purchase-Start") === "1",
       hasGuestOrderAccess: (id) => hasGuestRentalCookieAccess(cookieStore, id),
-    }).catch(() => null);
-    if (!nicePurchaseIntent) return NextResponse.json({
-      success: false, code: "PAYMENT_PROCESSING_FAILED", error: NICE_PURCHASE_CHECK_MESSAGE,
-    }, { status: 409 });
-
-    const now = new Date();
-    await tossPaymentSessions(db).insertOne({
+    }, {
       provider: "nicepay",
       niceOrderId,
       amount,
       status: "ready",
       flowType: "rental_order",
       rentalPayload,
-      nicePurchaseIntent,
       userId,
       guestInfo: parsed.data.guestInfo ?? null,
       nicePrepared: {
@@ -248,7 +246,10 @@ export async function POST(req: Request) {
       createdAt: now,
       updatedAt: now,
       expiresAt: new Date(now.getTime() + 1000 * 60 * 30),
-    });
+    }, quoted);
+    if (!nicePurchaseIntent) return NextResponse.json({
+      success: false, code: "PAYMENT_PROCESSING_FAILED", error: NICE_PURCHASE_CHECK_MESSAGE,
+    }, { status: 409 });
 
     return NextResponse.json({
       success: true,
@@ -256,13 +257,14 @@ export async function POST(req: Request) {
       purchaseScope: nicePurchaseIntent.scope,
       nice: { clientId, orderId: niceOrderId, amount, goodsName, returnUrl },
     });
-  } catch (error: any) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: error?.message || "라켓 대여 카드/간편결제 준비 중 오류가 발생했습니다.",
-      },
-      { status: 500 },
-    );
+  } catch (error) {
+    if (error instanceof ProductUnavailable || (error instanceof Error && error.message === "PRODUCT_NOT_AVAILABLE")) {
+      return NextResponse.json({ success: false, code: "PRODUCT_NOT_AVAILABLE",
+        error: "상품 정보를 다시 확인해 주세요. 선택한 상품의 판매 정보가 변경되었거나 현재 구매할 수 없습니다.",
+      }, { status: 409 });
+    }
+    return NextResponse.json({
+      success: false, code: "PAYMENT_PROCESSING_FAILED", error: NICE_PURCHASE_CHECK_MESSAGE,
+    }, { status: 500 });
   }
 }
