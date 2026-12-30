@@ -21,7 +21,6 @@ function connectMongoClient(uri: string): Promise<MongoClient> {
     void connection.then(async (connected) => {
       const { authInfo } = await connected.db("admin").command(
         { connectionStatus: 1, showPrivileges: false },
-        { maxTimeMS: 2000 },
       );
       const users = authInfo?.authenticatedUsers;
       const roles = authInfo?.authenticatedUserRoles;
