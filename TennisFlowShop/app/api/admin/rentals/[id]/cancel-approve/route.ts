@@ -92,6 +92,7 @@ async function restoreRentalStock(
       },
       {
         $inc: {
+          productRevision: 1,
           "variantInventories.$[variant].stock": 1,
           "colorInventories.$[color].stock": 1,
           "gaugeInventories.$[gauge].stock": 1,
@@ -124,7 +125,7 @@ async function restoreRentalStock(
   if (!isVariant && selectedGauge && productId) {
     const result = await db.collection("products").updateOne(
       { _id: productId, sold: { $gte: 1 }, "gaugeInventories.value": selectedGauge },
-      { $inc: { "gaugeInventories.$.stock": 1, "inventory.stock": 1, sold: -1 } },
+      { $inc: { productRevision: 1, "gaugeInventories.$.stock": 1, "inventory.stock": 1, sold: -1 } },
       { session },
     );
     if (!result.matchedCount || !result.modifiedCount) {
@@ -145,8 +146,8 @@ async function restoreRentalStock(
           ? { _id: productId, "colorInventories.value": selectedColor }
           : { _id: productId, sold: { $gte: 1 }, "colorInventories.value": selectedColor },
         selectedGauge
-          ? { $inc: { "colorInventories.$.stock": 1 } }
-          : { $inc: { "colorInventories.$.stock": 1, "inventory.stock": 1, sold: -1 } },
+          ? { $inc: { productRevision: 1, "colorInventories.$.stock": 1 } }
+          : { $inc: { productRevision: 1, "colorInventories.$.stock": 1, "inventory.stock": 1, sold: -1 } },
         { session },
       );
       if (!result.matchedCount || !result.modifiedCount) {

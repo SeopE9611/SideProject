@@ -125,6 +125,7 @@ export async function applyRentalVariantInventoryDeduction(params: {
     },
     {
       $inc: {
+        productRevision: 1,
         "variantInventories.$[variant].stock": -quantity,
         "colorInventories.$[color].stock": -quantity,
         "gaugeInventories.$[gauge].stock": -quantity,
@@ -617,6 +618,7 @@ export async function createRentalOrderCore(params: {
                   },
                   {
                     $inc: {
+                      productRevision: 1,
                       "gaugeInventories.$[g].stock": -stringQuantity,
                       "colorInventories.$[c].stock": -stringQuantity,
                       "inventory.stock": -stringQuantity,
@@ -652,6 +654,7 @@ export async function createRentalOrderCore(params: {
                   },
                   {
                     $inc: {
+                      productRevision: 1,
                       "gaugeInventories.$.stock": -stringQuantity,
                       "inventory.stock": -stringQuantity,
                       sold: stringQuantity,
@@ -680,6 +683,7 @@ export async function createRentalOrderCore(params: {
                 },
                 {
                   $inc: {
+                    productRevision: 1,
                     "gaugeInventories.$.stock": -stringQuantity,
                     "inventory.stock": -stringQuantity,
                     sold: stringQuantity,
@@ -708,6 +712,7 @@ export async function createRentalOrderCore(params: {
                   },
                   {
                     $inc: {
+                      productRevision: 1,
                       "colorInventories.$.stock": -stringQuantity,
                       "inventory.stock": -stringQuantity,
                       sold: stringQuantity,
@@ -728,6 +733,7 @@ export async function createRentalOrderCore(params: {
                   },
                   {
                     $inc: {
+                      productRevision: 1,
                       "inventory.stock": -stringQuantity,
                       sold: stringQuantity,
                     },

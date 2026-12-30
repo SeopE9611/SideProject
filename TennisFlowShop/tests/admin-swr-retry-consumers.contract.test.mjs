@@ -33,7 +33,7 @@ test("Admin mutation은 기존 method와 수동 mutate를 유지하고 retry opt
   const rentals = read("app/admin/rentals/_components/AdminRentalsClient.tsx");
   const packages = read("app/admin/packages/page.tsx");
 
-  assert.match(products, /adminMutator\([^\n]+\{ method: "DELETE" \}\)/);
+  assert.match(products, /adminMutator\([^\n]+\{\s*method: "DELETE",\s*headers: [^\n]+\s*body: JSON.stringify\(\{ expectedRevision: target.productRevision \}\),\s*\}\)/);
   assert.match(orders, /method: "POST"/);
   assert.match(rentals, /method: "POST"/);
   assert.match(packages, /mutate\(\)/);

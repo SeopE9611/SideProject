@@ -1130,6 +1130,7 @@ async function restoreStringingVariantStockIfNeeded(db: any, appDoc: any, now: D
     },
     {
       $inc: {
+        productRevision: 1,
         "variantInventories.$[variant].stock": quantity,
         "colorInventories.$[color].stock": quantity,
         "gaugeInventories.$[gauge].stock": quantity,
@@ -1236,6 +1237,7 @@ async function restoreStringingGaugeStockIfNeeded(
     },
     {
       $inc: {
+        productRevision: 1,
         "gaugeInventories.$.stock": 1,
         "inventory.stock": 1,
         sold: -1,
@@ -1322,8 +1324,8 @@ async function restoreStringingColorStockIfNeeded(
     },
     {
       $inc: hasGaugeDeducted
-        ? { "colorInventories.$.stock": 1 }
-        : { "colorInventories.$.stock": 1, "inventory.stock": 1, sold: -1 },
+        ? { productRevision: 1, "colorInventories.$.stock": 1 }
+        : { productRevision: 1, "colorInventories.$.stock": 1, "inventory.stock": 1, sold: -1 },
     },
     { session },
   );

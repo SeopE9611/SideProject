@@ -378,6 +378,7 @@ for (const name of ["handleStringingCancelApprove", "handleStringingAdminCancel"
     assert.equal(response.status, 200, await response.text());
     assert.equal(m.data.stringing_applications[0].status, "취소");
     assert.equal(m.data.products[0].inventory.stock, 11);
+    assert.equal(m.data.products[0].productRevision, 1);
     assert.equal(m.data.service_passes[0].remainingCount, 3);
     assert.equal(m.data.stringing_applications[0].meta.unrelated, "keep");
     assert.equal(m.data.stringing_applications[0].history.length, 1);
@@ -2392,6 +2393,7 @@ function productQuery(docs) {
   };
   const path = "app/api/admin/products/route.ts";
   const { GET } = load(path, stubImports(path, {
+    "./revision": load("app/api/admin/products/revision.ts"),
     "next/server": { NextResponse: Response },
     "@/lib/admin.guard": { requireAdmin: () => ({ ok: true }) },
     "@/lib/mongodb": { getDb: () => ({ collection: () => collection }) },
@@ -2440,6 +2442,7 @@ test("관리자 상품 할인 판정은 표시·정렬·필터·건수와 복합
   const query = productQuery(docs);
   const all = await query("sort=price:asc&pageSize=100");
   assert.equal(all.items.length, docs.length - 1);
+  assert.ok(all.items.every((item) => item.productRevision === 0));
   assert.ok(all.items.every((item) => !("__listPrice" in item) && !("isDeleted" in item)));
   const values = all.items.map((item) => listPrice(item).effective ?? 0);
   assert.deepEqual(values, [...values].sort((a, b) => a - b));
@@ -2452,4 +2455,133 @@ test("관리자 상품 할인 판정은 표시·정렬·필터·건수와 복합
   assert.equal(productIds(await query("exposure=sale&q=SKU&brand=brand&material=poly&status=low_stock")), "E");
   assert.equal((await query("exposure=sale&q=absent")).total, 0);
   for (const exposure of ["new", "featured"]) assert.equal(productIds(await query("exposure=" + exposure)), "E");
+});
+
+function adminProductFixture(deny = "") {
+  const m = model(seed());
+  const logs = [], tags = [];
+  const revision = load("app/api/admin/products/revision.ts");
+  const stubs = {
+    mongodb: { ObjectId }, "next/server": { NextResponse: Response },
+    "next/cache": { revalidateTag: (tag) => tags.push(tag) },
+    "./revision": revision, "../revision": revision,
+    "@/lib/admin.guard": { requireAdmin: () => deny.startsWith("auth")
+      ? { ok: false, res: new Response(null, { status: Number(deny.slice(4)) }) }
+      : { ok: true, admin: { _id: userId } } },
+    "@/lib/admin/verifyAdminCsrf": { verifyAdminCsrf: () => deny === "csrf" || deny === "demo"
+      ? { ok: false, res: new Response(null, { status: 403 }) } : { ok: true } },
+    "@/lib/mongodb": { getDb: () => m.db },
+    "@/lib/home/home-preview": { HOME_PRODUCTS_CACHE_TAG: "products" },
+    "@/lib/admin/appendAdminAudit": { appendAdminAudit: (_, log) => logs.push(log) },
+    "@/lib/product-stock-audit": stockAudit,
+    "@/lib/hangul-utils": { getHangulInitials: (v) => v },
+    "@/lib/shipping-fee": { normalizeItemShippingFee: () => 3000 },
+  };
+  const route = load("app/api/admin/products/[id]/route.ts", stubs);
+  const create = load("app/api/admin/products/route.ts", stubs).POST;
+  const send = (method, expectedRevision, fields = {}, id = productId) => {
+    const body = { name: "string", price: 10000, inventory: { stock: 10 }, ...fields, expectedRevision };
+    return (method === "POST" ? create : route[method])(new Request("https://synthetic.invalid/product", {
+      method, body: method === "GET" ? undefined : JSON.stringify(body),
+    }), { params: Promise.resolve({ id: String(id) }) });
+  };
+  return { m, logs, tags, send };
+}
+
+test("상품 CAS 신규·레거시 조회, 수정 후 재수정, 내부 필드 보호와 독립 삭제", async () => {
+  const { m, logs, send } = adminProductFixture();
+  const created = await send("POST", 55, { productRevision: 55 });
+  assert.equal(created.status, 201);
+  const id = (await created.json()).id;
+  for (const key of [id, productId]) {
+    assert.equal((await (await send("GET", undefined, {}, key)).json()).product.productRevision, 0);
+    assert.equal((await send("PUT", 0, { inventory: { stock: 7 }, productRevision: 55, isDeleted: true, sold: 99 }, key)).status, 200);
+    const updated = (await (await send("GET", undefined, {}, key)).json()).product;
+    assert.equal(updated.productRevision, 1);
+    assert.notEqual(updated.sold, 99);
+    assert.equal(updated.inventory.stock, 7);
+    assert.equal((await send("PUT", 1, {}, key)).status, 200);
+    assert.equal((await send("PUT", 0, {}, key)).status, 409);
+    assert.equal((await send("DELETE", 2, {}, key)).status, 200);
+  }
+  assert.equal(m.data.product_stock_events.length, 4);
+  assert.equal(logs.filter((log) => log.type === "product.delete").length, 2);
+  assert.equal((await send("DELETE", 0, {}, requestedId)).status, 404);
+});
+
+test("상품 CAS 동시 수정 및 삭제, 재전송, 삭제 시각과 성공 감사 보호", async () => {
+  for (const method of ["PUT", "DELETE"]) {
+    const { m, logs, tags, send } = adminProductFixture();
+    const responses = await Promise.all([send(method, 0, { price: 20000 }), send(method, 0)]);
+    assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
+    const snapshot = clone(m.data);
+    for (const action of ["PUT", "DELETE"]) {
+      assert.equal((await send(action, 0)).status, 409);
+      if (method === "DELETE") assert.equal((await send(action, 1)).status, 409);
+    }
+    assert.deepEqual(m.data, snapshot);
+    assert.equal(logs.length, 1);
+    assert.equal(tags.length, 1);
+  }
+});
+
+test("상품 CAS 최종 쓰기 직전 변경과 트랜잭션 재시도에서도 최초 버전을 사용한다", async () => {
+  for (const method of ["PUT", "DELETE"]) {
+    const { m, logs, send, tags } = adminProductFixture();
+    m.hook = async ({ name, update }) => {
+      if (name !== "products" || !update) return;
+      m.hook = null;
+      await m.db.collection("products").updateOne({ _id: productId }, { $inc: { productRevision: 1 }, $set: { description: "new" } });
+    };
+    assert.equal((await send(method, 0, { inventory: { stock: 4 } })).status, 409);
+    if (method === "PUT") assert.equal(m.retries, 1);
+    assert.equal(m.data.products[0].description, "new");
+    assert.equal(m.data.products[0].inventory.stock, 10);
+    assert.equal(m.data.products[0].isDeleted, undefined);
+    assert.equal(m.data.product_stock_events?.length ?? 0, 0);
+    assert.equal(logs.length + tags.length, 0);
+  }
+});
+
+test("상품 CAS 구매·복구·수량 복귀와 옵션별 변경 뒤 수정 및 삭제를 차단한다", async () => {
+  for (const changes of [[-2], [2], [-2, 2], ["gaugeInventories"], ["colorInventories"], ["variantInventories"]]) {
+    const { m, logs, send } = adminProductFixture();
+    const start = changes[0] === 2 ? 8 : 10;
+    m.data.products[0].inventory.stock = start;
+    for (const change of changes) {
+      const option = typeof change === "string";
+      const $inc = option ? { [change + ".$[item].stock"]: -1 } : { "inventory.stock": change, sold: -change };
+      const axis = change === "variantInventories" ? "item.gaugeValue" : "item.value";
+      await stockAudit.updateProductStockWithAudit(m.db, {
+        reason: change === 2 ? "order_canceled" : "order_created", mode: "automatic", operationId: String(change),
+      }, { _id: productId, "inventory.stock": { $gte: 2 } }, { $inc },
+      option ? { arrayFilters: [{ [axis]: change === "colorInventories" ? "red" : "1.25" }] } : {});
+    }
+    const snapshot = clone(m.data);
+    assert.equal(snapshot.products[0].productRevision, changes.length);
+    if (typeof changes[0] === "string") assert.equal(snapshot.products[0][changes[0]][0].stock, 9);
+    else assert.equal(snapshot.products[0].inventory.stock, start + changes.reduce((a, b) => a + b));
+    for (const method of ["PUT", "DELETE"]) assert.equal((await send(method, 0, { inventory: { stock: start } })).status, 409);
+    assert.deepEqual(m.data, snapshot);
+    assert.equal(logs.length, 0);
+  }
+});
+
+test("상품 CAS 잘못된 버전·권한·재고 부족은 변경 및 감사 없이 거부한다", async () => {
+  const { m, send, logs } = adminProductFixture();
+  for (const method of ["PUT", "DELETE"]) {
+    for (const value of [undefined, -1, 0.5, "0", null, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.equal((await send(method, value)).status, 400);
+    }
+    for (const deny of ["auth401", "auth403", "csrf", "demo"]) {
+      assert.equal((await adminProductFixture(deny).send(method)).status, deny === "auth401" ? 401 : 403);
+    }
+  }
+  const result = await stockAudit.updateProductStockWithAudit(m.db, { operationId: "short" },
+    { _id: productId, "inventory.stock": { $gte: 11 } }, { $inc: { "inventory.stock": -11 } });
+  assert.equal(result.matchedCount, 0);
+  assert.equal(m.data.products[0].productRevision, undefined);
+  assert.equal(logs.length, 0);
+  m.data.products[0].productRevision = null;
+  assert.equal((await send("PUT", 0)).status, 409);
 });

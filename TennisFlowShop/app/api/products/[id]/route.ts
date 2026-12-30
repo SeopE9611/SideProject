@@ -31,7 +31,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const prod = await db.collection("products").findOne({
       _id: new ObjectId(id),
       ...productVisibilityFilterFor(viewer),
-    });
+    }, { projection: { productRevision: 0 } });
 
     if (!prod) {
       return applyAppsInTossCors(
