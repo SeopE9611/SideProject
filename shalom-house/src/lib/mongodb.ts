@@ -17,6 +17,20 @@ function connectMongoClient(uri: string): Promise<MongoClient> {
     }
   });
 
+  if (process.env.VERCEL_ENV === "production") {
+    void connection.then(async (connected) => {
+      const { authInfo } = await connected.db("admin").command(
+        { connectionStatus: 1, showPrivileges: false },
+        { maxTimeMS: 2000 },
+      );
+      const users = authInfo?.authenticatedUsers;
+      const roles = authInfo?.authenticatedUserRoles;
+      const userOK = users?.length === 1 && users[0].user === "shalom_runtime_app" && users[0].db === "admin";
+      const roleOK = roles?.length === 1 && roles[0].role === "shalom_runtime" && roles[0].db === "admin";
+      const dbOK = (process.env.SHALOM_MONGODB_DB || defaultDatabaseName) === defaultDatabaseName;
+      console.info("SHCHECK7939", { userOK, roleOK, dbOK });
+    }).catch(() => console.info("SHCHECK7939 unavailable"));
+  }
   return connection;
 }
 
