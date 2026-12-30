@@ -1,0 +1,74 @@
+.products {
+  container-type: inline-size;
+}
+.products .title { font-size: 26px; }
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.kpis button { padding: 14px 18px; }
+.kpis strong { font-size: 26px; line-height: 1.5; }
+.tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 17px 20px;
+}
+.tools select { max-width: 142px; }
+.search { width: 245px; }
+.row {
+  display: grid;
+  grid-template-columns: minmax(240px, 2fr) minmax(0, 1fr) minmax(126px, 1fr) minmax(104px, .8fr) minmax(84px, .9fr) 104px;
+  align-items: center;
+  gap: 15px;
+  padding: 15px 20px;
+  overflow-wrap: anywhere;
+}
+.head { padding-block: 6px; }
+.number { text-align: right; white-space: nowrap; overflow-x: auto; }
+.meta, .mobile {
+  display: block;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+}
+.mobile { display: none; }
+.actions button {
+  width: 36px;
+  height: 36px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  color: hsl(var(--foreground));
+}
+@container (max-width: 940px) {
+  .products .title { font-size: 21px; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .kpis button { padding: 10px 13px; }
+  .kpis strong { font-size: 21px; }
+  .tools { gap: 6px; padding: 14px; }
+  .tools h2, .search { width: 100%; }
+  .tools select { flex: 1 1 110px; max-width: none; }
+  .row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, .85fr);
+    gap: 12px;
+    padding: 17px 14px;
+  }
+  .row:not(.head) {
+    margin: 10px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 12px;
+  }
+  .head { padding-block: 5px; }
+  .head > span, .desktop { display: none; }
+  .item { grid-column: 1 / -1; }
+  .actions { grid-column: span 2; }
+  .head { grid-template-columns: 1fr auto auto; }
+  .number { text-align: left; }
+  .mobile { display: block; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .products * { transition: none !important; }
+}

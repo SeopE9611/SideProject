@@ -1,18 +1,16 @@
-import AdminListPageSkeleton from "@/components/admin/AdminListPageSkeleton";
+import { Skeleton } from "@/components/ui/skeleton";
+import styles from "./products.module.css";
 
 export default function ProductsLoading() {
   return (
-    <AdminListPageSkeleton
-      columnsClassName="grid-cols-[minmax(280px,1.35fr)_minmax(210px,1fr)_130px_minmax(180px,0.85fr)_116px]"
-      columnCount={5}
-      rows={10}
-      summaryCount={4}
-      summaryVariant="strip"
-      filterColumnsClassName="grid-cols-[minmax(240px,2fr)_repeat(4,minmax(120px,1fr))]"
-      filterFieldCount={5}
-      quickFilterCount={7}
-      headerActionCount={1}
-      filterActionCount={2}
-    />
+    <div role="status" className={`${styles.products} space-y-5`}>
+      <span className="sr-only">상품 조회 중</span>
+      <Skeleton className="h-10 w-52" />
+      <div className={styles.kpis}>
+        {[0, 1, 2, 3].map((key) => <Skeleton key={key} className="h-20 rounded-xl" />)}
+      </div>
+      <Skeleton className="h-16 w-full" />
+      {[0, 1, 2, 3, 4].map((key) => <Skeleton key={key} className="h-20 w-full" />)}
+    </div>
   );
 }
