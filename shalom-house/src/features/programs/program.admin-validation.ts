@@ -69,7 +69,7 @@ export type AdminProgramPublishValidationResult =
       formError?: "invalid_version";
     };
 
-export const adminProgramPublicationActions = ["unpublish", "archive"] as const;
+export const adminProgramPublicationActions = ["unpublish", "archive", "revise"] as const;
 
 export type AdminProgramPublicationAction = (typeof adminProgramPublicationActions)[number];
 
@@ -204,7 +204,8 @@ export function validateAdminProgramPublicationStateInput(
   const expectedUpdatedAt = parseCanonicalIsoDate(value.expectedUpdatedAt);
   const fieldErrors: AdminProgramPublicationStateFieldErrors = {};
 
-  if (!isAdminProgramPublicationAction(value.action)) {
+  if (!isAdminProgramPublicationAction(value.action) ||
+      (value.action === "revise" && Object.keys(value).some((key) => !["action", "expectedUpdatedAt", "transitionConfirmed"].includes(key)))) {
     fieldErrors.action = "게시 상태 변경 방법을 선택해 주세요.";
   }
   if (value.transitionConfirmed !== true) {

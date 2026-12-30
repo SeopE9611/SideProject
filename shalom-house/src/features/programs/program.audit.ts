@@ -14,6 +14,7 @@ export const programAuditActions = [
   "published",
   "direct_published",
   "unpublished",
+  "revision_started",
   "archived",
   "soft_deleted",
   "restored",
@@ -33,6 +34,7 @@ export const programAuditChangedFields = [
   "approvalStatus",
   "publishedAt",
   "deletedAt",
+  "requiresReapproval",
   "coverImage",
   "attachment",
 ] as const;

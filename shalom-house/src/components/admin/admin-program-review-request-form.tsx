@@ -1,5 +1,7 @@
 "use client";
 
+import { withProgramReturn } from "@/components/admin/program-return";
+
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
@@ -9,6 +11,7 @@ import {
 } from "@/features/programs/program.admin-validation";
 
 export type AdminProgramReviewRequestFormProps = {
+  returnTo?: string;
   postId: string;
   expectedUpdatedAt: string;
 };
@@ -90,7 +93,7 @@ export function AdminProgramReviewRequestForm(props: AdminProgramReviewRequestFo
       const responseBody = await readJsonResponse(response);
       if (response.status === 200 && isRecord(responseBody) && responseBody.ok === true) {
         const fallback = `/admin/programs/${props.postId}?reviewRequested=1`;
-        router.push(getSafeRedirect(responseBody) ?? fallback);
+        router.push(withProgramReturn(getSafeRedirect(responseBody) ?? fallback, props.returnTo));
         router.refresh();
         return;
       }

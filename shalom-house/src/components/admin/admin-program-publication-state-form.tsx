@@ -1,7 +1,11 @@
 "use client";
 
+import { withProgramReturn } from "@/components/admin/program-return";
+
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { Button } from "@/components/ui/button";
+import { showSuccessToast } from "@/lib/toast";
+import { useRef, useState, type FormEvent } from "react";
 
 import {
   isAdminProgramPublicationAction,
@@ -10,6 +14,8 @@ import {
 } from "@/features/programs/program.admin-validation";
 
 export type AdminProgramPublicationStateFormProps = {
+  returnTo?: string;
+  revision?: boolean;
   postId: string;
   expectedUpdatedAt: string;
 };
@@ -29,6 +35,7 @@ async function readJsonResponse(response: Response): Promise<unknown | null> {
 }
 
 export function AdminProgramPublicationStateForm(props: AdminProgramPublicationStateFormProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
   const router = useRouter();
   const [fieldErrors, setFieldErrors] = useState<AdminProgramPublicationStateFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -74,8 +81,14 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
         isAdminProgramPublicationAction(body.action) &&
         typeof body.redirectTo === "string"
       ) {
+        if (body.action === "revise") {
+          dialog.current?.close();
+          showSuccessToast("수정용 초안으로 전환했습니다. 내용을 수정한 뒤 다시 검토를 요청해 주세요.");
+          router.refresh();
+          return;
+        }
         const fallback = `/admin/programs/${props.postId}?publication=${body.action === "unpublish" ? "unpublished" : "archived"}`;
-        router.push(body.redirectTo.startsWith("/admin/programs/") ? body.redirectTo : fallback);
+        router.push(withProgramReturn(body.redirectTo.startsWith("/admin/programs/") ? body.redirectTo : fallback, props.returnTo));
         router.refresh();
         return;
       }
@@ -96,9 +109,9 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
       } else if (response.status === 404 && error === "not_found") {
         setFormError("상태를 변경할 프로그램을 찾을 수 없습니다.");
       } else if (response.status === 409 && error === "edit_conflict") {
-        setFormError("다른 관리자가 이 프로그램을 먼저 변경했습니다. 상세 화면을 새로 확인해 주세요.");
+        setFormError("다른 관리자가 프로그램을 변경했습니다. 최신 상태를 확인한 뒤 다시 시도해 주세요.");
       } else if (response.status === 409 && error === "not_manageable") {
-        setFormError("현재 게시 상태에서는 게시 중단 또는 보관을 처리할 수 없습니다.");
+        setFormError("현재 상태에서는 요청한 변경을 처리할 수 없습니다. 최신 상태를 확인해 주세요.");
       } else {
         setFormError("현재 게시 상태를 변경할 수 없습니다. 잠시 후 다시 시도해 주세요.");
       }
@@ -107,6 +120,33 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
     } finally {
       setIsSubmitting(false);
     }
+  }
+
+  if (props.revision) {
+    return (
+      <div className="mt-5 flex flex-wrap justify-end">
+        <Button variant="outline" onClick={() => {
+          setFormError(null);
+          setFieldErrors({});
+          dialog.current?.showModal();
+        }}>수정용 초안으로 전환</Button>
+        <dialog ref={dialog} aria-labelledby="revision-title" aria-describedby="revision-description"
+          onCancel={(event) => { if (isSubmitting) event.preventDefault(); }}
+          className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-control bg-surface p-5 text-foreground backdrop:bg-black/40">
+          <form onSubmit={handleSubmit} aria-busy={isSubmitting} className="space-y-4">
+            <h3 id="revision-title" className="font-bold">수정용 초안으로 전환하시겠습니까?</h3>
+            <p id="revision-description">현재 프로그램의 기존 승인이 초기화됩니다. 작성한 내용과 첨부파일은 유지되며, 수정 후 다시 검토와 승인을 받아야 홈페이지에 게시할 수 있습니다.</p>
+            <input type="hidden" name="action" value="revise" />
+            <input type="hidden" name="transitionConfirmed" value="on" />
+            <p role="alert" className="text-danger">{formError ?? fieldErrors.action ?? fieldErrors.transitionConfirmed}</p>
+            <div className="flex flex-wrap justify-end gap-3">
+              <Button variant="secondary" disabled={isSubmitting} onClick={() => dialog.current?.close()}>취소</Button>
+              <Button type="submit" disabled={isSubmitting}>{isSubmitting ? "처리 중…" : "수정용 초안으로 전환"}</Button>
+            </div>
+          </form>
+        </dialog>
+      </div>
+    );
   }
 
   return (

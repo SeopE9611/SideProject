@@ -6,7 +6,9 @@ import { notFound, redirect } from "next/navigation";
 
 import { AdminFormPageHeader } from "@/components/admin/admin-form-page-header";
 import { AdminProgramDraftForm } from "@/components/admin/admin-program-draft-form";
-import { findAdminProgramPostById } from "@/features/programs/program.admin-repository";
+import { withProgramReturn } from "@/components/admin/program-return";
+import { getAdminListReturnHref } from "@/lib/admin-list-return";
+import { findAdminProgramPostById, normalizeAdminProgramPage } from "@/features/programs/program.admin-repository";
 import { getProgramPublicationStatusLabel } from "@/features/programs/program.types";
 
 export const metadata: Metadata = {
@@ -14,7 +16,11 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default async function AdminProgramEditPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function AdminProgramEditPage({ params, searchParams }: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ returnTo?: string | string[] }>;
+}) {
+  const returnTo = getAdminListReturnHref("/admin/programs", (await searchParams).returnTo, normalizeAdminProgramPage);
   const { id } = await params;
   const post = await findAdminProgramPostById(id);
   if (!post) notFound();
@@ -26,10 +32,10 @@ export default async function AdminProgramEditPage({ params }: { params: Promise
   return (
     <div className="admin-editor-layout">
       <AdminFormPageHeader
-        backHref={`/admin/programs/${post.id}`}
+        backHref={withProgramReturn(`/admin/programs/${post.id}`, returnTo)}
         backLabel="프로그램 상세로 돌아가기"
         eyebrow="프로그램 · 수정"
-        title="프로그램 수정"
+        title={post.requiresReapproval && post.isEditable ? "수정용 초안 편집" : "프로그램 수정"}
         description={
           <>
             현재 게시 상태는 {getProgramPublicationStatusLabel(post.publicationStatus)}입니다.
@@ -55,7 +61,7 @@ export default async function AdminProgramEditPage({ params }: { params: Promise
             </>
           )}
           <Link
-            href={`/admin/programs/${post.id}`}
+            href={withProgramReturn(`/admin/programs/${post.id}`, returnTo)}
             className="mt-4 inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
           >
             프로그램 상세 보기
@@ -86,6 +92,8 @@ export default async function AdminProgramEditPage({ params }: { params: Promise
               프로그램 초안 수정
             </h2>
             <AdminProgramDraftForm
+              requiresReapproval={post.requiresReapproval}
+              returnTo={returnTo}
               key={post.updatedAt}
               initialBody={post.body}
               bodyDocument={post.bodyDocument}
