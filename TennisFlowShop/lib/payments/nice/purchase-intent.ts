@@ -107,18 +107,18 @@ function hasFinalizedNiceReversal(order: import("mongodb").Document, payment: Pi
 
 // 호출부가 접근 권한을 확인한 주문에서 완료 세션과 PAY-S02 거래 근거를 대조한다.
 export async function verifiedNicePurchaseForOrder(
-  db: Db, input: { flow: OrderFlow; userId: string | null; orderId: string; pgOrderId: string }, allowFinalizedReversal = false,
+  db: Db, input: { flow: OrderFlow; userId: string | null; orderId: string; pgOrderId: string }, allowFinalizedReversal = false, transaction?: ClientSession,
 ): Promise<TossPaymentSession | null> {
   const session = await tossPaymentSessions(db).findOne({
     provider: "nicepay", flowType: input.flow, userId: input.userId, niceOrderId: input.pgOrderId,
     mongoOrderId: input.orderId, status: "approved",
-  });
+  }, { session: transaction });
   if (!session?.nicePurchaseIntent || !hasNiceSessionApprovalEvidence(session) ||
     session.niceAutoCancel || session.failureCode) return null;
   const payment = orderPaymentContext(session, "nicepay", session.paymentKey ?? "");
   if (!payment || session.confirmedPaymentSummary?.orderId !== payment.orderId ||
     session.confirmedPaymentSummary.totalAmount !== payment.amount) return null;
-  const order = await findPaymentOrder(db, payment, input.orderId);
+  const order = await findPaymentOrder(db, payment, input.orderId, transaction);
   if (order.state !== "matched" || !order.order.idemRecovery?.payment) return null;
   if (order.paid && !niceOrderWriteFilter(order.order, "paid").$expr) return session;
   return allowFinalizedReversal && hasFinalizedNiceReversal(order.order, payment) ? session : null;
@@ -126,7 +126,7 @@ export async function verifiedNicePurchaseForOrder(
 
 // 대여는 주문과 재고·포인트 처리가 같은 트랜잭션에 속하고, 패키지는 연결 이용권을 별도로 확인한다.
 export async function verifiedNiceServiceOrder(
-  db: Db, session: TossPaymentSession, internalId?: string | null, allowReversal = false,
+  db: Db, session: TossPaymentSession, internalId?: string | null, allowReversal = false, transaction?: ClientSession,
 ): Promise<string | null> {
   const { userId, flowType, niceOrderId, paymentKey, amount, confirmedPaymentSummary } = session;
   if (session.provider !== "nicepay" || !niceOrderId || !paymentKey || !hasNiceSessionApprovalEvidence(session) ||
@@ -144,7 +144,7 @@ export async function verifiedNiceServiceOrder(
     "paymentInfo.rawSummary.orderId": niceOrderId,
     "paymentInfo.rawSummary.totalAmount": amount,
   };
-  const majority = { readConcern: { level: "majority" as const } };
+  const majority = transaction ? { session: transaction } : { readConcern: { level: "majority" as const } };
   const pending = (order: import("mongodb").Document) =>
     ["approved_pending_pg_cancel", "approved_pending_finalization"].includes(order.cancelRequest?.status) ||
     ["processing", "needs_reconciliation"].includes(order.cancelRequest?.pgCancelClaim?.status);
@@ -204,6 +204,8 @@ export async function verifiedNiceServiceIntent(
 export async function prepareNicePurchase(
   db: Db, input: { flow: Flow; userId: string | null; guestProof: string | null; payload: Record<string, unknown>;
     amount: number; completionReceipt?: string; previousRevision?: string | null; previousScope?: string | null; startNew?: boolean; hasGuestOrderAccess?: (orderId: string) => boolean },
+  transaction?: ClientSession,
+  revision = new ObjectId().toHexString(),
 ): Promise<NicePurchaseIntent | null> {
   const { flow, userId, guestProof, amount, payload, completionReceipt } = input;
   if (userId === null && (flow === "package_order" || !/^[a-f0-9]{64}$/.test(guestProof ?? ""))) return null;
@@ -213,36 +215,36 @@ export async function prepareNicePurchase(
   const previousRevision = !input.previousScope || input.previousScope === scope ? input.previousRevision : null;
   const contents = fingerprint(flow, userId, amount, payload);
   const collection = slots(db);
-  const revision = new ObjectId().toHexString();
+  const options = transaction ? { session: transaction } : { writeConcern };
   const next = { revision, fingerprint: contents, amount, state: "ready" as const };
   // 기존 비회원 시도는 scope가 없는 구버전 기록도 기존 슬롯에서만 검증한다.
   if (userId !== null || !(input.previousScope || previousRevision)) {
     const inserted = await collection.updateOne({ _id: scope },
-      { $setOnInsert: { _id: scope, ...next } }, { upsert: true, writeConcern }).catch((error: unknown) => {
-        if (error && typeof error === "object" && "code" in error && error.code === 11000) return null;
+      { $setOnInsert: { _id: scope, ...next } }, { upsert: true, ...options }).catch((error: unknown) => {
+        if (!transaction && error && typeof error === "object" && "code" in error && error.code === 11000) return null;
         throw error;
       });
     if (inserted && !inserted.acknowledged) return null;
     if (inserted?.upsertedCount === 1) return { scope, revision };
   }
-  let current = await collection.findOne({ _id: scope });
+  let current = await collection.findOne({ _id: scope }, { session: transaction });
   if (!current || (previousRevision && previousRevision !== current.revision)) return null;
   if (current.state === "ready" && current.fingerprint === contents) return { scope, revision: current.revision };
   if (current.state !== "ready") {
     if (previousRevision || !input.startNew || !current.claim) return null;
     const claim = current.claim;
-    const storedSession = await tossPaymentSessions(db).findOne({ _id: claim.sessionId });
+    const storedSession = await tossPaymentSessions(db).findOne({ _id: claim.sessionId }, { session: transaction });
     let orderId = current.completedOrderId ?? storedSession?.mongoOrderId;
     let completed: TossPaymentSession | null = null;
     if (flow === "rental_order" || flow === "package_order") {
       if (!storedSession || storedSession.flowType !== flow || storedSession.userId !== userId ||
         storedSession.niceOrderId !== claim.orderId || !claimOwner(storedSession, claim.tid)) return null;
-      orderId = await verifiedNiceServiceOrder(db, storedSession, orderId, true) ?? undefined;
+      orderId = await verifiedNiceServiceOrder(db, storedSession, orderId, true, transaction) ?? undefined;
       completed = storedSession;
     } else if (orderId) {
       completed = await verifiedNicePurchaseForOrder(db, {
         flow, userId, orderId, pgOrderId: claim.orderId,
-      }, current.state === "completed");
+      }, current.state === "completed", transaction);
     }
     if (!orderId || !completed?._id?.equals(claim.sessionId) || completed.paymentKey !== claim.tid ||
       completed.nicePurchaseIntent?.scope !== scope || completed.nicePurchaseIntent?.revision !== current.revision ||
@@ -252,7 +254,7 @@ export async function prepareNicePurchase(
       timingSafeEqual(Buffer.from(receipt(current), "hex"), Buffer.from(completionReceipt, "hex"));
     if (userId === null && !hasReceipt && !input.hasGuestOrderAccess?.(orderId)) return null;
     if (current.state === "claimed") {
-      const recovered = await storeNicePurchaseCompletion(db, completed, claim.tid, orderId);
+      const recovered = await storeNicePurchaseCompletion(db, completed, claim.tid, orderId, transaction);
       if (!recovered) return null;
       current = recovered;
     }
@@ -260,7 +262,7 @@ export async function prepareNicePurchase(
 
   // 장바구니 교체와 완료 후 새 구매 모두 현재 revision을 선점한 요청만 반영한다.
   const replaced = await collection.updateOne({ _id: scope, revision: current.revision, state: current.state },
-    { $set: next, $unset: { claim: "", completedOrderId: "" } }, { writeConcern });
+    { $set: next, $unset: { claim: "", completedOrderId: "" } }, options);
   return replaced.acknowledged && replaced.matchedCount === 1 ? { scope, revision } : null;
 }
 
@@ -318,14 +320,19 @@ export async function recoverNicePurchaseClaim(
   return result.acknowledged && result.matchedCount === 1;
 }
 
-async function storeNicePurchaseCompletion(db: Db, session: TossPaymentSession, tid: string, orderId: string) {
+async function storeNicePurchaseCompletion(db: Db, session: TossPaymentSession, tid: string, orderId: string, transaction?: ClientSession) {
   const owner = claimOwner(session, tid);
   if (!owner) return null;
   const collection = slots(db);
-  await collection.updateOne({ ...owner, state: "claimed" },
-    { $set: { state: "completed", completedOrderId: orderId } }, { writeConcern }).catch(() => null);
-  return collection.findOne({ ...owner, state: "completed", completedOrderId: orderId },
-    { readConcern: { level: "majority" } }).catch(() => null);
+  try {
+    await collection.updateOne({ ...owner, state: "claimed" },
+      { $set: { state: "completed", completedOrderId: orderId } }, transaction ? { session: transaction } : { writeConcern });
+  } catch (error) {
+    if (transaction) throw error;
+  }
+  const filter = { ...owner, state: "completed" as const, completedOrderId: orderId };
+  if (transaction) return collection.findOne(filter, { session: transaction });
+  return collection.findOne(filter, { readConcern: { level: "majority" } }).catch(() => null);
 }
 
 // 완료 확인에 실패해도 주문 응답은 유지하고 새 구매용 영수증은 발급하지 않는다.

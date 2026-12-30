@@ -46,6 +46,7 @@ export type TossPaymentSession = {
   amount: number;
   status: TossPaymentSessionStatus;
   flowType: TossPaymentFlowType;
+  guardedProductIds?: ObjectId[];
   checkoutPayload?: Record<string, unknown>;
   privatePaymentId?: string | null;
   privatePaymentPayload?: {

@@ -1,5 +1,5 @@
 import "server-only";
-import { ObjectId, type Db, type Document } from "mongodb";
+import { ObjectId, type ClientSession, type Db, type Document } from "mongodb";
 import { isAdminStringingShippingClosed } from "@/app/features/stringing-applications/lib/admin-shipping";
 import { needsOrderCancelFinalization } from "@/lib/orders/cancel-finalization";
 import { resolveOrderPaymentLifecycle, resolvePaymentLifecycle } from "@/lib/payments/payment-lifecycle-view";
@@ -179,7 +179,11 @@ function workReason(doc: Document, kind: "order" | "rental" | "application", id:
 }
 
 // 삭제 대상 한 건의 실제 참조만 읽는다. 정상 이력 수나 날짜로 후보를 자르지 않는다.
-export async function productDeleteBlock(db: Db, productId: ObjectId, now = new Date()) {
+async function readPair<A, B>(session: ClientSession | undefined, left: () => Promise<A>, right: () => Promise<B>) {
+  return session ? [await left(), await right()] as const : Promise.all([left(), right()]);
+}
+
+export async function productDeleteBlock(db: Db, productId: ObjectId, now = new Date(), session?: ClientSession) {
   const id = String(productId);
   const product = { $in: refs([id]) };
   const item = { $elemMatch: { productId: product, $or: [{ kind: "product" }, { kind: null }, { kind: "" }] } };
@@ -188,7 +192,7 @@ export async function productDeleteBlock(db: Db, productId: ObjectId, now = new 
     { "stringDetails.stringTypes": product }, { "stringItems.productId": product },
     { "stringItems.id": product }, { "stringDetails.lines.stringProductId": product },
     { "stringDetails.racketLines.stringProductId": product }, { "meta.stringProductId": product },
-  ] }, { projection: appFields }).toArray();
+  ] }, { session, projection: appFields }).toArray();
   const appIds = refs(direct.map(a => a._id));
   function parentId(a: Document, kind: "order" | "rental") {
     const prefix = kind + ":";
@@ -198,21 +202,21 @@ export async function productDeleteBlock(db: Db, productId: ObjectId, now = new 
     { _id: { $in: refs(direct.map(a => parentId(a, kind))) } },
     { stringingApplicationId: { $in: appIds } },
   ];
-  const [orders, rentals] = await Promise.all([
-    db.collection<Document & { _id: string | ObjectId }>("orders").find({ $or: [{ items: item }, ...parents("order")] }, {
-      projection: {
+  const [orders, rentals] = await readPair(session,
+    () => db.collection<Document & { _id: string | ObjectId }>("orders").find({ $or: [{ items: item }, ...parents("order")] }, {
+      session, projection: {
         ...fields(`${common} stringingApplicationId isStringServiceApplied shippingInfo.withStringService items.kind
           items.productId items.stockDeduction.mode items.stockDeductionMode items.selectedGauge`),
         history: { $elemMatch: { status: "결제완료", description: "주문 상태가 '결제완료'(으)로 변경되었습니다." } },
       },
     }).toArray(),
-    db.collection<Document & { _id: string | ObjectId }>("rental_orders").find({ $or: [
+    () => db.collection<Document & { _id: string | ObjectId }>("rental_orders").find({ $or: [
       { "stringing.requested": true, "stringing.stringId": product }, ...parents("rental"),
-    ] }, { projection: fields(`${common} amount.total amount.deposit stringingApplicationId isStringServiceApplied
+    ] }, { session, projection: fields(`${common} amount.total amount.deposit stringingApplicationId isStringServiceApplied
       stringing.stringId stringing.requested stringing.stockDeduction.mode stringing.colorStockRestoredAt
       paymentInfo.depositRefund.status paymentInfo.depositRefund.amount paymentInfo.depositRefund.provider
       paymentInfo.depositRefund.tid paymentInfo.depositRefund.pgStatus depositRefundedAt`) }).toArray(),
-  ]);
+  );
   // 이전 입금 확인은 최상위 상태와 이력만 기록했다. 조회 결과만 정규화한다.
   for (const order of orders) {
     const info = order.paymentInfo;
@@ -230,13 +234,14 @@ export async function productDeleteBlock(db: Db, productId: ObjectId, now = new 
   const missing = refs([...orders, ...rentals].map(p => p.stringingApplicationId)
     .filter(value => !applicationMap.has(String(value))));
   if (missing.length) {
-    for (const app of await apps.find({ _id: { $in: missing } }, { projection: appFields }).toArray()) {
+    for (const app of await apps.find({ _id: { $in: missing } }, { session, projection: appFields }).toArray()) {
       applicationMap.set(String(app._id), app);
     }
   }
   const linkedIds = refs([...applicationMap.keys()]);
-  const [sessions, intents] = await Promise.all([
-    db.collection("toss_payment_sessions").find({ $or: [
+  const [sessions, intents] = await readPair(session,
+    () => db.collection("toss_payment_sessions").find({ $or: [
+      { guardedProductIds: product },
       { flowType: "checkout_order", $or: [
         { "checkoutPayload.items": item }, { mongoOrderId: { $in: orderIds } },
         { "checkoutPayload.stringingApplicationInput.stringTypes": product },
@@ -247,14 +252,14 @@ export async function productDeleteBlock(db: Db, productId: ObjectId, now = new 
         { mongoOrderId: { $in: rentalIds } },
       ] },
       { flowType: "stringing_application", applicationId: { $in: linkedIds } },
-    ] }, { projection: sessionFields }).toArray(),
-    db.collection("apps_in_toss_payment_intents").find({ $or: [
+    ] }, { session, projection: sessionFields }).toArray(),
+    () => db.collection("apps_in_toss_payment_intents").find({ $or: [
       { itemSnapshot: item }, { "checkoutPayload.items": item },
       { "rentalSnapshot.stringing.requested": true, "rentalSnapshot.stringing.stringProductId": product },
       { finalOrderId: { $in: [...orderIds, ...rentalIds] } },
-    ] }, { projection: fields(`state expiresAt paidAt execution.claimedAt finalOrderId paymentPurpose userId
+    ] }, { session, projection: fields(`state expiresAt paidAt execution.claimedAt finalOrderId paymentPurpose userId
       pricingSnapshot.payableAmount failureStage refund.refundedAt reconciliationRecovery.targetState`) }).toArray(),
-  ]);
+  );
 
   const blocks = new Map<Reason, Set<string>>();
   function add(reason: Reason | null, key: unknown) {
@@ -268,7 +273,7 @@ export async function productDeleteBlock(db: Db, productId: ObjectId, now = new 
   if (scoped.length) {
     const claims = await db.collection<{ _id: string; claim?: { sessionId: ObjectId } }>("nice_purchase_intents")
       .find({ _id: { $in: scoped.map(s => s.nicePurchaseIntent.scope) }, state: "claimed" },
-        { projection: { "claim.sessionId": 1 } }).toArray();
+        { session, projection: { "claim.sessionId": 1 } }).toArray();
     const owners = new Set(scoped.map(s => String(s._id)));
     for (const slot of claims) {
       if (!slot.claim?.sessionId || owners.has(String(slot.claim.sessionId))) add("review", slot._id);

@@ -114,11 +114,13 @@ function parseCreateRequest(raw: unknown): AdminProductCreateRequestDto | null {
   const shippingFee = normalizeItemShippingFee(body.shippingFee);
 
   if (!name || !Number.isFinite(price)) return null;
+  const fields = { ...body };
+  delete fields.paymentGuardRevision;
   return {
     name,
     price,
     shippingFee,
-    raw: { ...body, productRevision: 0, isVisible: body.isVisible === false ? false : true },
+    raw: { ...fields, productRevision: 0, isVisible: body.isVisible === false ? false : true },
   };
 }
 
@@ -256,10 +258,10 @@ export async function GET(req: Request) {
           { $sort: sortDoc },
           { $skip: skip },
           { $limit: requestDto.pageSize },
-          { $project: { isDeleted: 0, __listPrice: 0 } },
+          { $project: { isDeleted: 0, paymentGuardRevision: 0, __listPrice: 0 } },
         ]).toArray()
       : await products
-          .find(filter, { projection: { isDeleted: 0 } })
+          .find(filter, { projection: { isDeleted: 0, paymentGuardRevision: 0 } })
           .sort(sortDoc)
           .skip(skip)
           .limit(requestDto.pageSize)

@@ -27,6 +27,11 @@ const intent = compileTsModule("lib/payments/nice/purchase-intent.ts", {
   "@/lib/payments/toss/session": { tossPaymentSessions: (db) => db.collection("toss_payment_sessions") },
 });
 
+const preparation = compileTsModule("lib/payments/nice/product-prepare.ts", {
+  "./purchase-intent": intent,
+  "@/lib/payments/toss/session": { tossPaymentSessions: db => db.collection("toss_payment_sessions") },
+});
+
 function fixture() {
   const rows = new Map();
   let loseClaim = false;
@@ -43,8 +48,25 @@ function fixture() {
       return expected instanceof ObjectId ? expected.equals(actual) : actual === expected;
     });
   }
-  const db = { collection: (name) => {
+  // 이 하네스는 세션 전달 및 승인 계약만 검증한다. 롤백은 별도 원자성 모델에서 확인한다.
+  const product = { _id: new ObjectId("66b111111111111111111112"), price: 15000 };
+  const db = { client: { startSession: () => ({
+    async withTransaction(fn, options) {
+      assert.equal(options.writeConcern.w, "majority");
+      this.active = true;
+      try { return await fn(); } finally { this.active = false; }
+    },
+    async endSession() { assert.equal(this.active, false); },
+  }) }, collection: (name) => {
     if (extra[name]) return extra[name];
+    if (name === "products") return {
+      findOne: async ({ _id }) => _id.equals(product._id) ? { ...product } : null,
+      updateOne: async ({ _id }, update, options) => {
+        assert.ok(options.session.active && _id.equals(product._id));
+        product.paymentGuardRevision = (product.paymentGuardRevision ?? 0) + update.$inc.paymentGuardRevision;
+        return { acknowledged: true, modifiedCount: 1 };
+      },
+    };
     if (name === "used_rackets") return { findOne: async () => ({ status: "available", price: 15000, shippingFee: 0 }) };
     assert.equal(name, "nice_purchase_intents");
     return {
@@ -53,7 +75,8 @@ function fixture() {
         return match(row, filter) ? { ...row } : null;
       },
       updateOne: async (filter, update, options) => {
-        assert.equal(options.writeConcern.w, "majority");
+        if (options.session) assert.ok(options.session.active && !options.writeConcern);
+        else assert.equal(options.writeConcern.w, "majority");
         const row = rows.get(filter._id);
         if (!row && options.upsert) {
           rows.set(filter._id, { ...update.$setOnInsert });
@@ -307,7 +330,7 @@ test("비회원의 이전 scope와 revision을 기존 의도에서만 확인한�
   assert.equal(await intent.prepareNicePurchase(db, { ...guest, flow: "package_order" }), null);
 });
 
-const payload = { items: [{ productId: "product", quantity: 1 }], shippingInfo: { name: "고객", deliveryMethod: "방문수령" } };
+const payload = { items: [{ productId: "66b111111111111111111112", quantity: 1 }], shippingInfo: { name: "고객", deliveryMethod: "방문수령" } };
 const input = { flow: "checkout_order", userId: "member", guestProof: null, amount: 15000, payload };
 function sessionFor(binding, purchase = input) {
   return {
@@ -450,7 +473,11 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
         },
       };
       const col = extra.toss_payment_sessions = {
-        insertOne: async (row) => sessions.set(row.niceOrderId, { ...row, _id: new ObjectId() }),
+        insertOne: async (row, options) => {
+          if (!path) assert.ok(options.session.active);
+          sessions.set(row.niceOrderId, { ...row, _id: row._id ?? new ObjectId() });
+          return { acknowledged: true };
+        },
         findOne: async (filter) => [...sessions.values()].find((row) => match(row, filter)) ?? null,
         findOneAndUpdate: async (filter, { $set }) => {
           const row = [...sessions.values()].find((item) => filter._id.equals(item._id) && item.status === filter.status);
@@ -489,9 +516,13 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
         "@/lib/mongodb": { __esModule: true, default: Promise.resolve({ db: () => db }) },
         "@/lib/getBaseUrl": { getBaseUrl: () => "https://example.invalid" },
         "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
-        "@/lib/payments/toss/checkout-quote": { calculateCheckoutPayableAmount: async () => ({ payableTotalPrice: 15000, itemsWithSnapshot: [] }) },
+        "@/lib/payments/toss/checkout-quote": { calculateCheckoutPayableAmount: async ({ onProduct }) => {
+          onProduct(await db.collection("products").findOne({ _id: new ObjectId(payload.items[0].productId) }));
+          return { payableTotalPrice: 15000, itemsWithSnapshot: [] };
+        } },
         "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => col },
         "@/lib/payments/nice/purchase-intent": intent,
+        "@/lib/payments/nice/product-prepare": preparation,
         "@/lib/payments/nice/cancel-events": cancelEvents,
         "@/lib/payments/nice/server": {
           createNiceOrderId: () => new ObjectId().toHexString(), buildNiceOrderName: () => "테스트 상품",
@@ -833,7 +864,11 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
       let passWrites = 0;
       const sessions = [];
       extra.toss_payment_sessions = {
-        insertOne: async (row) => sessions.push({ ...row, _id: new ObjectId() }),
+        insertOne: async (row, options) => {
+          if (flow === "rental") assert.ok(options.session.active);
+          sessions.push({ ...row, _id: row._id ?? new ObjectId() });
+          return { acknowledged: true };
+        },
         findOne: async (filter) => sessions.find((row) => match(row, filter)) ?? null,
         findOneAndUpdate: async (filter, update) => {
           const row = sessions.find((item) => match(item, filter));
@@ -886,6 +921,7 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
         "@/lib/points.service": {},
         "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => extra.toss_payment_sessions },
         "@/lib/payments/nice/purchase-intent": intent,
+        "@/lib/payments/nice/product-prepare": preparation,
         "@/lib/payments/nice/session-evidence": evidence,
         "@/lib/payments/nice/cancel-events": cancelEvents,
         "@/lib/payments/nice/stringing-attempt": signing,
@@ -962,7 +998,14 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
       if (mode === "stringing-options") {
         const selected = { requested: true, stringId: String(new ObjectId()) };
         const product = { price: 1000, mountingFee: 1000, inventory: { stock: 5 }, gaugeInventories: [] };
-        extra.products = { findOne: async () => product };
+        extra.products = {
+          findOne: async () => ({ ...product, _id: new ObjectId(selected.stringId) }),
+          updateOne: async ({ _id }, update, options) => {
+            assert.ok(options.session.active && _id.equals(selected.stringId));
+            product.paymentGuardRevision = (product.paymentGuardRevision ?? 0) + update.$inc.paymentGuardRevision;
+            return { acknowledged: true, modifiedCount: 1 };
+          },
+        };
         const before = await prepare({}, undefined, selected);
         assert.equal(before.status, 200);
         const legacy = await before.json();
