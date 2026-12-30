@@ -113,3 +113,14 @@ test("일반 고객·PG route에는 관리자 전용 CSRF/Demo guard를 적용�
   assert.ok(!customerPayment.includes("verifyAdminCsrf"));
   assert.ok(!customerPayment.includes("getPortfolioDemoAdminMutationBlock"));
 });
+
+test("관리자 상품 목록은 Demo에서 조회 링크만 제공하고 등록·수정·삭제 진입과 실행을 막는다", () => {
+  const page = read("app/admin/products/page.tsx");
+  const client = read("app/admin/products/ProductsClient.tsx");
+  assert.match(page, /ProductsClient readOnly=\{isPortfolioDemoReadOnly\(\)\}/);
+  assert.match(client, /const register = readOnly \? null : .*\/admin\/products\/new/);
+  assert.equal(client.match(/\/admin\/products\/new/g)?.length, 1);
+  assert.match(client, /\{readOnly \? \(\s*<Button[^>]*>\s*<Link href=\{`\/products\/\$\{_id\}`\}[^]*?미리보기[^]*?\) : \([^]*?\/edit[^]*?<AdminRowActionMenu[^]*?삭제/);
+  assert.match(client, /!readOnly && \(\s*<AdminConfirmDialog/);
+  assert.match(client, /if \(readOnly \|\| !target \|\| deleting.current\) return;/);
+});

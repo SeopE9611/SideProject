@@ -1,4 +1,5 @@
 import ProductsClient from "@/app/admin/products/ProductsClient";
+import { isPortfolioDemoReadOnly } from "@/lib/admin/portfolio-demo-readonly.server";
 import { Suspense } from "react";
 import ProductsLoading from "./loading";
 
@@ -9,5 +10,9 @@ export const metadata: Metadata = {
 };
 
 export default function ProductsPage() {
-  return <Suspense fallback={<ProductsLoading />}><ProductsClient /></Suspense>;
+  return (
+    <Suspense fallback={<ProductsLoading />}>
+      <ProductsClient readOnly={isPortfolioDemoReadOnly()} />
+    </Suspense>
+  );
 }

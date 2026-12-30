@@ -21,6 +21,7 @@ import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher"
 import { swrTransientRetryConfig } from "@/lib/fetchers/swrRetryPolicy";
 import { showErrorToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { listPrice } from "./_lib/listPrice";
 import styles from "./products.module.css";
 
 type Product = {
@@ -89,7 +90,7 @@ function Thumbnail({ src }: { src?: string }) {
   );
 }
 
-export default function ProductsClient() {
+export default function ProductsClient({ readOnly }: { readOnly: boolean }) {
   const params = useSearchParams();
   const query = params.get("q") ?? "";
   const [search, setSearch] = useState(query);
@@ -162,7 +163,7 @@ export default function ProductsClient() {
   const trigger = useRef<HTMLButtonElement | null>(null);
 
   async function confirmDelete() {
-    if (!target || deleting.current) return;
+    if (readOnly || !target || deleting.current) return;
     deleting.current = true;
     setPending(true);
     try {
@@ -199,7 +200,7 @@ export default function ProductsClient() {
     );
   }
 
-  const register = <Button asChild><Link href="/admin/products/new"><Plus aria-hidden className="size-4" />스트링 등록</Link></Button>;
+  const register = readOnly ? null : <Button asChild><Link href="/admin/products/new"><Plus aria-hidden className="size-4" />스트링 등록</Link></Button>;
   return (
     <AdminPageShell variant="wide" className={cn(styles.products, "space-y-5")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -270,9 +271,7 @@ export default function ProductsClient() {
             const src = product.images?.find((image) => typeof image === "string" && image.trim());
             const stock = inventory?.stock;
             const state = computedStatus && statusUI[computedStatus];
-            const price = Math.max(0, Number(product.price ?? 0));
-            const sale = Math.max(0, Number(inventory?.salePrice ?? 0));
-            const discounted = inventory?.isSale === true && sale > 0 && sale < price;
+            const { regular, effective, discounted } = listPrice(product);
             const gauge = String(product.gauge ?? "").trim();
             const tags = [inventory?.isFeatured === true && "추천", inventory?.isNew === true && "신상품", discounted && "할인"];
             const menuId = "product-actions-" + _id;
@@ -293,8 +292,8 @@ export default function ProductsClient() {
                 </div>
                 <div className={cn(styles.number, adminTypography.money)}>
                   <span className={styles.mobile}>판매가</span>
-                  {product.price == null || !Number.isFinite(price) ? "확인 불가" : (discounted ? sale : price).toLocaleString("ko-KR") + "원"}
-                  {discounted && <del className={styles.meta}>{price.toLocaleString("ko-KR")}원</del>}
+                  {effective === null ? "확인 불가" : effective.toLocaleString("ko-KR") + "원"}
+                  {discounted && regular !== null && <del className={styles.meta}>{regular.toLocaleString("ko-KR")}원</del>}
                 </div>
                 <div className={cn(styles.number, adminTypography.numeric)}>
                   <span className={styles.mobile}>재고</span>
@@ -310,19 +309,27 @@ export default function ProductsClient() {
                   {hidden && <p className="text-xs text-muted-foreground">스토어 숨김</p>}
                 </div>
                 <div id={menuId} className={cn(styles.actions, "flex items-center justify-end gap-2")}>
-                  <Button asChild size="sm" variant="outline">
-                    <Link href={`/admin/products/${_id}/edit`} aria-label={`${name} 수정`}>수정</Link>
-                  </Button>
-                  <AdminRowActionMenu ariaLabel={`${name} 추가 작업`}
-                    destructiveActions={
-                      <DropdownMenuItem disabled={pending || busy} className="text-destructive"
-                        onSelect={() => {
-                          trigger.current = document.getElementById(menuId)?.querySelector("button") ?? null;
-                          setTarget(product);
-                        }}>삭제</DropdownMenuItem>
-                    }>
-                    <DropdownMenuItem asChild><Link href={`/products/${_id}`}>{detail}</Link></DropdownMenuItem>
-                  </AdminRowActionMenu>
+                  {readOnly ? (
+                    <Button asChild size="sm" variant="outline">
+                      <Link href={`/products/${_id}`} aria-label={`${name} ${detail}`}>{hidden ? "미리보기" : detail}</Link>
+                    </Button>
+                  ) : (
+                    <>
+                      <Button asChild size="sm" variant="outline">
+                        <Link href={`/admin/products/${_id}/edit`} aria-label={`${name} 수정`}>수정</Link>
+                      </Button>
+                      <AdminRowActionMenu ariaLabel={`${name} 추가 작업`}
+                        destructiveActions={
+                          <DropdownMenuItem disabled={pending || busy} className="text-destructive"
+                            onSelect={() => {
+                              trigger.current = document.getElementById(menuId)?.querySelector("button") ?? null;
+                              setTarget(product);
+                            }}>삭제</DropdownMenuItem>
+                        }>
+                        <DropdownMenuItem asChild><Link href={`/products/${_id}`}>{detail}</Link></DropdownMenuItem>
+                      </AdminRowActionMenu>
+                    </>
+                  )}
                 </div>
               </article>
             );
@@ -339,20 +346,22 @@ export default function ProductsClient() {
           </>}
         </footer>
       </section>
-      <AdminConfirmDialog
-        open={!!target}
-        onOpenChange={(open) => { if (!open && !deleting.current) setTarget(null); }}
-        onConfirm={confirmDelete}
-        confirmDisabled={pending}
-        restoreFocus={() => (trigger.current?.isConnected ? trigger.current : heading.current)?.focus()}
-        severity="danger"
-        title="상품을 삭제할까요?"
-        description={`${target?.name || "상품명 없음"}\n삭제 후에는 되돌릴 수 없습니다. 관련 운영 데이터 영향을 확인한 뒤 진행해 주세요.`}
-        confirmText={pending ? "삭제 중" : "삭제"}
-        cancelText="취소"
-        eventKey="admin-products-delete-confirm"
-        eventMeta={{ productId: target?._id }}
-      />
+      {!readOnly && (
+        <AdminConfirmDialog
+          open={!!target}
+          onOpenChange={(open) => { if (!open && !deleting.current) setTarget(null); }}
+          onConfirm={confirmDelete}
+          confirmDisabled={pending}
+          restoreFocus={() => (trigger.current?.isConnected ? trigger.current : heading.current)?.focus()}
+          severity="danger"
+          title="상품을 삭제할까요?"
+          description={`${target?.name || "상품명 없음"}\n삭제 후에는 되돌릴 수 없습니다. 관련 운영 데이터 영향을 확인한 뒤 진행해 주세요.`}
+          confirmText={pending ? "삭제 중" : "삭제"}
+          cancelText="취소"
+          eventKey="admin-products-delete-confirm"
+          eventMeta={{ productId: target?._id }}
+        />
+      )}
     </AdminPageShell>
   );
 }
