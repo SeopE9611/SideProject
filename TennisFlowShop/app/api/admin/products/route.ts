@@ -136,6 +136,35 @@ function toProductListItem(doc: ProductDoc): AdminProductListItemDto {
   };
 }
 
+// 숫자 문자열은 변환하되 불리언·날짜·잘못된 값은 가격으로 사용하지 않는다.
+function listAmount(field: string) {
+  const input = {
+    $cond: [
+      { $eq: [{ $type: field }, "string"] },
+      { $trim: { input: field } },
+      { $cond: [{ $isNumber: field }, field, null] },
+    ],
+  };
+  return {
+    $let: {
+      vars: { n: { $convert: { input, to: "double", onError: 0, onNull: 0 } } },
+      in: { $cond: [{ $and: [{ $gt: ["$$n", 0] }, { $lte: ["$$n", Number.MAX_VALUE] }] }, "$$n", 0] },
+    },
+  };
+}
+
+const amounts = { regular: listAmount("$price"), sale: listAmount("$inventory.salePrice") };
+const validSale = {
+  $and: [
+    { $eq: ["$inventory.isSale", true] },
+    { $gt: ["$$sale", 0] },
+    { $lt: ["$$sale", "$$regular"] },
+  ],
+};
+const effectivePrice = {
+  $let: { vars: amounts, in: { $cond: [validSale, "$$sale", "$$regular"] } },
+};
+
 function buildFilter(dto: AdminProductsListRequestDto): Filter<Document> {
   const filter: Filter<Document> = { isDeleted: { $ne: true } };
 
@@ -148,7 +177,7 @@ function buildFilter(dto: AdminProductsListRequestDto): Filter<Document> {
   if (dto.material !== "all") filter.material = dto.material;
   if (dto.exposure === "featured") filter["inventory.isFeatured"] = true;
   if (dto.exposure === "new") filter["inventory.isNew"] = true;
-  if (dto.exposure === "sale") filter["inventory.isSale"] = true;
+  if (dto.exposure === "sale") filter.$expr = { $let: { vars: amounts, in: validSale } };
 
   if (dto.status === "out_of_stock") {
     filter["inventory.stock"] = 0;
@@ -188,7 +217,7 @@ function buildSort(dto: AdminProductsListRequestDto): Sort {
     brand: "brand",
     gauge: "gauge",
     material: "material",
-    price: "price",
+    price: "__listPrice",
     stock: "inventory.stock",
     createdAt: "createdAt",
   };
@@ -218,12 +247,21 @@ export async function GET(req: Request) {
     const total = await products.countDocuments(filter);
 
     const skip = (requestDto.page - 1) * requestDto.pageSize;
-    const rawItems = await products
-      .find(filter, { projection: { isDeleted: 0 } })
-      .sort(sortDoc)
-      .skip(skip)
-      .limit(requestDto.pageSize)
-      .toArray();
+    const rawItems = requestDto.sortField === "price"
+      ? await products.aggregate([
+          { $match: filter },
+          { $addFields: { __listPrice: effectivePrice } },
+          { $sort: sortDoc },
+          { $skip: skip },
+          { $limit: requestDto.pageSize },
+          { $project: { isDeleted: 0, __listPrice: 0 } },
+        ]).toArray()
+      : await products
+          .find(filter, { projection: { isDeleted: 0 } })
+          .sort(sortDoc)
+          .skip(skip)
+          .limit(requestDto.pageSize)
+          .toArray();
 
     const items: AdminProductListItemDto[] = rawItems.map((doc) =>
       toProductListItem(doc as ProductDoc),

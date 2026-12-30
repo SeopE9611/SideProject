@@ -2315,3 +2315,141 @@ test("오프라인 삭제 경합은 동일·부분 중복 요청 중 하나만 �
   assert.equal(logs.length, 0);
   assert.equal(m.data.offline_service_records.length, 3);
 });
+
+// 관리자 상품 GET이 생성한 파이프라인에서 사용한 연산자만 해석하는 합성 모델.
+function productExpr(expr, doc, vars = {}) {
+  const run = (value) => productExpr(value, doc, vars);
+  if (typeof expr === "string" && expr.startsWith("$$")) return vars[expr.slice(2)];
+  if (typeof expr === "string" && expr.startsWith("$")) return get(doc, expr.slice(1));
+  if (expr === null || typeof expr !== "object") return expr;
+  const [[op, args]] = Object.entries(expr);
+  switch (op) {
+    case "$let": return productExpr(args.in, doc, { ...vars,
+      ...Object.fromEntries(Object.entries(args.vars).map(([k, v]) => [k, run(v)])) });
+    case "$cond": return run(args[0]) ? run(args[1]) : run(args[2]);
+    case "$type": return typeof run(args);
+    case "$isNumber": return typeof run(args) === "number";
+    case "$trim": return run(args.input).trim();
+    case "$convert": {
+      assert.equal(args.to, "double");
+      const input = run(args.input);
+      if (input == null) return args.onNull;
+      return Number.isFinite(Number(input)) ? Number(input) : args.onError;
+    }
+    case "$and": return args.every(run);
+    case "$eq": return run(args[0]) === run(args[1]);
+    case "$gt": return run(args[0]) > run(args[1]);
+    case "$lt": return run(args[0]) < run(args[1]);
+    case "$lte": return run(args[0]) <= run(args[1]);
+    default: assert.fail(op);
+  }
+}
+
+function productQuery(docs) {
+  function match(doc, filter) {
+    return Object.entries(filter).every(([key, value]) => {
+      if (key === "$expr") return productExpr(value, doc);
+      if (key === "$or") return value.some((part) => match(doc, part));
+      if (key === "$and") return value.every((part) => match(doc, part));
+      if (typeof value?.test === "function") return value.test(get(doc, key));
+      return matches(doc, { [key]: value });
+    });
+  }
+  const collection = {
+    countDocuments: (filter) => docs.filter((doc) => match(doc, filter)).length,
+    find(filter, { projection }) {
+      const stages = [{ $match: filter }, { $project: projection }];
+      return {
+        sort($sort) { stages.push({ $sort }); return this; },
+        skip($skip) { stages.push({ $skip }); return this; },
+        limit($limit) { stages.push({ $limit }); return this; },
+        toArray: () => collection.aggregate(stages).toArray(),
+      };
+    },
+    aggregate: (stages) => ({ toArray() {
+      let rows = clone(docs);
+      for (const stage of stages) {
+        if (stage.$match) rows = rows.filter((doc) => match(doc, stage.$match));
+        else if (stage.$addFields?.computedStatus) {
+          // 전역 KPI의 입력 범위만 확인한다. 상태별 분류 자체는 재현하지 않는다.
+          return [{ _id: "active", count: rows.length }];
+        } else if (stage.$addFields) {
+          for (const doc of rows) for (const [k, v] of Object.entries(stage.$addFields)) doc[k] = productExpr(v, doc);
+        } else if (stage.$sort) rows.sort((a, b) => {
+          for (const [key, dir] of Object.entries(stage.$sort)) {
+            if (get(a, key) !== get(b, key)) return get(a, key) > get(b, key) ? dir : -dir;
+          }
+          return 0;
+        });
+        else if ("$skip" in stage) rows = rows.slice(stage.$skip);
+        else if (stage.$limit) rows = rows.slice(0, stage.$limit);
+        else if (stage.$project) {
+          for (const doc of rows) for (const key of Object.keys(stage.$project)) delete doc[key];
+        } else assert.fail(JSON.stringify(stage));
+      }
+      return rows;
+    } }),
+  };
+  const path = "app/api/admin/products/route.ts";
+  const { GET } = load(path, stubImports(path, {
+    "next/server": { NextResponse: Response },
+    "@/lib/admin.guard": { requireAdmin: () => ({ ok: true }) },
+    "@/lib/mongodb": { getDb: () => ({ collection: () => collection }) },
+  }));
+  return async (query) => {
+    const response = await GET(new Request("https://synthetic.invalid/products?" + query));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+}
+
+const listProducts = [
+  { _id: "A", price: 20000, inventory: { isSale: false } },
+  { _id: "B", price: 25000, inventory: { isSale: true, salePrice: 15000 } },
+  { _id: "C", price: 30000, inventory: { isSale: true, salePrice: 22000 } },
+  { _id: "D", price: 18000, inventory: { isSale: true, salePrice: 0 } },
+];
+const productIds = (result) => result.items.map((item) => item._id).join("");
+
+test("관리자 상품 판매가 정렬은 정가 역전과 페이지 경계, 동일가 보조 순서를 보존한다", async () => {
+  const query = productQuery(listProducts);
+  assert.equal([...listProducts].sort((a, b) => a.price - b.price).map((p) => p._id).join(""), "DABC");
+  assert.equal(productIds(await query("sort=price:asc")), "BDAC");
+  assert.equal(productIds(await query("sort=price:desc")), "CADB");
+  assert.equal(productIds(await query("sort=price:asc&pageSize=2&page=1")), "BD");
+  assert.equal(productIds(await query("sort=price:asc&pageSize=2&page=2")), "AC");
+  assert.equal(productIds(await query("")), "DCBA");
+  const regular = productQuery([{ _id: "A", price: "50" }, { _id: "B", price: 100 }, { _id: "C", price: 50 }]);
+  assert.equal(productIds(await regular("sort=price:asc")), "CAB");
+  assert.equal(productIds(await regular("sort=price:desc")), "BCA");
+});
+
+test("관리자 상품 할인 판정은 표시·정렬·필터·건수와 복합 조건에서 일치한다", async () => {
+  const { listPrice } = load("app/admin/products/_lib/listPrice.ts", {
+    "@/lib/product-pricing": load("lib/product-pricing.ts"),
+  });
+  const invalid = [0, -1, 20000, 25000, undefined, null, "bad", true].map((salePrice) =>
+    ({ price: 20000, inventory: { isSale: true, salePrice } }));
+  invalid.push(...[false, undefined, "true", 1].map((isSale) => ({ price: 20000, inventory: { isSale, salePrice: 500 } })),
+    { price: 20000, salePrice: 50 }, { price: 0 }, { price: null }, { price: "bad" });
+  for (const product of invalid) assert.equal(listPrice(product).discounted, false);
+  const docs = [...listProducts, ...invalid, { _id: "E", price: " 20000 ", isVisible: false,
+    inventory: { salePrice: "12000", isSale: true, stock: 2, lowStock: 3, isNew: true, isFeatured: true } },
+    { ...listProducts[1], _id: "X", isDeleted: true }].map((doc, i) =>
+      ({ _id: String(i), brand: "brand", material: "poly", sku: "sku-" + i, ...doc }));
+  const query = productQuery(docs);
+  const all = await query("sort=price:asc&pageSize=100");
+  assert.equal(all.items.length, docs.length - 1);
+  assert.ok(all.items.every((item) => !("__listPrice" in item) && !("isDeleted" in item)));
+  const values = all.items.map((item) => listPrice(item).effective ?? 0);
+  assert.deepEqual(values, [...values].sort((a, b) => a - b));
+  assert.deepEqual(all.items.filter((item) => listPrice(item).discounted).map((item) => listPrice(item).effective), [12000, 15000, 22000]);
+  const sale = await query("exposure=sale&sort=price:asc&pageSize=2");
+  assert.equal(productIds(sale), "EB");
+  assert.equal(sale.total, 3);
+  assert.equal(productIds(await query("exposure=sale&sort=price:asc&pageSize=2&page=2")), "C");
+  assert.deepEqual(sale.totalsByStatus, all.totalsByStatus);
+  assert.equal(productIds(await query("exposure=sale&q=SKU&brand=brand&material=poly&status=low_stock")), "E");
+  assert.equal((await query("exposure=sale&q=absent")).total, 0);
+  for (const exposure of ["new", "featured"]) assert.equal(productIds(await query("exposure=" + exposure)), "E");
+});
