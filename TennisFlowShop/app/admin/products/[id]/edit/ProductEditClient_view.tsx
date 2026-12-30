@@ -25,7 +25,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { runAdminActionWithToast } from "@/lib/admin/adminActionHelpers";
-import { adminMutator } from "@/lib/admin/adminFetcher";
+import { AdminFetchError, adminMutator } from "@/lib/admin/adminFetcher";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import {
   UNSAVED_CHANGES_MESSAGE,
@@ -392,7 +392,7 @@ export default function ProductEditClient({ productId }: { productId: string }) 
     });
   }, [variantInventories]);
 
-  const { data, error, isLoading } = useSWR<ProductDetailResponse>(
+  const { data, error, isLoading, isValidating } = useSWR<ProductDetailResponse>(
     `/api/admin/products/${productId}`,
     authenticatedSWRFetcher,
     {
@@ -421,9 +421,17 @@ export default function ProductEditClient({ productId }: { productId: string }) 
   const deleteRef = useRef(false);
   const baselineRef = useRef<string | null>(null);
 
+  const initialRevision = useRef<number | null>(null);
+  const [reloadOpen, setReloadOpen] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const reloadButton = useRef<HTMLButtonElement>(null);
+
+  // 폼과 기대 버전은 한 번에 고정한다. 이후 SWR 갱신이 입력을 교체하지 않는다.
   useEffect(() => {
-    if (!data?.product) return;
+    if (!data?.product || isValidating || baselineRef.current !== null) return;
     const p = data.product;
+    initialRevision.current = p.productRevision;
     const nextBasicInfo = {
       name: p.name,
       sku: p.sku,
@@ -585,7 +593,7 @@ export default function ProductEditClient({ productId }: { productId: string }) 
         mainImageIndex: nextMainImageIndex,
       });
     }
-  }, [data]);
+  }, [data, isValidating]);
 
   useEffect(() => {
     setInventory((prev) => ({ ...prev, stock: totalGaugeStock }));
@@ -739,7 +747,20 @@ export default function ProductEditClient({ productId }: { productId: string }) 
 
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const isInitialClientLoading = isLoading && !data?.product;
+  const isInitialClientLoading = isLoading || (isValidating && baselineRef.current === null);
+
+  async function changeProduct(method: "PUT" | "DELETE", fields = {}) {
+    try {
+      return await adminMutator(`/api/admin/products/${productId}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...fields, expectedRevision: initialRevision.current }),
+      });
+    } catch (err) {
+      if (err instanceof AdminFetchError && [404, 409].includes(err.status)) setConflict(true);
+      throw err;
+    }
+  }
 
   const confirmLeave = (e: React.MouseEvent) => {
     if (!isDirty || submitting || uploading || deleting) return;
@@ -775,7 +796,8 @@ export default function ProductEditClient({ productId }: { productId: string }) 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (submitting || submitRef.current || deleting || deleteRef.current) return;
+    if (submitting || submitRef.current || deleting || deleteRef.current || !baselineRef.current) return;
+    if (conflict) return setReloadOpen(true);
 
     submitRef.current = true;
     try {
@@ -1054,14 +1076,7 @@ export default function ProductEditClient({ productId }: { productId: string }) 
 
       try {
         const result = await runAdminActionWithToast({
-          action: () =>
-            adminMutator(`/api/admin/products/${productId}`, {
-              method: "PUT",
-              headers: {
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify(product),
-            }),
+          action: () => changeProduct("PUT", product),
           successMessage: "상품이 수정되었습니다.",
           fallbackErrorMessage: "알 수 없는 오류가 발생했습니다. 관리자에게 문의하세요",
         });
@@ -1078,18 +1093,17 @@ export default function ProductEditClient({ productId }: { productId: string }) 
 
   const handleDelete = () => {
     if (uploading || submitting || submitRef.current || deleting || deleteRef.current) return;
+    if (conflict) return setReloadOpen(true);
     setDeleteDialogOpen(true);
   };
 
   const executeDelete = async () => {
+    if (conflict || deleteRef.current || submitRef.current || !baselineRef.current) return;
     deleteRef.current = true;
     setDeleting(true);
     try {
       const result = await runAdminActionWithToast({
-        action: () =>
-          adminMutator(`/api/admin/products/${productId}`, {
-            method: "DELETE",
-          }),
+        action: () => changeProduct("DELETE"),
         successMessage: "상품이 삭제되었습니다.",
         fallbackErrorMessage: "삭제 중 오류가 발생했습니다.",
       });
@@ -1097,6 +1111,7 @@ export default function ProductEditClient({ productId }: { productId: string }) 
     } finally {
       setDeleting(false);
       deleteRef.current = false;
+      setDeleteDialogOpen(false);
     }
   };
 
@@ -1163,7 +1178,7 @@ export default function ProductEditClient({ productId }: { productId: string }) 
 
   const readyToSubmit = formReadinessChecks.every((item) => item.done);
 
-  if (error) return <div className="p-6">상품 불러오기 실패</div>;
+  if (error && !baselineRef.current) return <div className="p-6">상품 불러오기 실패</div>;
   if (!data?.product && !isLoading) return <div className="p-6">상품 정보를 찾을 수 없습니다.</div>;
 
   return (
@@ -1181,8 +1196,9 @@ export default function ProductEditClient({ productId }: { productId: string }) 
                   type="button"
                   variant="destructive"
                   size="sm"
+                  ref={deleteButton}
                   onClick={handleDelete}
-                  disabled={uploading || submitting || deleting}
+                  disabled={isInitialClientLoading || uploading || submitting || deleting}
                   className="gap-1"
                 >
                   <Delete className="h-4 w-4" />
@@ -1191,6 +1207,13 @@ export default function ProductEditClient({ productId }: { productId: string }) 
               </>
             }
           />
+          {conflict && (
+            <div role="alert">
+              상품 정보가 변경되었거나 삭제되었습니다. 작성한 내용은 이 화면에 남아 있습니다.{" "}
+              <Button type="button" ref={reloadButton} variant="outline" disabled={uploading}
+                onClick={() => setReloadOpen(true)}>최신 정보 불러오기</Button>
+            </div>
+          )}
           {!isInitialClientLoading && (
             <div className="grid gap-3 grid-cols-4">
               {PRODUCT_EDIT_WORKFLOW_GUIDES.map(({ icon: Icon, title, description }) => (
@@ -2792,10 +2815,20 @@ export default function ProductEditClient({ productId }: { productId: string }) 
         eventKey="admin-products-edit-leave"
       />
       <ProductEditDialogs
+        open={reloadOpen}
+        onOpenChange={setReloadOpen}
+        title="최신 상품 정보를 불러올까요?"
+        description="저장하지 않은 입력과 이미지 변경 사항이 사라집니다. 필요한 내용은 먼저 복사해 주세요."
+        confirmText="다시 불러오기"
+        onConfirm={() => window.location.reload()}
+        restoreFocus={() => reloadButton.current?.focus()}
+      />
+      <ProductEditDialogs
         open={deleteDialogOpen}
-        onOpenChange={setDeleteDialogOpen}
+        restoreFocus={() => deleteButton.current?.focus()}
+        onOpenChange={(open) => { if (!deleteRef.current) setDeleteDialogOpen(open); }}
+        confirmDisabled={deleting}
         onConfirm={() => {
-          setDeleteDialogOpen(false);
           void executeDelete();
         }}
         title="상품 삭제 확인"

@@ -198,6 +198,7 @@ async function applyStringingVariantInventoryDeduction(params: {
     },
     {
       $inc: {
+        productRevision: 1,
         "variantInventories.$[variant].stock": -quantity,
         "colorInventories.$[color].stock": -quantity,
         "gaugeInventories.$[gauge].stock": -quantity,
@@ -944,8 +945,8 @@ export async function submitStringingApplicationCore({
         },
         {
           $inc: shouldAdjustGlobalInventory
-            ? { "colorInventories.$.stock": -1, "inventory.stock": -1, sold: 1 }
-            : { "colorInventories.$.stock": -1 },
+            ? { productRevision: 1, "colorInventories.$.stock": -1, "inventory.stock": -1, sold: 1 }
+            : { productRevision: 1, "colorInventories.$.stock": -1 },
         },
         { session },
       );
@@ -1010,6 +1011,7 @@ export async function submitStringingApplicationCore({
         },
         {
           $inc: {
+            productRevision: 1,
             "gaugeInventories.$.stock": -stringQuantity,
             "inventory.stock": -stringQuantity,
             sold: stringQuantity,

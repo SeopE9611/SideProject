@@ -25,6 +25,7 @@ import { listPrice } from "./_lib/listPrice";
 import styles from "./products.module.css";
 
 type Product = {
+  productRevision: number | null;
   _id: string;
   name: string;
   sku: string;
@@ -168,14 +169,16 @@ export default function ProductsClient({ readOnly }: { readOnly: boolean }) {
     setPending(true);
     try {
       const result = await runAdminActionWithToast({
-        action: () => adminMutator(`/api/admin/products/${target._id}`, { method: "DELETE" }),
+        action: () => adminMutator(`/api/admin/products/${target._id}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expectedRevision: target.productRevision }),
+        }),
         successMessage: "상품이 삭제되었습니다.",
         fallbackErrorMessage: "삭제 중 오류가 발생했습니다.",
       });
-      if (result) {
-        trigger.current = null;
-        await mutate();
-      }
+      if (result) trigger.current = null;
+      await mutate();
     } finally {
       deleting.current = false;
       setPending(false);

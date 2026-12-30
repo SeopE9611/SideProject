@@ -1,3 +1,4 @@
+import { productRevision, validRevision } from "../revision";
 import { updateProductStockWithAudit } from "@/lib/product-stock-audit";
 import { requireAdmin } from "@/lib/admin.guard";
 import { verifyAdminCsrf } from "@/lib/admin/verifyAdminCsrf";
@@ -223,6 +224,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     return NextResponse.json({
       product: {
         ...prod,
+        productRevision: productRevision(prod),
         shippingFee: normalizeItemShippingFee((prod as Record<string, unknown>).shippingFee),
         _id: prod._id.toString(),
       },
@@ -233,6 +235,32 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   }
 }
 
+function mutationFilter(id: ObjectId, expected: number) {
+  return {
+    _id: id,
+    isDeleted: { $ne: true },
+    ...(expected === 0
+      ? { $or: [{ productRevision: { $exists: false } }, { productRevision: 0 }] }
+      : { productRevision: expected }),
+  };
+}
+
+function staleScreen() {
+  return NextResponse.json({
+    message: "상품 정보가 변경되었거나 화면이 오래되었습니다. 새로고침 후 다시 시도해 주세요.",
+  }, { status: 400 });
+}
+
+function mutationConflict(doc: Record<string, unknown> | null, deleting: boolean) {
+  if (!doc) return NextResponse.json({ message: "상품을 찾을 수 없습니다." }, { status: 404 });
+  const message = doc.isDeleted === true
+    ? "이미 삭제된 상품입니다. 상품 목록을 확인해 주세요."
+    : deleting
+      ? "삭제를 확인하는 동안 상품 정보가 변경되었습니다. 최신 정보를 확인한 후 다시 선택해 주세요."
+      : "다른 작업으로 상품 정보 또는 재고가 변경되었습니다. 최신 정보를 확인한 후 다시 저장해 주세요.";
+  return NextResponse.json({ message }, { status: 409 });
+}
+
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const guard = await requireAdmin(req);
   if (!guard.ok) return guard.res;
@@ -240,7 +268,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (!csrf.ok) return csrf.res;
 
   try {
-    const rawBody: unknown = await req.json();
+    const rawBody = asRecord(await req.json().catch(() => null));
+    const expected = rawBody?.expectedRevision;
+    if (!validRevision(expected)) return staleScreen();
     const requestDto = parseUpdateRequest(rawBody);
     if (!requestDto) {
       return NextResponse.json({ message: "요청 바디 형식이 잘못되었습니다." }, { status: 400 });
@@ -256,21 +286,22 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     };
 
     const db = await getDb();
-    const beforeDoc = (await db
-      .collection("products")
-      .findOne({ _id: new ObjectId(id) })) as Record<string, unknown> | null;
-    const result = await updateProductStockWithAudit(db, { operationId: new ObjectId().toHexString(), reason: "admin_product_updated", mode: "admin", actorId: String(guard.admin._id) }, { _id: new ObjectId(id) }, { $set: updateData });
-    if (result.matchedCount === 0) {
-      return NextResponse.json({ message: "상품 업데이트 실패" }, { status: 500 });
+    const products = db.collection("products");
+    const _id = new ObjectId(id);
+    const beforeDoc = await products.findOne({ _id });
+    if (!beforeDoc || beforeDoc.isDeleted === true || productRevision(beforeDoc) !== expected) {
+      return mutationConflict(beforeDoc, false);
     }
+    const filter = mutationFilter(_id, expected);
+    const result = await updateProductStockWithAudit(db, {
+      operationId: new ObjectId().toHexString(), reason: "admin_product_updated",
+      mode: "admin", actorId: String(guard.admin._id),
+    }, filter, { $set: updateData });
+    if (!result.matchedCount) return mutationConflict(await products.findOne({ _id }), false);
     revalidateTag(HOME_PRODUCTS_CACHE_TAG);
 
-    const afterDoc = (await db.collection("products").findOne({ _id: new ObjectId(id) })) as Record<
-      string,
-      unknown
-    > | null;
     const before = toProductAuditSnapshot(beforeDoc);
-    const after = toProductAuditSnapshot(afterDoc);
+    const after = toProductAuditSnapshot({ ...beforeDoc, ...updateData });
     await appendAdminAudit(
       db,
       {
@@ -336,17 +367,21 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   if (!ObjectId.isValid(id)) return invalidIdResponse();
 
   try {
+    const expected = asRecord(await req.json().catch(() => null))?.expectedRevision;
+    if (!validRevision(expected)) return staleScreen();
     const db = await getDb();
-    const beforeDoc = (await db.collection("products").findOne({
-      _id: new ObjectId(id),
-    })) as Record<string, unknown> | null;
-    const result = await db
-      .collection("products")
-      .updateOne({ _id: new ObjectId(id) }, { $set: { isDeleted: true, deletedAt: new Date() } });
-
-    if (result.matchedCount === 0) {
-      return NextResponse.json({ message: "상품을 찾을 수 없습니다." }, { status: 404 });
+    const products = db.collection("products");
+    const _id = new ObjectId(id);
+    const beforeDoc = await products.findOne({ _id });
+    if (!beforeDoc || beforeDoc.isDeleted === true || productRevision(beforeDoc) !== expected) {
+      return mutationConflict(beforeDoc, true);
     }
+    const filter = mutationFilter(_id, expected);
+    const result = await products.updateOne(filter, {
+      $set: { isDeleted: true, deletedAt: new Date() },
+      $inc: { productRevision: 1 },
+    });
+    if (!result.matchedCount) return mutationConflict(await products.findOne({ _id }), true);
     revalidateTag(HOME_PRODUCTS_CACHE_TAG);
     const before = toProductAuditSnapshot(beforeDoc);
     await appendAdminAudit(

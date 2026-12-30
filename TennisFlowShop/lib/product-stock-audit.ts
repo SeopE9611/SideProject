@@ -69,7 +69,10 @@ export async function updateProductStockWithAudit(
   const products = db.collection("products");
   const projection = { inventory: 1, variantInventories: 1, colorInventories: 1, gaugeInventories: 1 };
   const before = await products.findOne(filter, { projection, session: options.session });
-  const result = await products.updateOne(filter, update, options);
+  const result = await products.updateOne(filter, {
+    ...update,
+    $inc: { ...update.$inc, productRevision: 1 },
+  }, options);
   if (!result.modifiedCount || !before) return result;
   const after = await products.findOne({ _id: before._id }, { projection, session: options.session });
   if (!after) throw new Error("STOCK_AUDIT_PRODUCT_NOT_FOUND");

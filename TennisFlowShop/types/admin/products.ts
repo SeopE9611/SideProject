@@ -72,6 +72,7 @@ export type HybridSpecUnit = {
 };
 
 export type ProductDetail = {
+  productRevision: number | null;
   name: string;
   sku: string;
   shortDescription: string;
@@ -135,6 +136,7 @@ export interface AdminProductCreateRequestDto {
 }
 
 export interface AdminProductListItemDto extends Record<string, unknown> {
+  productRevision: number | null;
   computedStatus: Exclude<ProductListStatus, "all">;
 }
 

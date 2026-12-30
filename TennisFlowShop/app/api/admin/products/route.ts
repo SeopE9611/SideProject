@@ -1,3 +1,4 @@
+import { productRevision } from "./revision";
 import { NextRequest, NextResponse } from "next/server";
 import { Filter, Sort, Document } from "mongodb";
 import { getDb } from "@/lib/mongodb";
@@ -117,7 +118,7 @@ function parseCreateRequest(raw: unknown): AdminProductCreateRequestDto | null {
     name,
     price,
     shippingFee,
-    raw: { ...body, isVisible: body.isVisible === false ? false : true },
+    raw: { ...body, productRevision: 0, isVisible: body.isVisible === false ? false : true },
   };
 }
 
@@ -132,6 +133,7 @@ function toProductListItem(doc: ProductDoc): AdminProductListItemDto {
 
   return {
     ...doc,
+    productRevision: productRevision(doc),
     computedStatus,
   };
 }
