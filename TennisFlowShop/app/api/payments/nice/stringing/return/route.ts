@@ -119,13 +119,13 @@ async function handleNiceStringingReturn(req: Request) {
         if (attempt.status !== "ready" || attempt.tid || attempt.approvalStartedAt || current.paymentSession.processingStartedAt) {
           throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");
         }
-        const now = new Date();
-        if (attempt.expiresAt <= now) {
+        const expire = async () => {
           await transition(db, tx, current, { ...attempt, status: "expired" }, {
             failureStage: "session_expired_before_confirm", failureCode: "SESSION_EXPIRED",
           });
           return { status: "expired" } as const;
-        }
+        };
+        if (attempt.expiresAt <= new Date()) return expire();
         const tid = readText(raw.tid);
         const clientId = readText(raw.clientId);
         const amount = raw.amount;
@@ -141,7 +141,9 @@ async function handleNiceStringingReturn(req: Request) {
         if (!canStartStringingNiceAttempt(application) || application.totalPrice !== attempt.amount) {
           throw new StringingNiceAttemptError("PAYMENT_NOT_AVAILABLE");
         }
-        await checkStringingNiceVisit(db, application, tx, now);
+        await checkStringingNiceVisit(db, application, tx, new Date());
+        const now = new Date();
+        if (attempt.expiresAt <= now) return expire();
         // 두 문서에 식별자와 승인 요청 의도를 커밋한 후에만 PG에 요청한다.
         const approving: StringingNiceAttempt = { ...attempt, status: "approving", tid, approvalStartedAt: now };
         await transition(db, tx, current, approving, { paymentKey: tid, processingStartedAt: now });

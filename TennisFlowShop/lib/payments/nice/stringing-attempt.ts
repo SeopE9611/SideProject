@@ -120,7 +120,8 @@ export async function saveStringingNiceSession(
 ) {
   const saved = await tossPaymentSessions(db).updateOne(
     { ...stringingNiceSessionFilter(String(current.applicationId)), _id: current._id,
-      status: current.status, stringingAttemptId: current.stringingAttemptId, niceOrderId: current.niceOrderId },
+      status: current.status, stringingAttemptId: current.stringingAttemptId, niceOrderId: current.niceOrderId,
+      ...(fields.status === "approving" ? { expiresAt: { $gt: new Date() }, $expr: { $gt: ["$expiresAt", "$$NOW"] } } : {}) },
     { $set: { ...fields, updatedAt: new Date() } }, { session },
   );
   if (!saved.acknowledged || saved.matchedCount !== 1) throw new StringingNiceAttemptError("PAYMENT_CHECK_REQUIRED");

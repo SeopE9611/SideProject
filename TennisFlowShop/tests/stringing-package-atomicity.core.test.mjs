@@ -40,6 +40,10 @@ const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const get = (o, p) => p.split(".").reduce((v, k) => Array.isArray(v) && !/^\d+$/.test(k) ? v.map((x) => x?.[k]) : v?.[k], o);
 function matches(doc, filter) {
   return Object.entries(filter).every(([key, value]) => {
+    if (key === "$expr") {
+      assert.equal(JSON.stringify(value), JSON.stringify({ $gt: ["$expiresAt", "$$NOW"] }));
+      return doc.expiresAt > new Date();
+    }
     if (key === "$or") return value.some((f) => matches(doc, f));
     if (key === "$and") return value.every((f) => matches(doc, f));
     const actual = get(doc, key);
@@ -47,6 +51,7 @@ function matches(doc, filter) {
       return Object.entries(value).every(([op, expected]) => {
         if (op === "$exists") return (actual !== undefined) === expected;
         if (op === "$gte") return actual >= expected;
+        if (op === "$lte") return actual <= expected;
         if (op === "$gt") return actual > expected;
         if (op === "$in") return expected.some((v) =>
           Array.isArray(actual) ? actual.some((element) => equal(element, v)) : equal(actual, v));
@@ -2800,13 +2805,14 @@ const preparation = load("lib/payments/nice/product-prepare.ts", {
 
 function prepareProduct(m, docs = clone(m.data.products), rental = false, amount = 1000, extra = {}) {
   const flow = rental ? "rental_order" : "checkout_order";
-  const payload = rental ? { stringing: { requested: !!docs.length, stringId: String(docs[0]?._id) } }
+  const payload = rental ? { racketId: String(orderId), days: 7, stringing: { requested: !!docs.length, stringId: String(docs[0]?._id), selectedGauge: "1.25", selectedColor: "red" } }
     : { items: docs.map((doc, i) => ({ productId: String(doc._id), selectedGauge: String(i), selectedColor: String(i) })), ...extra };
+  const niceOrderId = String(new ObjectId());
   return preparation.saveNicePreparation(m.db, {
     flow, payload, amount, userId: String(userId),
   }, {
-    flowType: flow, amount, provider: "nicepay", niceOrderId: String(new ObjectId()), status: "ready",
-    expiresAt: new Date(Date.now() + 1800000), userId: String(userId),
+    flowType: flow, amount, provider: "nicepay", niceOrderId, status: "ready",
+    nicePrepared: { clientId: "fixture", orderId: niceOrderId }, expiresAt: new Date(Date.now() + 1800000), userId: String(userId),
     ...(rental ? { rentalPayload: payload } : { checkoutPayload: payload }),
   }, docs);
 }
@@ -2930,4 +2936,177 @@ test("NICE 상품 보호 커밋 응답 유실은 새 세션을 자동 생성하�
   assert.equal((await send("PUT", 0, { paymentGuardRevision: 999 })).status, 200);
   assert.equal(m.data.products[0].paymentGuardRevision, 1);
   assert.equal(m.data.products[0].productRevision, 1);
+});
+
+const approvalGuard = load("lib/payments/nice/product-approval.ts", {
+  mongodb: { ObjectId }, "./purchase-intent": nicePurchaseModule, "./product-prepare": preparation,
+  "@/lib/payments/toss/session": sessionStore, "@/lib/public-visibility": load("lib/public-visibility.ts"),
+  "@/lib/public-visibility-viewer": { getVisibilityViewerFromUserId: async (_, id, tx) => {
+    assert.ok(tx.inTransaction());
+    return { isAdmin: false };
+  } },
+  "@/app/features/rentals/api/rental-stringing-options": load("app/features/rentals/api/rental-stringing-options.ts"),
+});
+
+async function approveProduct(m, index = 0) {
+  const payment = clone(m.data.toss_payment_sessions[index]);
+  const result = await approvalGuard.claimProductApproval(m.db, payment, "synthetic");
+  if (result.kind === "claimed") m.pg++;
+  return result.kind;
+}
+
+test("NICE 승인 보호 만료 경계와 최종 선점 직전 만료", async () => {
+  const payment = { expiresAt: new Date(100) };
+  assert.equal(approvalGuard.approvalWindow(payment, 99), "open");
+  assert.equal(approvalGuard.approvalWindow(payment, 100), "expired");
+  for (const expiresAt of [undefined, new Date(NaN), "invalid", new Date(0), "during"]) {
+    const { m } = adminProductFixture();
+    await prepareProduct(m);
+    if (expiresAt === "during") m.hook = ({ name, update, options }) => {
+      if (name === "toss_payment_sessions" && update) options.session.local.toss_payment_sessions[0].expiresAt = new Date(0);
+    };
+    else m.data.toss_payment_sessions[0].expiresAt = expiresAt;
+    const before = clone(m.data);
+    assert.equal(await approveProduct(m), "conflict");
+    assert.deepEqual(m.data, before);
+    assert.equal(m.pg, 0);
+  }
+});
+
+test("NICE 승인 보호 일반·통합·대여 삭제 커밋 순서와 만료 후 재시도", async () => {
+  for (const flow of ["checkout", "integrated", "rental"]) {
+    for (const deleteFirst of [false, true]) {
+      const { m, send, logs } = adminProductFixture();
+      await prepareProduct(m, undefined, flow === "rental", 1000, flow === "integrated" ? {
+        items: [{ kind: "racket", productId: String(orderId) }, { productId: String(productId) }],
+        stringingApplicationInput: { stringTypes: ["custom", String(productId)], lines: [{ stringProductId: productId }] },
+      } : {});
+      const original = clone(m.data.products[0]);
+      if (deleteFirst) m.beforeCommit = async () => {
+        m.beforeCommit = null;
+        m.data.toss_payment_sessions[0].expiresAt = new Date(0);
+        assert.equal((await send("DELETE", 0)).status, 200);
+      };
+      const kind = await approveProduct(m);
+      const row = m.data.toss_payment_sessions[0];
+      const slot = m.data.nice_purchase_intents[0];
+      if (deleteFirst) {
+        assert.equal(kind, "conflict", flow);
+        assert.ok(m.retries);
+        assert.equal(m.data.products[0].isDeleted, true);
+        assert.equal(m.data.products[0].paymentGuardRevision, original.paymentGuardRevision);
+        assert.equal(row.status, "ready");
+        assert.equal(slot.state, "ready");
+      } else {
+        assert.equal(kind, "claimed", flow);
+        assert.equal(row.status, "processing");
+        assert.ok(row.processingStartedAt instanceof Date);
+        assert.equal(slot.state, "claimed");
+        assert.equal(String(slot.claim.sessionId), String(row._id));
+        assert.deepEqual(m.data.products[0], { ...original, paymentGuardRevision: original.paymentGuardRevision + 1 });
+        row.expiresAt = new Date(0);
+        assert.equal(await approvalGuard.closeUnclaimed(m.db, row, true), false);
+        assert.equal((await send("DELETE", 0)).status, 409);
+      }
+      assert.equal(logs.length, Number(deleteFirst));
+      assert.equal(m.pg, Number(!deleteFirst));
+      assert.ok(m.sessions.every(s => s.ended));
+    }
+  }
+});
+
+test("NICE 승인 보호 복수 상품 순서·레거시·부분 쓰기 롤백", async () => {
+  for (const fault of ["none", "first", "second", "missing", "deleted", "invalid", "session", "intent", "write", "commit", "mismatch"]) {
+    const { m } = adminProductFixture();
+    m.data.products.push({ _id: requestedId });
+    const [one, two] = m.data.products;
+    await prepareProduct(m, [two, one, one]);
+    const row = m.data.toss_payment_sessions[0];
+    if (fault === "none") delete row.guardedProductIds;
+    if (fault === "mismatch") row.guardedProductIds.pop();
+    if (fault === "missing") m.data.products.pop();
+    if (fault === "deleted") m.data.products[1].isDeleted = true;
+    if (fault === "invalid") m.data.products[0].paymentGuardRevision = -1;
+    if (fault === "intent") m.data.nice_purchase_intents[0].revision = "stale";
+    const writes = [];
+    m.hook = ({ name, filter, update, options }) => {
+      if (!update) return;
+      assert.ok(options.session.inTransaction());
+      if (name === "products") writes.push(String(filter._id));
+      if (name === "toss_payment_sessions" && fault === "session") options.session.local.toss_payment_sessions[0].paymentKey = "other";
+    };
+    m.fail = name => name === "products" && (fault === "first" || fault === "second" && writes.length === 2)
+      || name === "nice_purchase_intents" && fault === "write";
+    if (fault === "commit") m.beforeCommit = () => { throw Error("rollback"); };
+    const before = clone(m.data);
+    const kind = await approveProduct(m);
+    if (fault === "none") {
+      assert.equal(kind, "claimed");
+      assert.deepEqual(writes, [String(productId), String(requestedId)]);
+    } else {
+      assert.notEqual(kind, "claimed", fault);
+      assert.deepEqual(m.data, before, fault);
+      assert.equal(m.pg, 0);
+      assert.ok(m.rollbacks);
+    }
+    assert.ok(m.sessions.every(s => s.ended));
+  }
+});
+
+test("NICE 승인 보호 동시 선점과 커밋 응답 유실은 승인 권한을 중복 발급하지 않는다", async () => {
+  for (const mode of ["same", "different", "unknown"]) {
+    const { m } = adminProductFixture();
+    await prepareProduct(m);
+    if (mode === "different") await prepareProduct(m);
+    if (mode === "unknown") {
+      const start = m.db.client.startSession;
+      m.db.client.startSession = () => {
+        const tx = start();
+        const run = tx.withTransaction;
+        tx.withTransaction = async fn => {
+          await run.call(tx, fn);
+          throw Object.assign(Error("lost"), { hasErrorLabel: label => label === "UnknownTransactionCommitResult" });
+        };
+        return tx;
+      };
+      assert.equal(await approveProduct(m), "unknown");
+      assert.equal(await approveProduct(m), "conflict");
+    } else {
+      const results = await Promise.all([approveProduct(m), approveProduct(m, Number(mode === "different"))]);
+      assert.deepEqual(results.sort(), ["claimed", "conflict"]);
+    }
+    assert.equal(m.data.toss_payment_sessions.filter(s => s.status === "processing").length, 1);
+    assert.equal(m.data.nice_purchase_intents[0].state, "claimed");
+    assert.equal(m.pg, Number(mode !== "unknown"));
+    assert.ok(m.sessions.every(s => s.ended));
+  }
+});
+
+test("NICE 승인 보호 대여 옵션·재고와 상품 노출 재검사, 견적과 기존 승인 근거 보존", async () => {
+  for (const mode of ["deleted", "invalid", "hidden", "options", "stock", "price", "evidence", "none", "racket"]) {
+    const { m } = adminProductFixture();
+    const racket = mode === "racket";
+    await prepareProduct(m, racket || mode === "none" ? [] : m.data.products, !racket, 1000,
+      racket ? { items: [{ kind: "racket", productId: String(orderId) }] } : {});
+    const product = m.data.products[0];
+    const row = m.data.toss_payment_sessions[0];
+    if (mode === "deleted") product.isDeleted = true;
+    if (mode === "invalid") row.rentalPayload.stringing.stringId = "bad";
+    if (mode === "hidden") product.isVisible = false;
+    if (mode === "options") product.variantInventories[0].gaugeValue = "other";
+    if (mode === "stock") product.inventory.stock = 0;
+    if (mode === "price") Object.assign(product, { price: 9000, productRevision: 42 });
+    if (mode === "evidence") row.niceApprovalEvidence = { resultCode: "0000" };
+    const before = clone(m.data);
+    const kind = await approveProduct(m);
+    if (["price", "none", "racket"].includes(mode)) {
+      assert.equal(kind, "claimed", mode);
+      assert.equal(m.data.toss_payment_sessions[0].amount, 1000);
+      if (mode !== "price") assert.deepEqual(m.data.products, before.products);
+    } else {
+      assert.notEqual(kind, "claimed", mode);
+      assert.equal(m.pg, 0);
+      assert.deepEqual(m.data, before);
+    }
+  }
 });

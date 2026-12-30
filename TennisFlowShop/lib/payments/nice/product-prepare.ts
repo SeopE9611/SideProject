@@ -1,13 +1,23 @@
-import { ObjectId, type Db, type Document } from "mongodb";
+import { ObjectId, type ClientSession, type Db, type Document } from "mongodb";
 import { prepareNicePurchase } from "./purchase-intent";
 import { tossPaymentSessions, type TossPaymentSession } from "@/lib/payments/toss/session";
 
 export class ProductUnavailable extends Error {}
 
-function productKey(value: unknown) {
+export function productKey(value: unknown) {
   if (value instanceof ObjectId) return value.toHexString();
   if (typeof value !== "string" || !/^[a-f\d]{24}$/i.test(value)) throw new ProductUnavailable();
   return value.toLowerCase();
+}
+
+export async function incrementPaymentGuard(db: Db, session: ClientSession, _id: ObjectId, doc: Document) {
+  const guard = doc.paymentGuardRevision;
+  if ("paymentGuardRevision" in doc &&
+      (!Number.isSafeInteger(guard) || guard < 0 || guard >= Number.MAX_SAFE_INTEGER)) {
+    throw new ProductUnavailable();
+  }
+  const result = await db.collection("products").updateOne({ _id, isDeleted: { $ne: true } }, { $inc: { paymentGuardRevision: 1 } }, { session });
+  if (!result.acknowledged || result.modifiedCount !== 1) throw new ProductUnavailable();
 }
 
 // 견적에 사용된 서버 값만 비교한다. 결제 보호 쓰기는 상품 편집 버전에 포함되지 않는다.
@@ -74,13 +84,7 @@ export async function saveNicePreparation(
         if (!doc || (snapshot === null ? doc.isVisible === false : terms(doc, rental) !== snapshot)) {
           throw new ProductUnavailable();
         }
-        const guard = doc.paymentGuardRevision;
-        if ("paymentGuardRevision" in doc &&
-            (!Number.isSafeInteger(guard) || guard < 0 || guard >= Number.MAX_SAFE_INTEGER)) {
-          throw new ProductUnavailable();
-        }
-        const result = await products.updateOne(filter, { $inc: { paymentGuardRevision: 1 } }, { session });
-        if (!result.acknowledged || result.modifiedCount !== 1) throw new ProductUnavailable();
+        await incrementPaymentGuard(db, session, _id, doc);
       }
       checkingIntent = true;
       const nicePurchaseIntent = await prepareNicePurchase(db, input, session, revision);

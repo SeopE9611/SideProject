@@ -112,7 +112,13 @@ test("NICE Return은 원본을 쓰지 않으며 상품 복구는 기존 주문�
       assert.match(source, /const evidence = niceSessionApprovalEvidence\(approved\)/);
       assert.match(source, /niceApprovalEvidence: evidence/);
     } else if (flow !== "stringing/") {
-      assert.match(source, /status: "processing"[^\n]*\n[^\n]*paymentKey: tid/);
+      const claim = flow === "" || flow === "rental/" ? sourceFile("lib/payments/nice/product-approval.ts").text : source;
+      if (claim !== source) {
+        assert.match(source, /await claimProductApproval\(db, session, tid\)/);
+        assert.match(claim, /await claimNicePurchase\(db, claimed, tid, tx\)/);
+        assert.doesNotMatch(claim, /nice(?:Auth|Approved)Raw\s*:(?!\s*\{ \$exists: false \})/);
+      }
+      assert.match(claim, /status: "processing"[^\n]*\n[^\n]*paymentKey: tid/);
       assert.match(source, /niceApprovalEvidence: niceSessionApprovalEvidence/);
     }
     if (!flow) {
@@ -190,6 +196,11 @@ test("상품 Return은 승인 근거·소유자·거래가 일치할 때만 복�
       "next/headers": headers,
     });
     const { GET } = compileTsModule("app/api/payments/nice/return/route.ts", {
+      "@/lib/payments/nice/product-approval": compileTsModule("lib/payments/nice/product-approval.ts", {
+        "./purchase-intent": {}, "./product-prepare": {}, "@/lib/public-visibility": {},
+        "@/lib/public-visibility-viewer": {}, "@/app/features/rentals/api/rental-stringing-options": {},
+        "@/lib/payments/toss/session": { tossPaymentSessions: () => col },
+      }),
       [`@/${recoveryPath}`]: recoveryModule,
       "@/lib/payments/nice/purchase-intent": {
         completeNicePurchase: async (_db, _session, _tid, _id, response) => response,
