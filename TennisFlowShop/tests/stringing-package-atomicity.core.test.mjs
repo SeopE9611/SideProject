@@ -2743,3 +2743,45 @@ test("상품 삭제 보호 취소 요청·PG 후처리·재고 복구와 필수 
   assert.equal(m.data.products[0].productRevision, undefined);
   assert.equal(logs.length + tags.length, 0);
 });
+
+test("상품 수정 초기값과 자동 반영 결과가 같고 실제 입력과 이미지 순서 변경은 보존한다", () => {
+  const { initialBasicInfo, withHybridDefaults, normalizeHybridState, availableVariantStock,
+    buildProductEditSnapshot: snapshot, reorderMainImage } =
+    load("app/admin/products/[id]/edit/utils/productEditTransforms.ts");
+  const product = { name: "합성", price: "100", sku: null, description: "", gauge: "1.24",
+    material: "hybrid", brand: "", length: "", color: "", isVisible: false,
+    specifications: { hybrid: { main: { brand: "head", color: "black", gauge: "1.25" } } } };
+  const { hybridMain } = normalizeHybridState(product);
+  const basicInfo = initialBasicInfo(product, hybridMain);
+  assert.equal(basicInfo.price, 100);
+  assert.equal(basicInfo.sku, "");
+  assert.equal(basicInfo.gauge, "1.24");
+  assert.equal(basicInfo.length, "12");
+  assert.equal(basicInfo.brand, "head");
+  assert.equal(basicInfo.color, "black");
+  const variants = [{ stock: 100 }, { stock: 92 }, { stock: 30, isSoldOut: true }];
+  const form = { basicInfo, hybridMain, variantInventories: variants, gaugeInputsByColor: {},
+    inventory: { stock: availableVariantStock(variants), isSale: false, salePrice: 0 },
+    colorInventories: [{ image: "black" }], images: ["first", "second"], isVisible: false };
+  assert.equal(form.inventory.stock, 192);
+  assert.equal(availableVariantStock([]), 0);
+  const baseline = snapshot(form);
+  // 이전에는 기본값 보완 전에 기준을 만들고 이후 effect에서 세 필드를 변경했다.
+  const before = { ...basicInfo, brand: "", color: "", length: "" };
+  assert.notEqual(snapshot({ ...form, basicInfo: before }), baseline);
+  assert.equal(snapshot({ ...form, basicInfo: withHybridDefaults(before, hybridMain) }), baseline);
+  assert.equal(snapshot({ ...form, basicInfo: withHybridDefaults(basicInfo, hybridMain) }), baseline);
+  const ordinary = initialBasicInfo({ ...product, material: "polyester" }, hybridMain);
+  assert.equal(ordinary.length, "");
+  assert.equal(withHybridDefaults(ordinary, hybridMain), ordinary);
+  for (const change of [
+    ...[{ name: "변경" }, { price: 101 }, { description: "내용" }, { gauge: "1.25" }]
+      .map(fields => ({ basicInfo: { ...basicInfo, ...fields } })),
+    { inventory: { ...form.inventory, isSale: true, salePrice: 80 } },
+    { inventory: { ...form.inventory, stock: 191 } }, { variantInventories: [{ stock: 191 }] },
+    { colorInventories: [{ image: "red" }] }, { gaugeInputsByColor: { black: "1.20" } },
+    { images: ["first"] }, { images: reorderMainImage(form.images, 1) }, { isVisible: true },
+  ]) assert.notEqual(snapshot({ ...form, ...change }), baseline);
+  assert.equal(snapshot({ ...form, gaugeInputsByColor: { black: "" },
+    images: reorderMainImage(reorderMainImage(form.images, 1), 1) }), baseline);
+});

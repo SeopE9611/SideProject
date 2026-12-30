@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
-  Select,
+  Select as BaseSelect,
   SelectContent,
   SelectItem,
   SelectTrigger,
@@ -74,8 +74,11 @@ import StockHistory from "./StockHistory";
 import { createSearchKeywords } from "./hooks/useKeywordGenerator";
 import {
   MAX_PRODUCT_IMAGE_COUNT,
+  availableVariantStock,
   buildProductEditSnapshot,
+  initialBasicInfo,
   normalizeHybridState,
+  withHybridDefaults,
   removeImageByIndex,
   reorderMainImage,
   sanitizeUploadFileName,
@@ -96,6 +99,35 @@ import {
   StepProgress,
 } from "@/components/admin/product-form";
 import { FormattedNumberInput } from "@/components/ui/formatted-number-input";
+
+// 이 화면에는 빈 선택지가 없다. 폼 동기화 중 발생하는 빈 change로 레거시 값을 지우지 않는다.
+function Select({ onValueChange, ...props }: React.ComponentProps<typeof BaseSelect>) {
+  return <BaseSelect {...props} onValueChange={(value) => {
+    if (!props.disabled && value !== "") onValueChange?.(value);
+  }} />;
+}
+
+const EMPTY_TAGS = {
+  beginner: false,
+  intermediate: false,
+  advanced: false,
+  baseline: false,
+  serveVolley: false,
+  allCourt: false,
+  power: false,
+};
+
+const DEFAULT_INVENTORY = {
+  stock: 0,
+  lowStock: 5,
+  status: "instock",
+  manageStock: false,
+  allowBackorder: false,
+  isFeatured: false,
+  isNew: false,
+  isSale: false,
+  salePrice: 0,
+};
 
 // Step definition for the wizard
 const STEPS: Step[] = PRODUCT_FORM_STEPS;
@@ -171,28 +203,10 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
   });
 
   // 태그 정보
-  const [tags, setTags] = useState({
-    beginner: false,
-    intermediate: false,
-    advanced: false,
-    baseline: false,
-    serveVolley: false,
-    allCourt: false,
-    power: false,
-  });
+  const [tags, setTags] = useState(EMPTY_TAGS);
 
   // 재고 관리 정보
-  const [inventory, setInventory] = useState({
-    stock: 0,
-    lowStock: 5,
-    status: "instock",
-    manageStock: false,
-    allowBackorder: false,
-    isFeatured: false,
-    isNew: false,
-    isSale: false,
-    salePrice: 0,
-  });
+  const [inventory, setInventory] = useState(DEFAULT_INVENTORY);
 
   // 검색 키워드(쉼표 구분) 입력 상태
   const [searchKeywordsInput, setSearchKeywordsInput] = useState("");
@@ -230,10 +244,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
     return { value: normalized, label: `${normalized}mm` };
   };
   const totalGaugeStock = useMemo(
-    () =>
-      variantInventories
-        .filter((row) => !row.isSoldOut)
-        .reduce((sum, row) => sum + (Number.isFinite(row.stock) ? row.stock : 0), 0),
+    () => availableVariantStock(variantInventories),
     [variantInventories],
   );
   const getVariantRow = (colorValue: string, gaugeValue: string) =>
@@ -317,6 +328,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
       prev.filter((row) => !(row.colorValue === colorValue && row.gaugeValue === gaugeValue)),
     );
   const removeColorOption = (colorValue: string) => {
+    if (readOnly) return;
     setColorInventories((prev) => prev.filter((row) => row.value !== colorValue));
     setVariantInventories((prev) => prev.filter((row) => row.colorValue !== colorValue));
     setGaugeInputsByColor((prev) => {
@@ -433,21 +445,8 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
     if (!data?.product || isValidating || baselineRef.current !== null) return;
     const p = data.product;
     initialRevision.current = p.productRevision;
-    const nextBasicInfo = {
-      name: p.name,
-      sku: p.sku,
-      shortDescription: p.shortDescription,
-      description: p.description,
-      brand: p.brand,
-      material: p.material,
-      gauge: p.gauge,
-      color: p.color,
-      length: p.length,
-      price: p.price,
-      mountingFee: p.mountingFee,
-      shippingFee: p.shippingFee ?? 3000,
-    };
-
+    const hybridState = normalizeHybridState(p);
+    const nextBasicInfo = initialBasicInfo(p, hybridState.hybridMain);
     setBasicInfo(nextBasicInfo);
 
     // 검색 키워드 초기값
@@ -541,30 +540,28 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
       setVariantInventories(nextVariantInventories);
       setShouldShowLegacyVariantGuide(colorInventoryRows.length > 0);
     }
-    const nextTotalGaugeStock = nextVariantInventories
-      .filter((row) => !row.isSoldOut)
-      .reduce((sum, row) => sum + (Number.isFinite(Number(row.stock)) ? Number(row.stock) : 0), 0);
-    const hybridState = normalizeHybridState(p);
+    const nextTotalGaugeStock = availableVariantStock(nextVariantInventories);
     setHybridMain(hybridState.hybridMain);
     setHybridCross(hybridState.hybridCross);
     const nextFeatures = normalizeFeatureScoresTo100(p.features);
-    const nextTags = p.tags;
+    const nextTags = p.tags ?? EMPTY_TAGS;
 
+    const sourceInventory = p.inventory ?? DEFAULT_INVENTORY;
     const nextInventory = {
       stock: nextTotalGaugeStock,
-      lowStock: p.inventory.lowStock,
-      status: p.inventory.status,
-      manageStock: p.inventory.manageStock,
-      allowBackorder: p.inventory.allowBackorder,
-      isFeatured: p.inventory.isFeatured,
-      isNew: p.inventory.isNew,
-      isSale: p.inventory.isSale,
-      salePrice: p.inventory.salePrice,
+      lowStock: Number(sourceInventory.lowStock ?? DEFAULT_INVENTORY.lowStock),
+      status: sourceInventory.status,
+      manageStock: sourceInventory.manageStock,
+      allowBackorder: sourceInventory.allowBackorder,
+      isFeatured: sourceInventory.isFeatured,
+      isNew: sourceInventory.isNew,
+      isSale: sourceInventory.isSale,
+      salePrice: Number(sourceInventory.salePrice ?? 0),
     };
 
-    const nextShowGaugeStockToUser = !p.inventory.hideGaugeStock;
-    const nextAdditionalFeatures = p.additionalFeatures;
-    const nextImages = p.images;
+    const nextShowGaugeStockToUser = !p.inventory?.hideGaugeStock;
+    const nextAdditionalFeatures = p.additionalFeatures ?? "";
+    const nextImages = p.images ?? [];
     const nextMainImageIndex = 0;
 
     setFeatures(nextFeatures);
@@ -603,7 +600,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
   const isMaxReached = images.length >= MAX_PRODUCT_IMAGE_COUNT;
 
   const uploadProductImageFile = async (file: File): Promise<string | null> => {
-    if (blockPortfolioDemoStorageUpload()) return null;
+    if (readOnly || blockPortfolioDemoStorageUpload()) return null;
     const fileName = sanitizeUploadFileName(file.name);
     const { error } = await supabase.storage.from(SUPABASE_STORAGE_BUCKET).upload(fileName, file);
     if (error) return null;
@@ -614,6 +611,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
   };
 
   const handleAddImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (readOnly) return;
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
@@ -647,6 +645,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
     colorValue: string,
     e: React.ChangeEvent<HTMLInputElement>,
   ) => {
+    if (readOnly) return;
     const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
@@ -684,20 +683,16 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
 
   useEffect(() => {
     if (basicInfo.material !== "hybrid") return;
-    setBasicInfo((prev) => ({
-      ...prev,
-      brand: prev.brand || hybridMain.brand || prev.brand,
-      gauge: prev.gauge || hybridMain.gauge || prev.gauge,
-      color: prev.color || hybridMain.color || prev.color,
-      length: prev.length || "12",
-    }));
-  }, [basicInfo.material, hybridMain.brand, hybridMain.gauge, hybridMain.color]);
+    setBasicInfo((prev) => withHybridDefaults(prev, hybridMain));
+  }, [basicInfo.material, hybridMain]);
 
   const handleSetMainImage = (index: number) => {
+    if (readOnly) return;
     setImages((prev) => reorderMainImage(prev, index));
   };
 
   const handleRemoveImage = (index: number) => {
+    if (readOnly) return;
     setImages((prev) => removeImageByIndex(prev, index));
   };
 
@@ -743,15 +738,16 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
     ],
   );
 
-  const isDirty = baselineRef.current !== null && baselineRef.current !== snapshot;
+  const isDirty = !readOnly && baselineRef.current !== null && baselineRef.current !== snapshot;
   useUnsavedChangesGuard(isDirty && !submitting && !uploading && !deleting);
 
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
   const [notice, setNotice] = useState<DeleteNotice>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const isInitialClientLoading = isLoading || (isValidating && baselineRef.current === null);
+  const isInitialClientLoading = isLoading || baselineRef.current === null;
 
   async function changeProduct(method: "PUT" | "DELETE", fields = {}) {
+    if (readOnly) return;
     try {
       return await adminMutator(`/api/admin/products/${productId}`, {
         method,
@@ -798,6 +794,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
   // 폼 제출 핸들러
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
 
     if (submitting || submitRef.current || deleting || deleteRef.current || !baselineRef.current) return;
     if (conflict) return setReloadOpen(true);
@@ -1085,6 +1082,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
         });
 
         if (!result) return;
+        baselineRef.current = snapshot;
         router.push("/admin/products");
       } finally {
         setSubmitting(false);
@@ -1190,7 +1188,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
       <AdminPageShell variant="wide">
         <form onSubmit={handleSubmit} className="space-y-6">
           <AdminPageHeader
-            title="스트링 수정"
+            title={readOnly ? "스트링 상품 정보" : "스트링 수정"}
             description={basicInfo.name || "상품 정보를 불러오는 중..."}
             icon={Package}
             actions={
@@ -1220,7 +1218,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                 onClick={() => setReloadOpen(true)}>최신 정보 불러오기</Button>
             </div>
           )}
-          {!isInitialClientLoading && (
+          {!readOnly && !isInitialClientLoading && (
             <div className="grid gap-3 grid-cols-4">
               {PRODUCT_EDIT_WORKFLOW_GUIDES.map(({ icon: Icon, title, description }) => (
                 <div key={title} className={cn(adminSurface.cardMuted, "p-4")}>
@@ -1258,18 +1256,18 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                     <div>
                       <p className={adminTypography.bodyStrong}>현재 단계: {currentStep.label}</p>
                       <p className={cn("mt-1", adminTypography.caption)}>
-                        수정한 내용은 단계 이동 중에도 유지됩니다. 최종 저장 전 옵션/재고/이미지를
-                        함께 확인하세요.
+                        {readOnly ? "단계별로 등록된 상품 정보를 확인하세요." :
+                          "수정한 내용은 단계 이동 중에도 유지됩니다. 최종 저장 전 옵션/재고/이미지를 함께 확인하세요."}
                       </p>
                     </div>
-                    <Badge variant={readyToSubmit ? "success" : "outline"} className="w-fit">
-                      {readyToSubmit ? "수정 저장 준비 완료" : "수정 중"}
+                    <Badge variant={!readOnly && readyToSubmit ? "success" : "outline"} className="w-fit">
+                      {readOnly ? "조회 전용" : readyToSubmit ? "수정 저장 준비 완료" : "수정 중"}
                     </Badge>
                   </div>
                 </div>
 
                 <div className={cn(adminSurface.cardMuted, "p-4")}>
-                  <p className={adminTypography.bodyStrong}>현재 입력 요약</p>
+                  <p className={adminTypography.bodyStrong}>{readOnly ? "상품 요약" : "현재 입력 요약"}</p>
                   <div className={cn("mt-2 grid gap-1", adminTypography.caption)}>
                     <p>색상 옵션: {colorInventories.length}개</p>
                     <p>게이지 조합: {variantInventories.length}개</p>
@@ -1290,7 +1288,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                     <div className="space-y-6 animate-in fade-in-0 slide-in-from-right-4 duration-300">
                       <FormSection
                         title="기본 정보"
-                        description="스트링의 기본 정보를 입력하세요."
+                        description={readOnly ? undefined : "스트링의 기본 정보를 입력하세요."}
                         icon={<FileText className="h-5 w-5" />}
                       >
                         <div className="space-y-6">
@@ -1299,7 +1297,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               <Label htmlFor="string-name">
                                 스트링명 <span className="text-destructive">*</span>
                               </Label>
-                              <Input
+                              <Input readOnly={readOnly}
                                 id="string-name"
                                 placeholder="예: Luxilon ALU Power"
                                 value={basicInfo.name}
@@ -1314,7 +1312,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                             </div>
                             <div className="space-y-2">
                               <Label htmlFor="string-sku">SKU (재고 관리 코드)</Label>
-                              <Input
+                              <Input readOnly={readOnly}
                                 id="string-sku"
                                 placeholder="예: STR-LUX-001"
                                 value={basicInfo.sku}
@@ -1334,14 +1332,14 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               검색 키워드 (쉼표로 구분)
                             </Label>
                             <div className="flex gap-2 flex-row items-center">
-                              <Input
+                              <Input readOnly={readOnly}
                                 id="string-search-keywords"
                                 placeholder="예: 챔피언, 챔피언스 초이스, 듀오, ALU"
                                 value={searchKeywordsInput}
                                 onChange={(e) => setSearchKeywordsInput(e.target.value)}
                                 className="h-11"
                               />
-                              <Button
+                              {!readOnly && <Button
                                 type="button"
                                 variant="outline"
                                 className="shrink-0"
@@ -1349,7 +1347,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               >
                                 <Sparkles className="mr-2 h-4 w-4" />
                                 자동 생성
-                              </Button>
+                              </Button>}
                             </div>
                             <p className="text-xs text-muted-foreground">
                               검색창에서 이 키워드들로도 상품을 찾을 수 있습니다
@@ -1358,7 +1356,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
 
                           <div className="space-y-2">
                             <Label htmlFor="string-short-description">짧은 설명</Label>
-                            <Textarea
+                            <Textarea readOnly={readOnly}
                               id="string-short-description"
                               placeholder="스트링에 대한 짧은 설명을 입력하세요"
                               className="min-h-[100px] resize-none"
@@ -1376,7 +1374,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                             <Label htmlFor="string-description">
                               상세 설명 <span className="text-destructive">*</span>
                             </Label>
-                            <Textarea
+                            <Textarea readOnly={readOnly}
                               id="string-description"
                               placeholder="스트링에 대한 상세 설명을 입력하세요"
                               className="min-h-[180px] resize-none"
@@ -1394,13 +1392,13 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
 
                       <FormSection
                         title="상품 분류"
-                        description="브랜드와 소재 정보를 선택하세요."
+                        description={readOnly ? undefined : "브랜드와 소재 정보를 선택하세요."}
                         icon={<Target className="h-5 w-5" />}
                       >
                         <FormFieldGroup columns={2}>
                           <div className="space-y-2">
                             <Label htmlFor="string-brand">브랜드</Label>
-                            <Select
+                            <Select disabled={readOnly}
                               value={basicInfo.brand}
                               onValueChange={(value) =>
                                 setBasicInfo({ ...basicInfo, brand: value })
@@ -1420,7 +1418,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                           </div>
                           <div className="space-y-2">
                             <Label htmlFor="string-material">소재</Label>
-                            <Select
+                            <Select disabled={readOnly}
                               value={basicInfo.material}
                               onValueChange={(value) =>
                                 setBasicInfo({
@@ -1443,7 +1441,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                           </div>
                           <div className="space-y-2">
                             <Label htmlFor="string-color">대표 색상(목록/필터용)</Label>
-                            <Select
+                            <Select disabled={readOnly}
                               value={basicInfo.color}
                               onValueChange={(value) =>
                                 setBasicInfo({ ...basicInfo, color: value })
@@ -1466,7 +1464,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                           </div>
                           <div className="space-y-2">
                             <Label htmlFor="string-length">길이 (m)</Label>
-                            <Select
+                            <Select disabled={readOnly}
                               value={basicInfo.length}
                               onValueChange={(value) =>
                                 setBasicInfo({ ...basicInfo, length: value })
@@ -1489,7 +1487,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                       {basicInfo.material === "hybrid" && (
                         <FormSection
                           title="하이브리드 구성"
-                          description="메인/크로스 스트링 정보를 입력하세요."
+                          description={readOnly ? undefined : "메인/크로스 스트링 정보를 입력하세요."}
                           icon={<Palette className="h-5 w-5" />}
                         >
                           <div className="grid gap-6 grid-cols-2">
@@ -1499,7 +1497,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               <div className="space-y-3">
                                 <div className="space-y-1.5">
                                   <Label>브랜드</Label>
-                                  <Select
+                                  <Select disabled={readOnly}
                                     value={hybridMain.brand}
                                     onValueChange={(v) =>
                                       setHybridMain((s) => ({
@@ -1522,7 +1520,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                 </div>
                                 <div className="space-y-1.5">
                                   <Label>제품명</Label>
-                                  <Input
+                                  <Input readOnly={readOnly}
                                     placeholder="예: RPM Blast"
                                     value={hybridMain.name}
                                     onChange={(e) =>
@@ -1536,7 +1534,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                 </div>
                                 <div className="space-y-1.5">
                                   <Label>게이지</Label>
-                                  <Select
+                                  <Select disabled={readOnly}
                                     value={hybridMain.gauge}
                                     onValueChange={(v) =>
                                       setHybridMain((s) => ({
@@ -1559,7 +1557,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                 </div>
                                 <div className="space-y-1.5">
                                   <Label>색상</Label>
-                                  <Select
+                                  <Select disabled={readOnly}
                                     value={hybridMain.color}
                                     onValueChange={(v) =>
                                       setHybridMain((s) => ({
@@ -1589,7 +1587,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               <div className="space-y-3">
                                 <div className="space-y-1.5">
                                   <Label>브랜드</Label>
-                                  <Select
+                                  <Select disabled={readOnly}
                                     value={hybridCross.brand}
                                     onValueChange={(v) =>
                                       setHybridCross((s) => ({
@@ -1612,7 +1610,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                 </div>
                                 <div className="space-y-1.5">
                                   <Label>제품명</Label>
-                                  <Input
+                                  <Input readOnly={readOnly}
                                     placeholder="예: Touch VS"
                                     value={hybridCross.name}
                                     onChange={(e) =>
@@ -1626,7 +1624,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                 </div>
                                 <div className="space-y-1.5">
                                   <Label>게이지</Label>
-                                  <Select
+                                  <Select disabled={readOnly}
                                     value={hybridCross.gauge}
                                     onValueChange={(v) =>
                                       setHybridCross((s) => ({
@@ -1649,7 +1647,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                 </div>
                                 <div className="space-y-1.5">
                                   <Label>색상</Label>
-                                  <Select
+                                  <Select disabled={readOnly}
                                     value={hybridCross.color}
                                     onValueChange={(v) =>
                                       setHybridCross((s) => ({
@@ -1678,7 +1676,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
 
                       <FormSection
                         title="가격 정보"
-                        description="소비자 가격과 장착 서비스 비용을 설정해주세요."
+                        description={readOnly ? undefined : "소비자 가격과 장착 서비스 비용을 설정해주세요."}
                         icon={<Target className="h-5 w-5" />}
                       >
                         <FormFieldGroup columns={3}>
@@ -1687,11 +1685,12 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               가격 <span className="text-destructive">*</span>
                             </Label>
                             <div className="relative">
-                              <FormattedNumberInput
+                              <FormattedNumberInput readOnly={readOnly}
                                 id="string-regular-price"
                                 placeholder="0"
                                 value={basicInfo.price}
                                 onValueChange={(price) => {
+                                  if (readOnly) return;
                                   setBasicInfo({
                                     ...basicInfo,
                                     price,
@@ -1724,11 +1723,12 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               </TooltipProvider>
                             </Label>
                             <div className="relative">
-                              <FormattedNumberInput
+                              <FormattedNumberInput readOnly={readOnly}
                                 id="string-stringing-fee"
                                 placeholder="0"
                                 value={basicInfo.mountingFee ?? 0}
                                 onValueChange={(mountingFee) => {
+                                  if (readOnly) return;
                                   setBasicInfo({
                                     ...basicInfo,
                                     mountingFee,
@@ -1744,11 +1744,12 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                           <div className="space-y-2">
                             <Label htmlFor="string-shipping-fee">배송비</Label>
                             <div className="relative">
-                              <FormattedNumberInput
+                              <FormattedNumberInput readOnly={readOnly}
                                 id="string-shipping-fee"
                                 placeholder="3000"
                                 value={basicInfo.shippingFee}
                                 onValueChange={(shippingFee) => {
+                                  if (readOnly) return;
                                   setBasicInfo({
                                     ...basicInfo,
                                     shippingFee: Math.max(0, shippingFee),
@@ -1772,11 +1773,11 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                     <div className="space-y-6 animate-in fade-in-0 slide-in-from-right-4 duration-300">
                       <FormSection
                         title="구매 옵션"
-                        description="색상/게이지 옵션별 재고 및 품절 상태를 관리하세요."
+                        description={readOnly ? undefined : "색상/게이지 옵션별 재고 및 품절 상태를 관리하세요."}
                         icon={<Palette className="h-5 w-5" />}
                       >
                         <div className="space-y-6">
-                          <div
+                          {!readOnly && <div
                             className={cn(
                               adminSurface.cardMuted,
                               "border-primary/20 bg-primary/5 p-4",
@@ -1788,8 +1789,8 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               수정하세요. 품절이 아닌 조합은 재고가 1개 이상이어야 저장할 수
                               있습니다.
                             </p>
-                          </div>
-                          {shouldShowLegacyVariantGuide && (
+                          </div>}
+                          {!readOnly && shouldShowLegacyVariantGuide && (
                             <div className="flex items-start gap-3 rounded-lg border border-warning/50 bg-warning/12 p-4">
                               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
                               <div className="text-sm text-foreground">
@@ -1805,6 +1806,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                           {/* Color Selection */}
                           <div className="space-y-3">
                             <Label className={adminTypography.panelTitle}>색상 옵션</Label>
+                            {!readOnly && <>
                             <p className={adminTypography.metaMuted}>
                               사용 가능한 색상을 선택하고 색상별 게이지 조합 재고를 설정하세요.
                             </p>
@@ -1890,7 +1892,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                   추가
                                 </Button>
                               </div>
-                            </div>
+                            </div></>}
 
                             {colorInventories.length === 0 && (
                               <div
@@ -1901,7 +1903,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               >
                                 <Palette className="mx-auto mb-2 h-8 w-8 text-muted-foreground/50" />
                                 <p className={adminTypography.metaMuted}>
-                                  선택된 색상이 없습니다. 위 색상 목록에서 사용할 색상을 선택하세요.
+                                  {readOnly ? "등록된 색상이 없습니다." : "선택된 색상이 없습니다. 위 색상 목록에서 사용할 색상을 선택하세요."}
                                 </p>
                               </div>
                             )}
@@ -1935,7 +1937,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                           재고 {getColorTotalStock(row.value)}개
                                         </Badge>
                                       </div>
-                                      <Button
+                                      {!readOnly && <Button
                                         type="button"
                                         variant="ghost"
                                         size="sm"
@@ -1952,7 +1954,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                       >
                                         <Trash2 className="mr-1 h-4 w-4" />
                                         삭제
-                                      </Button>
+                                      </Button>}
                                     </div>
 
                                     {/* Color Image */}
@@ -1981,7 +1983,8 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                         >
                                           색상 이미지
                                         </Label>
-                                        <p className={cn("mb-2", adminTypography.caption)}>
+                                        {!readOnly && <>
+                            <p className={cn("mb-2", adminTypography.caption)}>
                                           색상 이미지를 등록하면 상품 상세에서 해당 색상 선택 시
                                           이미지가 전환됩니다.
                                         </p>
@@ -2014,6 +2017,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                               variant="ghost"
                                               size="sm"
                                               onClick={() => {
+                                                if (readOnly) return;
                                                 setColorInventories((prev) =>
                                                   prev.map((item) =>
                                                     item.value === row.value
@@ -2037,7 +2041,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                               제거
                                             </Button>
                                           )}
-                                        </div>
+                                        </div></>}
                                       </div>
                                     </div>
 
@@ -2045,7 +2049,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
 
                                     {/* Gauge Input */}
                                     <div className="space-y-3">
-                                      <div className="flex gap-2 flex-row">
+                                      {!readOnly && <div className="flex gap-2 flex-row">
                                         <div className="flex-1">
                                           <Label
                                             className={cn("mb-1 block", adminTypography.bodyStrong)}
@@ -2075,7 +2079,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                             추가
                                           </Button>
                                         </div>
-                                      </div>
+                                      </div>}
 
                                       {/* Variant List */}
                                       {variantInventories.filter(
@@ -2111,7 +2115,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                                     <Label className={adminTypography.caption}>
                                                       재고
                                                     </Label>
-                                                    <Input
+                                                    <Input readOnly={readOnly}
                                                       type="number"
                                                       min={0}
                                                       className="h-8 w-20"
@@ -2134,7 +2138,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                                       adminTypography.body,
                                                     )}
                                                   >
-                                                    <Checkbox
+                                                    <Checkbox disabled={readOnly}
                                                       checked={variantRow.isSoldOut ?? true}
                                                       onCheckedChange={(checked) =>
                                                         updateVariantSoldOut(
@@ -2152,7 +2156,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                                       adminTypography.body,
                                                     )}
                                                   >
-                                                    <Checkbox
+                                                    <Checkbox disabled={readOnly}
                                                       checked={variantRow.showWhenSoldOut !== false}
                                                       onCheckedChange={(checked) =>
                                                         updateVariantShowWhenSoldOut(
@@ -2165,7 +2169,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                                     품절 시에도 노출
                                                   </label>
                                                 </div>
-                                                <Button
+                                                {!readOnly && <Button
                                                   type="button"
                                                   variant="ghost"
                                                   size="sm"
@@ -2178,7 +2182,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                                   className="shrink-0 text-destructive hover:bg-destructive/10"
                                                 >
                                                   <Trash2 className="h-4 w-4" />
-                                                </Button>
+                                                </Button>}
                                               </div>
                                             ))}
                                         </div>
@@ -2229,11 +2233,11 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                     <div className="space-y-6 animate-in fade-in-0 slide-in-from-right-4 duration-300">
                       <FormSection
                         title="성능 지표"
-                        description="스트링의 성능을 1-100 사이로 설정하세요."
+                        description={readOnly ? undefined : "스트링의 성능을 1-100 사이로 설정하세요."}
                         icon={<Activity className="h-5 w-5" />}
                       >
                         <div className="grid gap-6 grid-cols-2">
-                          <div className="space-y-6">
+                          {!readOnly && <div className="space-y-6">
                             <PerformanceSlider
                               id="power-rating"
                               label="반발력"
@@ -2264,7 +2268,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               value={features.comfort}
                               onChange={(v) => setFeatures({ ...features, comfort: v })}
                             />
-                          </div>
+                          </div>}
                           <div className="pl-4">
                             <PerformanceSummary features={features} />
                           </div>
@@ -2273,7 +2277,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
 
                       <FormSection
                         title="추천 대상"
-                        description="이 스트링을 추천하는 플레이어 타입과 스타일을 선택하세요."
+                        description={readOnly ? undefined : "이 스트링을 추천하는 플레이어 타입과 스타일을 선택하세요."}
                         icon={<Users className="h-5 w-5" />}
                       >
                         <div className="grid gap-6 grid-cols-2">
@@ -2301,7 +2305,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                   key={item.id}
                                   className="flex items-center gap-3 rounded-lg border border-border/40 bg-muted/10 p-3 transition-colors hover:bg-muted/20"
                                 >
-                                  <Switch
+                                  <Switch disabled={readOnly}
                                     id={`player-${item.id}`}
                                     checked={tags[item.key]}
                                     onCheckedChange={(checked) =>
@@ -2351,7 +2355,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                   key={item.id}
                                   className="flex items-center gap-3 rounded-lg border border-border/40 bg-muted/10 p-3 transition-colors hover:bg-muted/20"
                                 >
-                                  <Switch
+                                  <Switch disabled={readOnly}
                                     id={`style-${item.id}`}
                                     checked={tags[item.key]}
                                     onCheckedChange={(checked) =>
@@ -2376,10 +2380,10 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
 
                       <FormSection
                         title="추가 특성"
-                        description="스트링의 추가 특성이나 장점을 입력하세요."
+                        description={readOnly ? undefined : "스트링의 추가 특성이나 장점을 입력하세요."}
                         icon={<Sparkles className="h-5 w-5" />}
                       >
-                        <Textarea
+                        <Textarea readOnly={readOnly}
                           id="string-features"
                           placeholder="스트링의 추가 특성이나 장점을 입력하세요"
                           className="min-h-[120px] resize-none"
@@ -2395,7 +2399,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                     <div className="space-y-6 animate-in fade-in-0 slide-in-from-right-4 duration-300">
                       <FormSection
                         title="재고 설정"
-                        description="재고 관리 방식과 알림 기준을 설정하세요."
+                        description={readOnly ? undefined : "재고 관리 방식과 알림 기준을 설정하세요."}
                         icon={<Boxes className="h-5 w-5" />}
                       >
                         <div className="space-y-6">
@@ -2425,7 +2429,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                             </div>
                             <div className="space-y-2">
                               <Label htmlFor="string-low-stock">재고 부족 알림 기준</Label>
-                              <Input
+                              <Input readOnly={readOnly}
                                 id="string-low-stock"
                                 type="text"
                                 placeholder="0"
@@ -2447,7 +2451,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
 
                           <div className="space-y-3">
                             <Label>재고 상태</Label>
-                            <RadioGroup
+                            <RadioGroup disabled={readOnly}
                               value={inventory.status}
                               onValueChange={(value) =>
                                 setInventory({ ...inventory, status: value })
@@ -2471,7 +2475,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
 
                           <div className="grid gap-4 grid-cols-2">
                             <div className="flex items-center gap-3 rounded-lg border border-border/40 bg-muted/10 p-4">
-                              <Switch
+                              <Switch disabled={readOnly}
                                 id="show-gauge-stock"
                                 checked={showGaugeStockToUser}
                                 onCheckedChange={setShowGaugeStockToUser}
@@ -2483,7 +2487,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               </div>
                             </div>
                             <div className="flex items-center gap-3 rounded-lg border border-border/40 bg-muted/10 p-4">
-                              <Switch
+                              <Switch disabled={readOnly}
                                 id="string-manage-stock"
                                 checked={inventory.manageStock}
                                 onCheckedChange={(checked) =>
@@ -2503,7 +2507,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               </div>
                             </div>
                             <div className="flex items-center gap-3 rounded-lg border border-border/40 bg-muted/10 p-4">
-                              <Switch
+                              <Switch disabled={readOnly}
                                 id="string-backorders"
                                 checked={inventory.allowBackorder}
                                 onCheckedChange={(checked) =>
@@ -2528,13 +2532,13 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
 
                       <FormSection
                         title="판매 옵션"
-                        description="상품 배지와 할인 설정을 관리하세요."
+                        description={readOnly ? undefined : "상품 배지와 할인 설정을 관리하세요."}
                         icon={<Sparkles className="h-5 w-5" />}
                       >
                         <div className="space-y-6">
                           <div className="grid gap-4 grid-cols-3">
                             <div className="flex items-center gap-3 rounded-lg border border-border/40 bg-muted/10 p-4">
-                              <Switch
+                              <Switch disabled={readOnly}
                                 id="string-featured"
                                 checked={inventory.isFeatured}
                                 onCheckedChange={(checked) =>
@@ -2549,7 +2553,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               </Label>
                             </div>
                             <div className="flex items-center gap-3 rounded-lg border border-border/40 bg-muted/10 p-4">
-                              <Switch
+                              <Switch disabled={readOnly}
                                 id="string-new"
                                 checked={inventory.isNew}
                                 onCheckedChange={(checked) =>
@@ -2564,7 +2568,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               </Label>
                             </div>
                             <div className="flex items-center gap-3 rounded-lg border border-border/40 bg-muted/10 p-4">
-                              <Switch
+                              <Switch disabled={readOnly}
                                 id="string-sale"
                                 checked={inventory.isSale}
                                 onCheckedChange={(checked) =>
@@ -2579,7 +2583,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                               </Label>
                             </div>
                             <div className="flex items-center gap-3 rounded-lg border border-border/40 bg-muted/10 p-4 col-span-3">
-                              <Switch
+                              <Switch disabled={readOnly}
                                 id="string-visible"
                                 checked={isVisible}
                                 onCheckedChange={setIsVisible}
@@ -2602,10 +2606,11 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                             <div className="space-y-2">
                               <Label htmlFor="string-sale-price">할인가</Label>
                               <div className="relative max-w-xs">
-                                <FormattedNumberInput
+                                <FormattedNumberInput readOnly={readOnly}
                                   id="string-sale-price"
                                   value={inventory.salePrice}
                                   onValueChange={(salePrice) => {
+                                    if (readOnly) return;
                                     setInventory({
                                       ...inventory,
                                       salePrice,
@@ -2629,12 +2634,13 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                   {currentStep.id === "images" && (
                     <div className="space-y-6 animate-in fade-in-0 slide-in-from-right-4 duration-300">
                       <FormSection
-                        title="스트링 이미지"
-                        description="상품 대표 이미지와 공통 상세 이미지를 관리합니다. 색상별 이미지는 구매 옵션에서 등록하세요."
+                        title={readOnly ? "등록 이미지 조회" : "스트링 이미지"}
+                        description={readOnly ? undefined : "상품 대표 이미지와 공통 상세 이미지를 관리합니다. 색상별 이미지는 구매 옵션에서 등록하세요."}
                         icon={<ImageIcon className="h-5 w-5" />}
                       >
                         <div className="space-y-4">
                           <div className="grid gap-4 grid-cols-4">
+                            {readOnly && !images.length && <p>등록된 이미지가 없습니다.</p>}
                             {images.map((image, index) => (
                               <div
                                 key={index}
@@ -2650,7 +2656,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                 />
 
                                 {/* Delete button */}
-                                <Button
+                                {!readOnly && <Button
                                   type="button"
                                   variant="destructive"
                                   size="icon"
@@ -2658,7 +2664,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                   onClick={() => handleRemoveImage(index)}
                                 >
                                   <X className="h-4 w-4" />
-                                </Button>
+                                </Button>}
 
                                 {/* Primary badge */}
                                 {index === 0 && (
@@ -2666,7 +2672,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                 )}
 
                                 {/* Set as primary button */}
-                                {index !== 0 && (
+                                {!readOnly && index !== 0 && (
                                   <Button
                                     type="button"
                                     variant="secondary"
@@ -2681,7 +2687,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                             ))}
 
                             {/* Upload slot */}
-                            <label
+                            {!readOnly && <label
                               className={cn(
                                 "flex aspect-square cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border/60 bg-muted/20 transition-colors hover:bg-muted/40",
                                 isMaxReached && "pointer-events-none opacity-50",
@@ -2701,10 +2707,10 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                 className="hidden"
                                 disabled={isMaxReached || uploading || submitting || deleting}
                               />
-                            </label>
+                            </label>}
                           </div>
 
-                          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                          {!readOnly && <div className="flex items-center gap-2 text-sm text-muted-foreground">
                             <TooltipProvider>
                               <Tooltip>
                                 <TooltipTrigger className="flex items-center gap-1">
@@ -2719,10 +2725,10 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                                 </TooltipContent>
                               </Tooltip>
                             </TooltipProvider>
-                          </div>
+                          </div>}
                         </div>
                       </FormSection>
-                      <div className="rounded-xl border border-border/60 bg-card p-5 shadow-sm">
+                      {!readOnly && <div className="rounded-xl border border-border/60 bg-card p-5 shadow-sm">
                         <div className="flex gap-2 flex-row items-center justify-between">
                           <div>
                             <p className={adminTypography.panelTitle}>수정 저장 전 체크리스트</p>
@@ -2761,7 +2767,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                             </div>
                           ))}
                         </div>
-                      </div>
+                      </div>}
                     </div>
                   )}
                 </div>
@@ -2801,6 +2807,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
                   isUploading={uploading}
                   backHref="/admin/products"
                   onBackClick={confirmLeave}
+                  hideSubmit={readOnly}
                   submitLabel="수정완료"
                 />
               </div>

@@ -124,3 +124,18 @@ test("관리자 상품 목록은 Demo에서 조회 링크만 제공하고 등록
   assert.match(client, /!readOnly && \(\s*<AdminConfirmDialog/);
   assert.match(client, /if \(readOnly \|\| !target \|\| deleting.current\) return;/);
 });
+
+test("관리자 상품 수정 Demo는 단계와 재고 이력을 유지하고 저장·이미지 변경을 차단한다", () => {
+  const view = read("app/admin/products/[id]/edit/ProductEditClient_view.tsx");
+  assert.match(read("app/admin/products/[id]/edit/page.tsx"), /readOnly=\{isPortfolioDemoReadOnly\(\)\}/);
+  assert.match(view, /const isDirty = !readOnly && baselineRef.current !== null && baselineRef.current !== snapshot/);
+  assert.match(view, /handleSubmit = async [^]*?e.preventDefault\(\);\s*if \(readOnly\) return;/);
+  assert.match(view, /function changeProduct[^\n]*\n\s*if \(readOnly\) return;/);
+  assert.match(view, /if \(readOnly \|\| blockPortfolioDemoStorageUpload\(\)\) return null;[^]*?\.upload\(/);
+  for (const name of ["handleAddImage", "handleUploadColorImage", "handleRemoveImage", "handleSetMainImage"]) {
+    assert.match(view, new RegExp("const " + name + " = [^{]+\\{\\s*if \\(readOnly\\) return;"));
+  }
+  assert.match(view, /<StockHistory productId=\{productId\}/);
+  assert.match(view, /<StepNavigation[^]*?onNext=\{goToNextStep\}[^]*?hideSubmit=\{readOnly\}/);
+  assert.match(read("components/admin/product-form/StepNavigation.tsx"), /isLastStep \? hideSubmit \? null/);
+});
