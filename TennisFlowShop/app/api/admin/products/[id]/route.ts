@@ -1,3 +1,4 @@
+import { productDeleteBlock } from "@/lib/admin/product-delete-guard.server";
 import { productRevision, validRevision } from "../revision";
 import { updateProductStockWithAudit } from "@/lib/product-stock-audit";
 import { requireAdmin } from "@/lib/admin.guard";
@@ -375,6 +376,16 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     const beforeDoc = await products.findOne({ _id });
     if (!beforeDoc || beforeDoc.isDeleted === true || productRevision(beforeDoc) !== expected) {
       return mutationConflict(beforeDoc, true);
+    }
+    try {
+      const block = await productDeleteBlock(db, _id);
+      if (block) return NextResponse.json(block, { status: 409 });
+    } catch {
+      return NextResponse.json({
+        code: "PRODUCT_DELETE_GUARD_UNAVAILABLE",
+        title: "삭제 가능 여부를 확인하지 못했습니다.",
+        message: "상품은 삭제되지 않았습니다. 잠시 후 다시 시도해 주세요.",
+      }, { status: 503 });
     }
     const filter = mutationFilter(_id, expected);
     const result = await products.updateOne(filter, {

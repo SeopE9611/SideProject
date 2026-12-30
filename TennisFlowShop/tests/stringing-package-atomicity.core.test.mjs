@@ -48,7 +48,8 @@ function matches(doc, filter) {
         if (op === "$exists") return (actual !== undefined) === expected;
         if (op === "$gte") return actual >= expected;
         if (op === "$gt") return actual > expected;
-        if (op === "$in") return expected.some((v) => equal(actual, v));
+        if (op === "$in") return expected.some((v) =>
+          Array.isArray(actual) ? actual.some((element) => equal(element, v)) : equal(actual, v));
         if (op === "$nin") return expected.every((v) => !equal(actual, v));
         if (op === "$ne") return !equal(actual, expected);
         if (op === "$elemMatch") return actual?.some((v) => matches(v, expected));
@@ -2457,14 +2458,26 @@ test("관리자 상품 할인 판정은 표시·정렬·필터·건수와 복합
   for (const exposure of ["new", "featured"]) assert.equal(productIds(await query("exposure=" + exposure)), "E");
 });
 
-function adminProductFixture(deny = "") {
-  const m = model(seed());
+const deleteGuard = load("lib/admin/product-delete-guard.server.ts", {
+  "server-only": {}, mongodb: { ObjectId },
+  "@/app/features/stringing-applications/lib/admin-shipping": adminShipping,
+  "@/lib/orders/cancel-finalization": load("lib/orders/cancel-finalization.ts"),
+  "@/lib/status/flow-status": statusEvidence,
+  "@/lib/payments/payment-lifecycle-view": paymentLifecycle,
+  "@/lib/payments/nice/stringing-payment-policy": stringingPaymentPolicy,
+});
+
+function adminProductFixture(deny = "", related = {}) {
+  // 기본 CAS 사례는 연결 거래가 없는 상품에서 최종 쓰기에 도달해야 한다.
+  const m = model({ products: seed().products, orders: [], rental_orders: [], stringing_applications: [],
+    toss_payment_sessions: [], apps_in_toss_payment_intents: [], nice_purchase_intents: [], ...related });
   const logs = [], tags = [];
   const revision = load("app/api/admin/products/revision.ts");
   const stubs = {
     mongodb: { ObjectId }, "next/server": { NextResponse: Response },
     "next/cache": { revalidateTag: (tag) => tags.push(tag) },
     "./revision": revision, "../revision": revision,
+    "@/lib/admin/product-delete-guard.server": deleteGuard,
     "@/lib/admin.guard": { requireAdmin: () => deny.startsWith("auth")
       ? { ok: false, res: new Response(null, { status: Number(deny.slice(4)) }) }
       : { ok: true, admin: { _id: userId } } },
@@ -2584,4 +2597,149 @@ test("상품 CAS 잘못된 버전·권한·재고 부족은 변경 및 감사 �
   assert.equal(logs.length, 0);
   m.data.products[0].productRevision = null;
   assert.equal((await send("PUT", 0)).status, 409);
+});
+
+const activeItem = { productId: String(productId), kind: "product" };
+const future = new Date("2099-01-01");
+const past = new Date("2020-01-01");
+const ready = { _id: appId, provider: "nicepay", flowType: "checkout_order", status: "ready",
+  checkoutPayload: { items: [activeItem] }, expiresAt: future };
+const rentalReady = { _id: appId, provider: "nicepay", flowType: "rental_order", status: "ready",
+  rentalPayload: { stringing: { requested: true, stringId: productId } }, expiresAt: future };
+const purchase = { _id: orderId, items: [activeItem], status: "대기중", paymentStatus: "결제대기" };
+const work = { _id: appId, stringItems: [activeItem], status: "작업 중" };
+const hire = { _id: orderId, stringing: { requested: true, stringId: productId }, status: "paid" };
+const mobileIntent = { _id: appId, itemSnapshot: [{ productId }], state: "awaiting_authorization", expiresAt: future };
+
+async function expectDelete(related, reason = null) {
+  const { m, send, logs, tags } = adminProductFixture("", related);
+  const before = clone(m.data);
+  const response = await send("DELETE", 0, { force: true });
+  const body = await response.json();
+  assert.equal(response.status, reason ? 409 : 200, JSON.stringify({ related, body }));
+  if (reason) {
+    assert.equal(body.reason, reason, JSON.stringify({ related, body }));
+    assert.ok(body.code.startsWith("PRODUCT_DELETE_"));
+    assert.ok(Object.keys(body).every(k => ["code", "reason", "title", "message", "relatedId"].includes(k)));
+    assert.deepEqual(m.data, before);
+    assert.equal(logs.length + tags.length, 0);
+  } else {
+    assert.equal(m.data.products[0].isDeleted, true);
+    assert.equal(logs.length, 1);
+    assert.equal(tags.length, 1);
+  }
+  return body;
+}
+
+test("상품 삭제 보호 결제 준비·만료·승인 및 자동 취소 근거와 사유 우선순위", async () => {
+  for (const base of [ready, rentalReady]) {
+    for (const [changes, reason] of [
+      [{}, "payment"], [{ expiresAt: past }, null],
+      [{ status: "processing" }, "payment"], [{ status: "processing", expiresAt: past }, "review"],
+      [{ status: "processing", paymentKey: "secret" }, "review"],
+      [{ status: "approved", paymentKey: "secret" }, "followup"],
+      [{ status: "failed", failureStage: "verify_auth", failureCode: "AUTH_FAILED" }, null],
+      [{ status: "failed", failureStage: "approve_payment", failureCode: "APPROVE_FAILED",
+        paymentKey: "secret", niceApprovalEvidence: { resultCode: "decline" } }, null],
+      [{ status: "failed", failureCode: "PAYMENT_STATE_CONFLICT" }, "review"],
+    ]) await expectDelete({ toss_payment_sessions: [{ ...base, ...changes }] }, reason);
+  }
+  const auto = { ...ready, paymentKey: "secret", status: "approve_succeeded_auto_cancel_succeeded",
+    niceAutoCancel: { status: "succeeded", resultCode: "0000" } };
+  await expectDelete({ toss_payment_sessions: [auto] });
+  await expectDelete({ toss_payment_sessions: [{ ...auto, niceAutoCancel: { status: "failed" } }] }, "review");
+  await expectDelete({ toss_payment_sessions: [{ ...ready, status: "approve_succeeded_order_failed" }] }, "followup");
+  await expectDelete({ toss_payment_sessions: [{ ...ready, provider: "toss" }] }, "payment");
+  await expectDelete({ toss_payment_sessions: [{ ...ready, provider: "toss", status: "confirm_succeeded_order_failed" }] }, "followup");
+  await expectDelete({ toss_payment_sessions: [{ ...ready, expiresAt: past, nicePurchaseIntent: { scope: "slot" } }],
+    nice_purchase_intents: [{ _id: "slot", state: "claimed", claim: { sessionId: appId } }] }, "review");
+  const expired = Array.from({ length: 105 }, () => ({ ...ready, _id: new ObjectId(), expiresAt: past }));
+  for (const list of [[...expired, ready], [ready, ...expired]]) {
+    await expectDelete({ toss_payment_sessions: list }, "payment");
+  }
+  await expectDelete({ orders: [purchase], toss_payment_sessions: [ready, { ...ready, status: "processing", expiresAt: past }] }, "review");
+});
+
+test("상품 삭제 보호 다중 항목·라켓·다른 상품·지참 스트링·고객 이력 구분", async () => {
+  const racket = { kind: "racket", productId };
+  const other = { kind: "product", productId: requestedId };
+  await expectDelete({ carts: [activeItem], wishlists: [activeItem], reviews: [activeItem],
+    toss_payment_sessions: [{ ...ready, checkoutPayload: { items: [racket, other] } },
+      { ...rentalReady, rentalPayload: { racketId: productId, stringing: { requested: false, stringId: productId } } }],
+    orders: [{ ...purchase, items: [racket, other] }],
+    stringing_applications: [{ ...work, stringItems: [{ productId: "custom", name: String(productId) }] }] });
+  await expectDelete({ toss_payment_sessions: [{ ...ready, checkoutPayload: { items: [other, racket, activeItem] } }] }, "payment");
+  await expectDelete({ toss_payment_sessions: [{ ...ready, checkoutPayload: { items: [racket],
+    stringingApplicationInput: { lines: [{ stringProductId: productId }] } } }] }, "payment");
+  await expectDelete({ stringing_applications: [{ ...work, stringItems: [],
+    stringDetails: { lines: [{ stringProductId: requestedId }, { stringProductId: productId }] } }] }, "application");
+});
+
+test("상품 삭제 보호 주문·대여·교체 진행, 반송, 고립 연결과 대사 예외", async () => {
+  await expectDelete(seed(), "application");
+  await expectDelete({ stringing_applications: [{ ...work, status: "반송완료" }] });
+  await expectDelete({ stringing_applications: [{ ...work, status: "취소", adminCancel: { refundRequired: true } }] }, "followup");
+  await expectDelete({ orders: [purchase] }, "order");
+  await expectDelete({ rental_orders: [hire] }, "rental");
+  const delivered = { ...purchase, status: "배송완료", paymentStatus: "결제완료", paymentInfo: { method: "bank_transfer" } };
+  const completed = { ...work, status: "교체완료", collectionMethod: "visit" };
+  await expectDelete({ orders: [delivered, { ...delivered, _id: new ObjectId(), status: "구매확정" }],
+    rental_orders: [{ ...hire, status: "returned" }], stringing_applications: [completed] });
+  await expectDelete({ stringing_applications: [{ ...completed, collectionMethod: "self_ship" }] }, "application");
+  await expectDelete({ stringing_applications: [{ ...completed, orderId }] }, "link");
+  await expectDelete({ orders: [{ ...delivered, stringingApplicationId: appId }] }, "link");
+  for (const status of ["검토 중", "작업 중"]) {
+    await expectDelete({ orders: [{ ...delivered, stringingApplicationId: appId }],
+      stringing_applications: [{ ...work, status, orderId }] }, "application");
+  }
+  await expectDelete({ rental_orders: [{ ...hire, status: "out", stringingApplicationId: appId }],
+    stringing_applications: [{ ...work, rentalId: orderId }] }, "application");
+  for (const status of ["approval_unknown", "cancel_unknown", "cancel_failed", "approving", "cancel_pending"]) {
+    await expectDelete({ stringing_applications: [work], toss_payment_sessions: [
+      { flowType: "stringing_application", applicationId: String(appId), status, expiresAt: past },
+    ] }, "review");
+  }
+  const approved = { ...ready, status: "approved", paymentKey: "secret", mongoOrderId: String(orderId),
+    niceOrderId: "N1", userId: null, amount: 100, niceApprovalEvidence: { resultCode: "0000" } };
+  const paid = { ...delivered, totalPrice: 100, userId: null, paymentInfo: { provider: "nicepay", status: "paid",
+    tid: "secret", approvedAt: past, total: 100, rawSummary: { orderId: "N1", totalAmount: 100 } } };
+  await expectDelete({ orders: [paid], toss_payment_sessions: [approved] });
+  await expectDelete({ orders: [paid], toss_payment_sessions: [{ ...approved, amount: 500 }] }, "review");
+  const multi = await expectDelete({ orders: [purchase, { ...purchase, _id: new ObjectId() }] }, "order");
+  assert.equal(multi.relatedId, undefined);
+});
+
+test("상품 삭제 보호 앱인토스 상품·통합 구매·대여 스냅샷 및 업무 반영", async () => {
+  for (const [changes, reason] of [
+    [{}, "payment"], [{ expiresAt: past }, null],
+    [{ paymentPurpose: "racket_purchase", itemSnapshot: [{ kind: "racket", productId: requestedId }, activeItem] }, "payment"],
+    [{ paymentPurpose: "racket_rental", itemSnapshot: [], rentalSnapshot: { stringing: { requested: true, stringProductId: productId } } }, "payment"],
+    [{ state: "executing", expiresAt: past }, "review"], [{ state: "reconciliation_required" }, "review"],
+    [{ state: "paid" }, "followup"], [{ state: "finalized", finalOrderId: orderId }, "followup"],
+    [{ state: "refunded", refund: { refundedAt: past } }, null],
+  ]) await expectDelete({ apps_in_toss_payment_intents: [{ ...mobileIntent, ...changes }] }, reason);
+  await expectDelete({ apps_in_toss_payment_intents: [{ ...mobileIntent, state: "finalized", paidAt: past,
+    finalOrderId: orderId, userId, pricingSnapshot: { payableAmount: 100 } }],
+    orders: [{ ...purchase, userId, totalPrice: 100, status: "구매확정", paymentStatus: "결제완료",
+      paymentInfo: { provider: "apps_in_toss_toss_pay", status: "paid" } }] });
+});
+
+test("상품 삭제 보호 취소 요청·PG 후처리·재고 복구와 필수 조회 실패", async () => {
+  await expectDelete({ orders: [{ ...purchase, cancelRequest: { status: "requested" } }] }, "order");
+  await expectDelete({ orders: [{ ...purchase, paymentStatus: "결제취소" }] }, "followup");
+  const canceled = { ...purchase, status: "취소", paymentStatus: "결제취소",
+    items: [{ ...activeItem, stockDeduction: { mode: "variant" } }], cancelRequest: { status: "approved" } };
+  await expectDelete({ orders: [canceled] }, "followup");
+  await expectDelete({ orders: [{ ...canceled, stockRestore: { variantStockRestoredAt: past } }] });
+  await expectDelete({ stringing_applications: [{ ...work, status: "취소", cancelRequest: { status: "approved" },
+    meta: { gaugeStockDeductedAt: past } }] }, "followup");
+  const { m, send, logs, tags } = adminProductFixture();
+  assert.equal((await send("DELETE", 0, {}, "bad")).status, 400);
+  const original = m.db.collection;
+  m.db.collection = name => name === "orders" ? { find() { throw new Error("private"); } } : original(name);
+  const response = await send("DELETE", 0);
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, "PRODUCT_DELETE_GUARD_UNAVAILABLE");
+  assert.equal(m.data.products[0].productRevision, undefined);
+  assert.equal(logs.length + tags.length, 0);
 });

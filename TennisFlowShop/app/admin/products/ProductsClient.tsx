@@ -14,12 +14,12 @@ import AdminRowActionMenu from "@/components/admin/AdminRowActionMenu";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { runAdminActionWithToast } from "@/lib/admin/adminActionHelpers";
+import { ProductDeleteNotice, deleteNotice, type DeleteNotice } from "./ProductDeleteNotice";
 import { adminMutator, getAdminErrorMessage } from "@/lib/admin/adminFetcher";
 import { STRING_BRANDS, STRING_MATERIALS, stringBrandLabel, stringMaterialLabel } from "@/lib/constants";
 import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
 import { swrTransientRetryConfig } from "@/lib/fetchers/swrRetryPolicy";
-import { showErrorToast } from "@/lib/toast";
+import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { listPrice } from "./_lib/listPrice";
 import styles from "./products.module.css";
@@ -163,21 +163,30 @@ export default function ProductsClient({ readOnly }: { readOnly: boolean }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
 
+  const [notice, setNotice] = useState<DeleteNotice>(null);
+  const restoreMenu = () => (trigger.current?.isConnected ? trigger.current : heading.current)?.focus();
+
   async function confirmDelete() {
     if (readOnly || !target || deleting.current) return;
     deleting.current = true;
     setPending(true);
     try {
-      const result = await runAdminActionWithToast({
-        action: () => adminMutator(`/api/admin/products/${target._id}`, {
+      try {
+        await adminMutator(`/api/admin/products/${target._id}`, {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ expectedRevision: target.productRevision }),
-        }),
-        successMessage: "상품이 삭제되었습니다.",
-        fallbackErrorMessage: "삭제 중 오류가 발생했습니다.",
-      });
-      if (result) trigger.current = null;
+        });
+        showSuccessToast("상품이 삭제되었습니다.");
+        trigger.current = null;
+      } catch (error) {
+        const block = deleteNotice(error);
+        if (block) {
+          setNotice(block);
+          return;
+        }
+        showErrorToast(getAdminErrorMessage(error));
+      }
       await mutate();
     } finally {
       deleting.current = false;
@@ -355,7 +364,7 @@ export default function ProductsClient({ readOnly }: { readOnly: boolean }) {
           onOpenChange={(open) => { if (!open && !deleting.current) setTarget(null); }}
           onConfirm={confirmDelete}
           confirmDisabled={pending}
-          restoreFocus={() => (trigger.current?.isConnected ? trigger.current : heading.current)?.focus()}
+          restoreFocus={() => { if (!notice) restoreMenu(); }}
           severity="danger"
           title="상품을 삭제할까요?"
           description={`${target?.name || "상품명 없음"}\n삭제 후에는 되돌릴 수 없습니다. 관련 운영 데이터 영향을 확인한 뒤 진행해 주세요.`}
@@ -365,6 +374,7 @@ export default function ProductsClient({ readOnly }: { readOnly: boolean }) {
           eventMeta={{ productId: target?._id }}
         />
       )}
+      {!readOnly && <ProductDeleteNotice notice={notice} close={() => setNotice(null)} restoreFocus={restoreMenu} />}
     </AdminPageShell>
   );
 }
