@@ -2,6 +2,7 @@ import { createClient } from "@supabase/supabase-js";
 import { MongoClient } from "mongodb";
 import { parseBodyImageCleanupArgs, scanBodyImageCleanup } from "./body-image-cleanup.mts";
 import { loadBodyImageRichText } from "./load-body-image-rich-text.mjs";
+import { cleanupObjectFields, writeCleanupLog } from "../../src/lib/cleanup-log.mjs";
 import { NEWS_COLLECTION_NAME } from "../../src/features/news/news.mongo-schema.ts";
 import { PROGRAM_COLLECTION_NAME } from "../../src/features/programs/program.mongo-schema.ts";
 
@@ -14,6 +15,16 @@ const usage = [
   `  ${command} [--dry-run | --apply] ${scope}`,
   `  ${command} --apply --all`,
 ].join("\n");
+
+function logCandidate(domain, bucket, { path, state, expiresAt, bytes, exists }) {
+  const fields = cleanupObjectFields(domain, bucket, path);
+  if (["ready", "uploading", "attached", "discarded"].includes(state)) fields.state = state;
+  const expiry = typeof expiresAt === "string" ? new Date(expiresAt) : null;
+  if (expiry && Number.isFinite(expiry.getTime()) && expiry.toISOString() === expiresAt) fields.expiresAt = expiresAt;
+  if (bytes === null || (Number.isSafeInteger(bytes) && bytes >= 0)) fields.bytes = bytes;
+  if (typeof exists === "boolean") fields.exists = exists;
+  console.log("정리 후보", JSON.stringify(fields));
+}
 
 async function run({ apply, target }) {
   const uri = process.env.SHALOM_MONGODB_URI;
@@ -45,20 +56,24 @@ async function run({ apply, target }) {
   try {
     const db = (await client.connect()).db(process.env.SHALOM_MONGODB_DB || "shalom_house");
     const storage = supabase.storage.from(bucket);
-    console.log(apply ? "삭제 실행" : "삭제 대상 미리보기");
+    writeCleanupLog(() => console.log(apply ? "삭제 실행" : "삭제 대상 미리보기"));
     for (const [domain, name] of [["news", NEWS_COLLECTION_NAME], ["programs", PROGRAM_COLLECTION_NAME]]) {
       if (target && target.domain !== domain) continue;
       const result = await scanBodyImageCleanup(db.collection(name), storage, richText, {
         domain, bucket, apply, target,
-        onCandidate: (candidate) => console.log("정리 후보", JSON.stringify(candidate)),
-        onOrphan: (path) => console.log("소유 레코드 확인 필요", path),
-        onFailure: (path) => console.error("정리 결과 확인 필요", path),
+        onCandidate: (candidate) => writeCleanupLog(() => logCandidate(domain, bucket, candidate)),
+        onOrphan: (path) => writeCleanupLog(() => console.log("소유 레코드 확인 필요", {
+          ...cleanupObjectFields(domain, bucket, path), reason: "owner_unconfirmed",
+        })),
+        onFailure: (path) => writeCleanupLog(() => console.error("정리 결과 확인 필요", {
+          ...cleanupObjectFields(domain, bucket, path), reason: "cleanup_failed",
+        })),
       });
-      console.log(domain, {
+      writeCleanupLog(() => console.log(domain, {
         삭제가능: result.candidates, 삭제가능바이트: result.candidateBytes, 객체없음: result.missing, 삭제: result.deleted,
         메타데이터만정리: result.metadataOnly, 보존: result.preserved, 건너뜀: result.skipped,
         실패: result.failed, 소유레코드확인필요: result.orphaned, 조회미완료: result.incomplete,
-      });
+      }));
       if (result.failed || result.incomplete) process.exitCode = 1;
     }
   } finally {
@@ -67,17 +82,17 @@ async function run({ apply, target }) {
 }
 
 if (args.length === 1 && args[0] === "--help") {
-  console.log(usage);
+  writeCleanupLog(() => console.log(usage));
 } else {
   const options = parseBodyImageCleanupArgs(args);
   if (!options) {
-    console.error(usage);
+    writeCleanupLog(() => console.error(usage));
     process.exitCode = 1;
   } else {
     try {
       await run(options);
     } catch {
-      console.error("본문 이미지 정리를 시작하거나 완료하지 못했습니다. 기존 DB·비공개 버킷 설정과 연결을 확인해 주세요.");
+      writeCleanupLog(() => console.error("본문 이미지 정리를 시작하거나 완료하지 못했습니다. 기존 DB·비공개 버킷 설정과 연결을 확인해 주세요."));
       process.exitCode = 1;
     }
   }

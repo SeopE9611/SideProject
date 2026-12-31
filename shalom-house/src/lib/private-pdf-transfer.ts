@@ -2,6 +2,7 @@ import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { getSupabaseAdminClient } from "@/lib/supabase-admin";
+import { cleanupLogDomain, cleanupObjectFields, writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { PDF_OBJECT_ID, scanPdfStaging } from "@/lib/pdf-staging-cleanup.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
@@ -116,15 +117,19 @@ export async function handlePrivatePdfTransfer(request: Request, id: string, opt
         if (error) throw error;
         return true;
       } catch {
-        console.error("PDF 임시 파일 정리 실패", { domain: options.domain, id, path });
+        writeCleanupLog(() => console.error("PDF 임시 파일 정리 실패", {
+          ...cleanupObjectFields(options.domain, bucket, path), reason: "staging_cleanup_failed",
+        }));
         return false;
       }
     }
     async function afterStage(path: string, response: Response) {
       return (await cleanStage(path)) ? response : fail("staging_cleanup_pending", 503);
     }
-    function logUncertain(path: string) {
-      console.error("PDF 첨부 확정 결과 확인 필요", { domain: options.domain, id, path });
+    function logUncertain(file: Pick<Attachment, "bucket" | "objectPath">) {
+      writeCleanupLog(() => console.error("PDF 첨부 확정 결과 확인 필요", {
+        ...cleanupObjectFields(options.domain, file.bucket, file.objectPath), reason: "attachment_outcome_unknown",
+      }));
     }
 
     if (data.action === "prepare") {
@@ -183,7 +188,7 @@ export async function handlePrivatePdfTransfer(request: Request, id: string, opt
     } catch {
       // 확정 단계에 들어가기 전이므로 이 요청에서 생성한 최종 경로는 정리해도 안전합니다.
       try { await options.remove(id, bucket, objectPath); }
-      catch { logUncertain(objectPath); return fail("staging_cleanup_pending", 503); }
+      catch { logUncertain({ bucket, objectPath }); return fail("staging_cleanup_pending", 503); }
       return fail(stagedClean ? "unavailable" : "staging_cleanup_pending", 503);
     }
     let result;
@@ -195,12 +200,12 @@ export async function handlePrivatePdfTransfer(request: Request, id: string, opt
       });
     } catch {
       // 커밋 여부를 알 수 없으므로 현재 첨부가 가리킬 수 있는 파일은 보존합니다.
-      logUncertain(objectPath);
+      logUncertain({ bucket, objectPath });
       return fail("attachment_outcome_unknown", 503);
     }
     if (!result.ok) {
       try { await options.remove(id, bucket, objectPath); }
-      catch { logUncertain(objectPath); return fail("staging_cleanup_pending", 503); }
+      catch { logUncertain({ bucket, objectPath }); return fail("staging_cleanup_pending", 503); }
       if (!stagedClean) return fail("staging_cleanup_pending", 503);
       return fail(result.reason, result.reason === "not_found" ? 404 : result.reason === "invalid_document" ? 503 : 409);
     }
@@ -208,12 +213,14 @@ export async function handlePrivatePdfTransfer(request: Request, id: string, opt
     let previousClean = true;
     if (result.previousAttachment) {
       try { await options.remove(id, result.previousAttachment.bucket, result.previousAttachment.objectPath); }
-      catch { previousClean = false; logUncertain(result.previousAttachment.objectPath); }
+      catch { previousClean = false; logUncertain(result.previousAttachment); }
     }
     if (!stagedClean || !previousClean) return fail("attachment_cleanup_pending", 503);
     return json({ ok: true, redirectTo: `/admin/${options.domain}/${id}?mediaUpdated=1` }, 200);
-  } catch (error) {
-    console.error("PDF 처리 실패", { domain: options.domain, id, errorName: error instanceof Error ? error.name : "UnknownError" });
+  } catch {
+    writeCleanupLog(() => console.error("PDF 처리 실패", {
+      domain: cleanupLogDomain(options.domain), reason: "transfer_failed",
+    }));
     return fail("unavailable", 503);
   }
 }
