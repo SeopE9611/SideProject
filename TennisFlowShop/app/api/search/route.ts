@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { Document, Filter } from "mongodb";
 import { getProductPriceDisplayMeta } from "@/lib/product-pricing";
 import clientPromise from "@/lib/mongodb";
-import { getHangulInitials } from "@/lib/hangul-utils";
+import { getHangulInitialSearch } from "@/lib/hangul-utils";
 import { productVisibilityFilterFor, racketVisibilityFilterFor } from "@/lib/public-visibility";
 import { getVisibilityViewerFromCookies } from "@/lib/public-visibility-viewer";
 
@@ -17,7 +17,6 @@ export type SearchResult = {
 };
 
 const SEARCH_RESULT_LIMIT = 10;
-const CHOSUNG_CANDIDATE_LIMIT = 50;
 
 const searchProjection = {
   name: 1,
@@ -26,7 +25,6 @@ const searchProjection = {
   price: 1,
   thumbnailUrl: 1,
   images: { $slice: 1 },
-  searchKeywords: 1,
 };
 
 function escapeRegExp(value: string) {
@@ -36,10 +34,10 @@ function escapeRegExp(value: string) {
 function withSearchFilter(
   baseFilter: Filter<Document>,
   searchFields: string[],
-  escapedQuery: string,
+  pattern: string,
 ) {
   const searchFilter: Filter<Document> = {
-    $or: searchFields.map((field) => ({ [field]: { $regex: escapedQuery, $options: "i" } })),
+    $or: searchFields.map((field) => ({ [field]: { $regex: pattern, $options: "i" } })),
   };
 
   return { $and: [baseFilter, searchFilter] } satisfies Filter<Document>;
@@ -49,76 +47,46 @@ export async function GET(req: NextRequest) {
   try {
     const url = new URL(req.url);
     const query = url.searchParams.get("query")?.trim() || "";
+    const initialSearch = getHangulInitialSearch(query);
+    const viewer = query ? await getVisibilityViewerFromCookies() : undefined;
+    const cacheControl = viewer?.isAdmin ? "no-store" : "public, s-maxage=15, stale-while-revalidate=30";
 
-    // 검색어가 없으면 바로 빈 배열 반환
-    if (!query) {
+    if (!query || initialSearch?.tooLong) {
       const response = NextResponse.json<SearchResult[]>([]);
-      response.headers.set("Cache-Control", "public, s-maxage=15, stale-while-revalidate=30");
+      response.headers.set("Cache-Control", cacheControl);
       return response;
     }
 
     const client = await clientPromise;
     const db = client.db();
-    const viewer = await getVisibilityViewerFromCookies();
-
-    const initialsQuery = getHangulInitials(query);
-    const isChosungOnly = /^[ㄱ-ㅎ]+$/.test(query); // 초성만 입력된 경우
-    const lowerQuery = query.toLowerCase();
-    const escapedQuery = escapeRegExp(query);
-
-    // 간단한 매칭 함수: name / brand / searchKeywords 를 모두 대상으로
-    const matchText = (targets: (string | undefined | null)[]) => {
-      const joined = targets.filter(Boolean).join(" ");
-
-      if (!joined) return false;
-
-      if (isChosungOnly) {
-        // 초성 검색일 경우: 전체 텍스트에 대한 초성 문자열에서 검색
-        const initials = getHangulInitials(joined);
-        return initials.includes(initialsQuery);
-      }
-
-      // 일반 문자열 검색: 소문자 변환 후 부분 포함 여부
-      return joined.toLowerCase().includes(lowerQuery);
-    };
+    const pattern = initialSearch?.pattern ?? escapeRegExp(query);
 
     const productBaseFilter = productVisibilityFilterFor(viewer) as Filter<Document>;
     const racketBaseFilter = racketVisibilityFilterFor(viewer) as Filter<Document>;
     const productSearchFields = ["name", "brand", "searchKeywords"];
     const racketSearchFields = ["model", "brand", "searchKeywords"];
-    const productSearchFilter = isChosungOnly
-      ? productBaseFilter
-      : withSearchFilter(productBaseFilter, productSearchFields, escapedQuery);
-    const racketSearchFilter = isChosungOnly
-      ? racketBaseFilter
-      : withSearchFilter(racketBaseFilter, racketSearchFields, escapedQuery);
-    const candidateLimit = isChosungOnly ? CHOSUNG_CANDIDATE_LIMIT : SEARCH_RESULT_LIMIT;
+    const productSearchFilter = withSearchFilter(productBaseFilter, productSearchFields, pattern);
+    const racketSearchFilter = withSearchFilter(racketBaseFilter, racketSearchFields, pattern);
 
-    // 스트링 상품/중고 라켓 조회: DB 쿼리에서 검색 후보를 줄이고 필요한 필드만 가져옴
+    // 공개 범위와 필드별 검색 조건을 모두 만족한 결과만 컬렉션별로 제한한다.
     const [products, rackets] = await Promise.all([
       db
         .collection("products")
         .find(productSearchFilter)
         .project({ ...searchProjection, "inventory.isSale": 1, "inventory.salePrice": 1 })
-        .limit(candidateLimit)
+        .limit(SEARCH_RESULT_LIMIT)
         .toArray(),
       db
         .collection("used_rackets")
         .find(racketSearchFilter)
         .project(searchProjection)
-        .limit(candidateLimit)
+        .limit(SEARCH_RESULT_LIMIT)
         .toArray(),
     ]);
 
     const results: SearchResult[] = [];
 
-    // 스트링 상품 매칭
     for (const p of products as any[]) {
-      const searchKeywords: string[] = Array.isArray(p.searchKeywords) ? p.searchKeywords : [];
-
-      const ok = isChosungOnly ? matchText([p.name, p.brand, ...searchKeywords]) : true;
-      if (!ok) continue;
-
       const { salePrice } = getProductPriceDisplayMeta(p);
       const price = typeof p.price === "string" ? Number(p.price) : p.price;
       results.push({
@@ -135,13 +103,7 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 중고 라켓 매칭 (brand + model 중심)
     for (const r of rackets as any[]) {
-      const searchKeywords: string[] = Array.isArray(r.searchKeywords) ? r.searchKeywords : [];
-
-      const ok = isChosungOnly ? matchText([r.model, r.brand, ...searchKeywords]) : true;
-      if (!ok) continue;
-
       results.push({
         _id: String(r._id),
         type: "racket",
@@ -159,10 +121,7 @@ export async function GET(req: NextRequest) {
     const limited = results.slice(0, SEARCH_RESULT_LIMIT);
 
     const response = NextResponse.json(limited);
-    response.headers.set(
-      "Cache-Control",
-      viewer.isAdmin ? "no-store" : "public, s-maxage=15, stale-while-revalidate=30",
-    );
+    response.headers.set("Cache-Control", cacheControl);
     return response;
   } catch (err) {
     console.error("[통합 검색 오류]", err);
