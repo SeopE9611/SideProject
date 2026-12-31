@@ -160,7 +160,7 @@ function listAmount(field: string) {
 const amounts = { regular: listAmount("$price"), sale: listAmount("$inventory.salePrice") };
 const validSale = {
   $and: [
-    { $eq: ["$inventory.isSale", true] },
+    { $in: ["$inventory.isSale", [true, "true", 1]] },
     { $gt: ["$$sale", 0] },
     { $lt: ["$$sale", "$$regular"] },
   ],
@@ -352,6 +352,12 @@ export async function POST(req: NextRequest) {
     const requestDto = parseCreateRequest(rawBody);
     if (!requestDto) {
       return NextResponse.json({ message: "상품명과 가격은 필수입니다." }, { status: 400 });
+    }
+
+    const inventory = asRecord(requestDto.raw.inventory);
+    if (inventory && "isSale" in inventory && typeof inventory.isSale !== "boolean") {
+      const { isTruthySaleFlag } = await import("@/lib/product-pricing");
+      inventory.isSale = isTruthySaleFlag(inventory.isSale);
     }
 
     const db = await getDb();

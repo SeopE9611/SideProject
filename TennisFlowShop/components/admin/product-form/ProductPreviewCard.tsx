@@ -3,6 +3,7 @@
 import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
 import { CommerceBadge } from "@/components/badges/CommerceBadge";
 import { Separator } from "@/components/ui/separator";
+import { getProductPriceDisplayMeta } from "@/lib/product-pricing";
 import { cn } from "@/lib/utils";
 import { ImageIcon, Palette, Ruler, Tag } from "lucide-react";
 
@@ -45,6 +46,7 @@ export function ProductPreviewCard({
 }: ProductPreviewCardProps) {
   const hasName = basicInfo.name.trim().length > 0;
   const hasBrand = basicInfo.brand.trim().length > 0;
+  const { salePrice } = getProductPriceDisplayMeta({ price: basicInfo.price, inventory });
   const hasPrice = basicInfo.price > 0;
   const totalStock = colorCount + gaugeCount;
 
@@ -79,13 +81,13 @@ export function ProductPreviewCard({
         {inventory.isFeatured && (
           <CommerceBadge kind="recommended" surface="inline" size="sm" className={adminTypography.badgeLabel} />
         )}
-        {inventory.isSale && inventory.salePrice > 0 && inventory.salePrice < basicInfo.price && (
+        {salePrice !== undefined && (
           <CommerceBadge
             kind="sale"
             surface="inline"
             size="sm"
             className={adminTypography.badgeLabel}
-            discountRate={((basicInfo.price - inventory.salePrice) / basicInfo.price) * 100}
+            discountRate={((basicInfo.price - salePrice) / basicInfo.price) * 100}
           />
         )}
         {inventory.status === "outofstock" && (
@@ -95,10 +97,10 @@ export function ProductPreviewCard({
 
       {/* Price */}
       <div className="mb-4">
-        {inventory.isSale && inventory.salePrice > 0 ? (
+        {salePrice !== undefined ? (
           <div className="flex items-baseline gap-2">
             <span className={cn(adminTypography.kpiValueCompact, "text-destructive")}>
-              {inventory.salePrice.toLocaleString()}원
+              {salePrice.toLocaleString()}원
             </span>
             <span className={cn("line-through", adminTypography.metaMuted)}>
               {hasPrice ? `${basicInfo.price.toLocaleString()}원` : "-"}

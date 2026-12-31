@@ -76,6 +76,7 @@ import {
   MAX_PRODUCT_IMAGE_COUNT,
   availableVariantStock,
   buildProductEditSnapshot,
+  initialSaleFields,
   initialBasicInfo,
   normalizeHybridState,
   withHybridDefaults,
@@ -555,8 +556,7 @@ export default function ProductEditClient({ productId, readOnly }: { productId: 
       allowBackorder: sourceInventory.allowBackorder,
       isFeatured: sourceInventory.isFeatured,
       isNew: sourceInventory.isNew,
-      isSale: sourceInventory.isSale,
-      salePrice: Number(sourceInventory.salePrice ?? 0),
+      ...initialSaleFields(sourceInventory),
     };
 
     const nextShowGaugeStockToUser = !p.inventory?.hideGaugeStock;

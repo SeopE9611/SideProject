@@ -1,3 +1,4 @@
+import { isTruthySaleFlag } from "@/lib/product-pricing";
 import type {
   ProductColorInventory,
   ProductDetail,
@@ -96,6 +97,13 @@ export function availableVariantStock(rows: ProductVariantInventory[]) {
   return rows.reduce((sum, row) => sum + (!row.isSoldOut && Number.isFinite(row.stock) ? row.stock : 0), 0);
 }
 
+export function initialSaleFields(inventory: { isSale?: unknown; salePrice?: unknown }) {
+  return {
+    isSale: isTruthySaleFlag(inventory.isSale),
+    salePrice: Number(inventory.salePrice ?? 0),
+  };
+}
+
 export function initialBasicInfo(p: ProductDetail, main: HybridMainSpec) {
   return withHybridDefaults({
     name: p.name ?? "",
@@ -181,8 +189,7 @@ export function buildProductEditInitialSnapshot(product: ProductDetail): string 
       allowBackorder: product.inventory.allowBackorder,
       isFeatured: product.inventory.isFeatured,
       isNew: product.inventory.isNew,
-      isSale: product.inventory.isSale,
-      salePrice: product.inventory.salePrice,
+      ...initialSaleFields(product.inventory),
     },
     isVisible: product.isVisible !== false,
     searchKeywordsInput: Array.isArray(product.searchKeywords)

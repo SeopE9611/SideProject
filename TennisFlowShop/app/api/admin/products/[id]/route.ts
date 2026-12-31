@@ -280,6 +280,12 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const { id } = await params;
     if (!ObjectId.isValid(id)) return invalidIdResponse();
 
+    const inventory = requestDto.inventory;
+    if ("isSale" in inventory && typeof inventory.isSale !== "boolean") {
+      const { isTruthySaleFlag } = await import("@/lib/product-pricing");
+      inventory.isSale = isTruthySaleFlag(inventory.isSale);
+    }
+
     const updateData = {
       ...requestDto,
       searchInitials: getHangulInitials(requestDto.name),
