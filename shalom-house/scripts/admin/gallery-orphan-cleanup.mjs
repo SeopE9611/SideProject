@@ -137,36 +137,50 @@ async function execute(ctx, obj, target, version, start, environment) {
   validTime(start, clock());
   try {
     const saved = await runs.insertOne(claim, write);
-    check(saved.acknowledged && saved.insertedId === target);
+    check(saved.acknowledged === true && saved.insertedId === target);
   } catch (error) {
     return error?.code === 11000 ? result(4, "duplicate") : result(2, "claim_unknown", { runId });
   }
-  const filter = { _id: target, runId, state: "claimed", version, environment };
-  let state, outcome, failure;
+  const owner = { _id: target, runId, version, environment, policy };
+  let expected = "claimed";
+  async function transition(state, fields) {
+    const saved = await runs.updateOne({ ...owner, state: expected }, { $set: { state, ...fields } }, write);
+    check(saved?.acknowledged === true && saved.matchedCount === 1 && saved.modifiedCount === 1);
+    expected = state;
+  }
+
+  let state, outcome, failure, attempted = false;
   try {
-    await protect(ctx, obj);
-    const owned = await runs.findOne(filter, { ...read, projection: { runId: 1 } });
+    validTime(start, clock());
+    try {
+      // 조건부 갱신으로 선점 소유권과 쓰기 권한을 함께 확인한다.
+      await transition("deleting", { deletingAt: new Date(clock()) });
+    } catch {
+      // 응답이 유실되면 이미 전환됐을 수 있어 재시도하거나 되돌리지 않는다.
+      return result(3, "verify_audit", { runId, processed: 1, phase: "before_delete", failure: "transition_unknown" });
+    }
+    const owned = await runs.findOne({ ...owner, state: expected }, { ...read, projection: { runId: 1 } });
     check(owned?.runId === runId, "claim_lost");
+    await protect(ctx, obj);
     const info = await storage.getBucket(obj.bucket);
     check(!info.error && info.data?.id === obj.bucket && info.data.public === false &&
       (info.data.name === undefined || info.data.name === obj.bucket), "bucket");
     check(await identify(storage, obj, clock()) === version, "changed");
     validTime(start, clock());
+    attempted = true;
     outcome = await removeOnce(storage, buckets, obj);
     state = outcome.confirmed ? "deleted" : "verify_delete";
   } catch (error) {
-    state = "blocked";
+    state = attempted ? "verify_delete" : "blocked";
     failure = reason(error);
   }
   const summary = { runId, processed: 1, deleted: Number(Boolean(outcome?.confirmed)), outcome, failure };
   try {
-    const saved = await runs.updateOne(filter, { $set: { state, outcome: outcome ?? null,
-      failure: failure ?? null, checkedAt: new Date(clock()) } }, write);
-    check(saved.acknowledged && saved.matchedCount === 1 && saved.modifiedCount === 1);
+    await transition(state, { outcome: outcome ?? null, failure: failure ?? null, checkedAt: new Date(clock()) });
   } catch {
-    return result(3, "verify_audit", summary);
+    return result(3, "verify_audit", { ...summary, phase: attempted ? "after_request" : "before_delete" });
   }
-  return result(state === "deleted" ? 0 : outcome ? 3 : 2, state, summary);
+  return result(state === "deleted" ? 0 : attempted ? 3 : 2, state, summary);
 }
 
 export function selectCandidates(objects, refs, buckets, project) {
@@ -199,10 +213,20 @@ export async function cleanup(ctx, args) {
       return exists ? result(2, "protected") : result(4, "not_found");
     }
     const items = [];
+    if (!apply) await requireCollections(db, [ledger]);
     for (const [fingerprint, obj] of candidates) {
       if (target && target !== fingerprint) continue;
       const item = { fingerprint, bytes: obj.size, retainedSevenDays: null };
       items.push(item);
+      if (!apply) {
+        // 조회 오류는 전체 점검을 중단한다. 기존 이력은 상태나 버전에 관계없이 보호한다.
+        const prior = await db.collection(ledger).findOne({ _id: fingerprint }, { ...read, projection: { _id: 1 } });
+        check(prior === null || prior?._id === fingerprint, "ledger_uncertain");
+        if (prior !== null) {
+          Object.assign(item, { status: "existing_run", reason: "manual_review" });
+          continue;
+        }
+      }
       try {
         const version = await identify(storage, obj, now);
         item.retainedSevenDays = true;
@@ -220,7 +244,11 @@ export async function cleanup(ctx, args) {
     }
     validTime(start, clock());
     const failed = items.filter(i => i.status === "protected").length;
-    return result(failed ? 2 : items.length ? 1 : 0, apply ? "blocked" : "preview", {
+    const existing = items.filter(i => i.status === "existing_run").length;
+    const reviewable = items.length - failed - existing;
+    const code = failed ? 2 : reviewable ? 1 : existing ? 4 : 0;
+    return result(code, apply ? "blocked" : "preview", {
+      reviewable, protected: existing,
       environment, expiresAt: new Date(start + validity).toISOString(), processed: items.length, failed,
       bytes: items.reduce((sum, item) => sum + item.bytes, 0), items,
     });

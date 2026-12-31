@@ -64,10 +64,12 @@ function fixture() {
     },
     findOne: query => [...claims.values()].find(c => matches(c, query)) ?? null,
     updateOne(query, change, opts) {
-      const doc = runs.findOne(query);
+      const doc = [...claims.values()].find(c => matches(c, query));
       if (!doc) throw Error();
-      writes.push(["final", opts]);
+      writes.push([change.$set.state, opts, query]);
+      calls.push(change.$set.state);
       Object.assign(doc, change.$set);
+      if (doc.state === "deleting") f.deleting?.(doc);
       return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
     },
   };
@@ -259,7 +261,9 @@ test("T67~T72 독립 실행 경합, 미완료 선점 및 재실행", async () =>
   assert.equal((await cleanup(f, args)).code, 4);
   f.objects.set(f.gallery(6), { ...f.objects.get(f.gallery(7)), name: f.gallery(6), id: "new" });
   assert.equal((await cleanup(f, args)).code, 2);
-  assert.equal((await cleanup(f, apply(await first(f)))).code, 4);
+  const protectedItem = await first(f);
+  assert.equal(protectedItem.status, "existing_run");
+  assert.ok(!("confirm" in protectedItem));
   assert.equal(f.removed.length, 1);
   for (const insert of [() => { throw Error(); }, () => ({ acknowledged: false }), () => ({ acknowledged: true })])
     await block(f => f.runs.insertOne = insert);
@@ -283,13 +287,13 @@ test("T73~T74, T87, T92~T95 합성 41건에서 단일 객체 삭제 및 18개 �
   const result = await cleanup(f, apply(item));
   assert.deepEqual([result.code, result.processed, result.deleted, result.failed], [0, 1, 1, 0]);
   assert.deepEqual(f.removed, [[f.gallery(6)]]);
-  assert.deepEqual(f.calls.slice(-4), ["program_audit_events", "info", "remove", "info"]);
+  assert.deepEqual(f.calls.slice(-5), ["program_audit_events", "info", "remove", "info", "deleted"]);
   assert.equal(f.calls.filter(c => c === "gallery_items").length, 2);
   const after = await scan();
   assert.deepEqual([after.objects, after.references, after.counts.gallery.unreferenced, after.byBucket.documents.objects],
     [18, 14, 4, 4]);
   assert.equal(JSON.stringify(f.rows), before);
-  assert.deepEqual(f.writes.map(([action, opts]) => [action, opts.writeConcern.w]), [["claim", "majority"], ["final", "majority"]]);
+  assert.deepEqual(f.writes.map(([action, opts]) => [action, opts.writeConcern.w]), [["claim", "majority"], ["deleting", "majority"], ["deleted", "majority"]]);
   const audit = [...f.claims.values()][0];
   assert.equal(audit.state, "deleted");
   const output = JSON.stringify([audit, result]);
@@ -321,7 +325,10 @@ test("T75~T84 응답 유실, 잔존, 교체, 사후 조회 및 감사 실패", a
     assert.ok([r.status, r.outcome.response, r.outcome.post].includes(expected));
     assert.equal(r.deleted, expected === "verify_audit" ? 1 : 0);
     assert.doesNotMatch(JSON.stringify(r), secret);
-    if (expected === "verify_audit") assert.equal([...f.claims.values()][0].state, "claimed");
+    if (expected === "verify_audit") {
+      assert.equal(r.phase, "after_request");
+      assert.equal([...f.claims.values()][0].state, "deleting");
+    } else assert.equal([...f.claims.values()][0].state, "verify_delete");
     await cleanup(f, args);
     assert.equal(f.removed.length, 1);
   }
@@ -381,4 +388,155 @@ test("T85~T88 실제 CLI 모의 SDK 종료 코드 및 출력", () => {
     assert.ok(!p.stdout.includes(item.confirm));
     if (p.stdout) assert.equal(JSON.parse(p.stdout).code, expected);
   }
+});
+
+test("A02 B01~B10 B16~B19 감사 갱신 거부 및 응답 유실 시 원본 유지", async () => {
+  const ok = { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
+  for (const response of ["denied", "error", "timeout", "writeConcern", "lost", undefined, null, {},
+    { ...ok, acknowledged: false }, { ...ok, acknowledged: 1 }, { ...ok, matchedCount: 0 }, { ...ok, modifiedCount: 0 }]) {
+    const f = fixture(), item = await first(f);
+    let updates = 0;
+    const save = f.runs.updateOne;
+    f.runs.updateOne = (...args) => {
+      updates++;
+      if (response === "lost") save(...args);
+      if (typeof response === "string") throw Error("private-" + response);
+      return response;
+    };
+    const r = await cleanup(f, apply(item));
+    assert.deepEqual([r.code, r.status, r.phase, r.deleted], [3, "verify_audit", "before_delete", 0]);
+    assert.equal(f.claims.get(item.fingerprint).state, response === "lost" ? "deleting" : "claimed");
+    assert.equal((await cleanup(f, apply(item))).code, 4);
+    assert.equal(updates, 1);
+    assert.equal(f.removed, undefined);
+    assert.equal(f.objects.size, 19);
+    assert.doesNotMatch(JSON.stringify(r), secret);
+  }
+});
+
+test("B11~B15 C08 F10 다른 실행의 기록을 덮어쓰지 않는다", async () => {
+  for (const field of ["runId", "version", "environment", "policy", "state", "missing"]) {
+    const f = fixture(), item = await first(f);
+    f.claimed = () => {
+      if (field === "missing") f.claims.clear();
+      else f.claims.get(item.fingerprint)[field] = "deleting";
+    };
+    const r = await cleanup(f, apply(item));
+    assert.equal(r.failure, "transition_unknown");
+    assert.equal(f.removed, undefined);
+    assert.equal(f.writes.length, 1);
+  }
+  const f = fixture(), item = await first(f);
+  f.response = o => {
+    f.claims.get(item.fingerprint).runId = "other";
+    return { data: [o], error: null };
+  };
+  const r = await cleanup(f, apply(item));
+  assert.deepEqual([r.code, r.status, r.deleted, r.phase], [3, "verify_audit", 1, "after_request"]);
+  assert.equal(f.claims.get(item.fingerprint).state, "deleting");
+  assert.equal(f.removed.length, 1);
+});
+
+test("C01~C10 갱신 중 변경, 차단 이력 실패 및 승인 만료", async () => {
+  const changes = [
+    f => f.rows.news_posts[0].coverGalleryItemId = f.id(6),
+    f => f.rows.gallery_audit_events.push({ _id: f.id(80), galleryItemId: f.id(6) }),
+    f => obj(f).id = "new", f => obj(f).size++, f => obj(f).version = "new",
+    f => f.public = true, f => f.time += 900000, f => f.fail = "gallery_items",
+    (f, doc) => doc.runId = "other",
+    f => { f.public = true; f.runs.updateOne = () => { throw Error(); }; },
+  ];
+  for (const [index, change] of changes.entries()) {
+    const f = fixture(), item = await first(f);
+    f.deleting = doc => change(f, doc);
+    const r = await cleanup(f, apply(item));
+    const doc = f.claims.get(item.fingerprint);
+    const lost = index >= 8;
+    assert.deepEqual([r.code, r.status, r.deleted, doc.state], lost
+      ? [3, "verify_audit", 0, "deleting"] : [2, "blocked", 0, "blocked"]);
+    const preview = await cleanup(f, ["--target", item.fingerprint]);
+    assert.equal(preview.code, [0, 5, 9].includes(index) ? 2 : 4);
+    assert.ok(!JSON.stringify(preview).includes("confirm"));
+    assert.equal(f.removed, undefined);
+  }
+  const f = fixture(), item = await first(f);
+  f.claimed = () => f.time += 900000;
+  assert.equal((await cleanup(f, apply(item))).status, "blocked");
+  assert.deepEqual(f.writes.map(w => w[0]), ["claim", "blocked"]);
+  assert.equal(f.removed, undefined);
+});
+
+test("A04 D01~D11 D16~D18 E04~E10 전체·단일 점검에서 모든 과거 선점 보호", async () => {
+  for (const state of ["claimed", "deleting", "blocked", "deleted", "verify_delete", "verify_audit", "other", undefined]) {
+    const f = fixture(), item = await first(f), key = item.fingerprint;
+    const prior = { _id: key, environment: "private-env", version: "old", confirm: item.confirm };
+    if (state) prior.state = state;
+    f.claims.set(key, { ...prior });
+    const single = await cleanup(f, ["--target", key]);
+    assert.deepEqual([single.code, single.status, single.reviewable, single.protected], [4, "preview", 0, 1]);
+    for (const entry of [single.items[0], await first(f)]) {
+      assert.equal(entry.status, "existing_run");
+      assert.ok(!("confirm" in entry));
+    }
+    assert.doesNotMatch(JSON.stringify(single), secret);
+    assert.ok(!JSON.stringify(single).includes(item.confirm));
+    assert.equal((await cleanup(f, apply(item))).code, 4);
+    assert.deepEqual(f.claims.get(key), prior);
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.removed, undefined);
+  }
+});
+
+test("D12~D15 G06 이력 확인 실패 시 부분 확인값 미출력", async () => {
+  for (const error of ["missing", "denied", "timeout", undefined, {}]) {
+    const f = fixture();
+    if (error === "missing") f.missing = f.ledger;
+    let reads = 0;
+    f.runs.findOne = (filter, options) => {
+      assert.deepEqual(Object.keys(filter), ["_id"]);
+      assert.deepEqual(options.projection, { _id: 1 });
+      if (++reads < 3) return null;
+      if (typeof error === "string") throw Error("private-" + error);
+      return error;
+    };
+    const r = await plan(f);
+    assert.equal(r.code, 2);
+    assert.equal(r.items, undefined);
+    assert.equal(reads, error === "missing" ? 0 : 3);
+    assert.doesNotMatch(JSON.stringify(r), secret);
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.removed, undefined);
+  }
+});
+
+test("B01~B02 B18~B19 E01~E03 F01~F02 G01~G10 혼합 후보와 단일 승인 순서", async () => {
+  const f = fixture(), initial = await plan(f);
+  for (const [i, state] of ["claimed", "verify_delete"].entries()) {
+    const key = initial.items[i].fingerprint;
+    f.claims.set(key, { _id: key, state });
+  }
+  const r = await plan(f);
+  assert.deepEqual([r.code, r.processed, r.reviewable, r.protected, r.failed], [1, 5, 3, 2, 0]);
+  assert.equal(r.items.filter(i => "confirm" in i).length, 3);
+  assert.ok(r.items.slice(0, 2).every(i => !("confirm" in i)));
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.removed, undefined);
+  const item = r.items[2];
+  f.calls.length = 0;
+  assert.equal((await cleanup(f, apply(item))).code, 0);
+  assert.equal((await cleanup(f, apply(initial.items[2]))).code, 4);
+  assert.equal(f.objects.size, 18);
+  assert.equal(f.removed.length, 1);
+  const doc = f.claims.get(item.fingerprint);
+  assert.ok(doc.deletingAt instanceof Date);
+  assert.deepEqual(f.writes.map(w => w[0]), ["claim", "deleting", "deleted"]);
+  for (const [index, state] of [[1, "claimed"], [2, "deleting"]]) {
+    const [, opts, filter] = f.writes[index];
+    assert.deepEqual(opts, { writeConcern: { w: "majority", wtimeoutMS: 10000 } });
+    assert.deepEqual(filter, { _id: doc._id, runId: doc.runId, policy: doc.policy,
+      version: doc.version, environment: doc.environment, state });
+  }
+  assert.ok(f.calls.indexOf("deleting") < f.calls.lastIndexOf("gallery_items"));
+  assert.ok(f.calls.lastIndexOf("program_audit_events") < f.calls.indexOf("remove"));
+  assert.ok(f.calls.indexOf("remove") < f.calls.indexOf("deleted"));
 });
