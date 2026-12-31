@@ -113,6 +113,11 @@ export function isPublicNewsReservedSlug(value: string): value is PublicNewsRese
   return PUBLIC_NEWS_RESERVED_SLUGS.includes(value as PublicNewsReservedSlug);
 }
 
+export function getNewsRevisionLabel(status: NewsPublicationStatus, approval: NewsApprovalStatus) {
+  if (status === "review") return approval === "approved" ? "재승인 완료" : "재검토 대기";
+  return approval === "rejected" ? "수정용 초안 · 반려" : "수정용 초안";
+}
+
 export function getNewsManagementStatusLabel(status: NewsPublicationStatus): string {
   return { draft: "임시저장", review: "비공개", published: "게시 중", archived: "보관" }[status];
 }

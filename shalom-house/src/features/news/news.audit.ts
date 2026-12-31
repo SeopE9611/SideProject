@@ -17,6 +17,7 @@ export const newsAuditActions = [
   "published",
   "direct_published",
   "unpublished",
+  "revision_started",
   "archived",
   "soft_deleted",
   "restored",
@@ -35,6 +36,8 @@ export const newsAuditChangedFields = [
   "approvalStatus",
   "publishedAt",
   "deletedAt",
+  "requiresReapproval",
+  "revisionPublishedAt",
   "coverImage",
   "attachment",
 ] as const;

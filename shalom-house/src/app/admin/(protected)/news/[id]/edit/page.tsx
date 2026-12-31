@@ -6,6 +6,9 @@ import { notFound, redirect } from "next/navigation";
 
 import { AdminFormPageHeader } from "@/components/admin/admin-form-page-header";
 import { AdminNewsDraftForm } from "@/components/admin/admin-news-draft-form";
+import { withListReturn } from "@/components/admin/with-list-return";
+import { getAdminListReturnHref } from "@/lib/admin-list-return";
+import { normalizeAdminNewsPage } from "@/features/news/news.pagination";
 import { findAdminNewsPostById } from "@/features/news/news.admin-repository";
 import { getNewsPublicationStatusLabel, getNewsManagementStatusLabel } from "@/features/news/news.types";
 
@@ -14,21 +17,25 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default async function AdminNewsEditPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function AdminNewsEditPage({ params, searchParams }: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ returnTo?: string | string[] }>;
+}) {
+  const returnTo = getAdminListReturnHref("/admin/news", (await searchParams).returnTo, normalizeAdminNewsPage);
   const { id } = await params;
   const post = await findAdminNewsPostById(id);
   if (!post) notFound();
   const admin = await getCurrentAdmin();
   if (!admin || !hasAdminPermission(admin, "content.update")) redirect("/admin?forbidden=1");
   const simpleManagement = admin.role === "admin";
-  const editable = !post.bodyDocumentInvalid && (simpleManagement ? post.isAdminEditable : post.isEditable);
+  const editable = !post.bodyDocumentInvalid && post.isEditable;
   const isPendingReview = post.publicationStatus === "review" && post.approvalStatus === "pending";
   const isRejectedDraft = post.publicationStatus === "draft" && post.approvalStatus === "rejected";
 
   return (
     <div className="admin-editor-layout">
       <AdminFormPageHeader
-        backHref={`/admin/news/${post.id}`}
+        backHref={withListReturn(`/admin/news/${post.id}`, returnTo)}
         backLabel="게시물 상세로 돌아가기"
         eyebrow="소식 · 수정"
         title="소식 수정"
@@ -52,12 +59,12 @@ export default async function AdminNewsEditPage({ params }: { params: Promise<{ 
             <>
               <p className="font-semibold">현재 게시 상태에서는 내용을 수정할 수 없습니다.</p>
               <p className="mt-2 text-small text-muted-foreground">
-                현재 게시·승인 상태를 상세 화면에서 확인해 주세요.
+                공개 중인 소식은 먼저 비공개로 전환한 뒤 상세 화면에서 수정용 초안으로 전환해 주세요.
               </p>
             </>
           )}
           <Link
-            href={`/admin/news/${post.id}`}
+            href={withListReturn(`/admin/news/${post.id}`, returnTo)}
             className="mt-4 inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
           >
             게시물 상세 보기
@@ -80,7 +87,7 @@ export default async function AdminNewsEditPage({ params }: { params: Promise<{ 
             <ul className="mt-4 list-disc space-y-2 pl-5 text-small">
               <li>개인정보·민감정보·내부 행정자료 저장 금지</li>
               <li>공개 권한이 확인되지 않은 정보 저장 금지</li>
-              <li>{post.isPubliclyVisible ? "저장하면 공개된 내용에 반영됩니다." : "내용 수정만으로 공개되지 않습니다."}</li>
+              <li>{post.isRevision ? "수정용 초안입니다. 기존 주소는 유지되며 저장 후 재승인을 받아야 공개할 수 있습니다." : "내용 수정만으로 공개되지 않습니다."}</li>
             </ul>
           </aside>
           <section aria-labelledby="admin-news-edit-form-heading">
@@ -88,6 +95,8 @@ export default async function AdminNewsEditPage({ params }: { params: Promise<{ 
               소식 초안 수정
             </h2>
             <AdminNewsDraftForm
+              isRevision={post.isRevision}
+              returnTo={returnTo}
               key={post.updatedAt}
               mode="edit"
               simpleManagement={simpleManagement}

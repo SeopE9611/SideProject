@@ -1,5 +1,7 @@
 "use client";
 
+import { withListReturn } from "@/components/admin/with-list-return";
+
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
@@ -10,6 +12,7 @@ import {
 } from "@/features/news/news.admin-validation";
 
 export type AdminNewsReviewDecisionFormProps = {
+  returnTo?: string;
   postId: string;
   expectedUpdatedAt: string;
 };
@@ -95,7 +98,7 @@ export function AdminNewsReviewDecisionForm(props: AdminNewsReviewDecisionFormPr
             ? `/admin/news/${props.postId}?decision=approved`
             : `/admin/news/${props.postId}?decision=rejected`;
         const redirectTo = responseBody.redirectTo.startsWith("/admin/news/") ? responseBody.redirectTo : fallback;
-        router.push(redirectTo);
+        router.push(withListReturn(redirectTo, props.returnTo));
         router.refresh();
         return;
       }

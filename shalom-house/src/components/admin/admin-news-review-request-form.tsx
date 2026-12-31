@@ -1,5 +1,7 @@
 "use client";
 
+import { withListReturn } from "@/components/admin/with-list-return";
+
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
@@ -9,6 +11,7 @@ import {
 } from "@/features/news/news.admin-validation";
 
 export type AdminNewsReviewRequestFormProps = {
+  returnTo?: string;
   postId: string;
   expectedUpdatedAt: string;
 };
@@ -90,7 +93,7 @@ export function AdminNewsReviewRequestForm(props: AdminNewsReviewRequestFormProp
       const responseBody = await readJsonResponse(response);
       if (response.status === 200 && isRecord(responseBody) && responseBody.ok === true) {
         const fallback = `/admin/news/${props.postId}?reviewRequested=1`;
-        router.push(getSafeRedirect(responseBody) ?? fallback);
+        router.push(withListReturn(getSafeRedirect(responseBody) ?? fallback, props.returnTo));
         router.refresh();
         return;
       }

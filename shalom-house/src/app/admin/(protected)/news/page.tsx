@@ -19,6 +19,7 @@ import {
   getNewsCategoryLabel,
   getNewsPublicationStatusLabel,
   getNewsManagementStatusLabel,
+  getNewsRevisionLabel,
   isNewsApprovalStatus,
   isNewsCategory,
   isNewsPublicationStatus,
@@ -220,7 +221,7 @@ export default async function AdminNewsPage({ searchParams }: { searchParams: Pr
                     <div className="min-w-0">
                       <p className={styles.label}>게시 상태</p>
                       <p className="mt-1 break-words">
-                        <SemanticStatusBadge tone={publicationTone[item.publicationStatus]}>{simpleManagement ? getNewsManagementStatusLabel(item.publicationStatus) : getNewsPublicationStatusLabel(item.publicationStatus)}</SemanticStatusBadge>
+                        <SemanticStatusBadge tone={publicationTone[item.publicationStatus]}>{item.isRevision ? getNewsRevisionLabel(item.publicationStatus, item.approvalStatus) : simpleManagement ? getNewsManagementStatusLabel(item.publicationStatus) : getNewsPublicationStatusLabel(item.publicationStatus)}</SemanticStatusBadge>
                       </p>
                     </div>
                     <div className="min-w-0">

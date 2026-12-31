@@ -1,5 +1,7 @@
 "use client";
 
+import { withListReturn } from "@/components/admin/with-list-return";
+
 import { AdminDraftPdf, draftPdfRecoveryMessage, saveDraftPdf, type DraftPdf, type DraftPdfChange } from "./admin-draft-pdf";
 import { Button } from "@/components/ui/button";
 import { AdminNewsRichEditor } from "./admin-news-rich-editor";
@@ -58,6 +60,8 @@ export type AdminNewsDraftFormProps =
   | {
       mode: "edit";
       simpleManagement?: boolean;
+      returnTo?: string;
+      isRevision?: boolean;
       postId: string;
       expectedUpdatedAt: string;
       pdfEditable?: boolean;
@@ -103,6 +107,7 @@ function getSafeRedirect(value: unknown): string | null {
 }
 
 export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
+  const returnTo = props.mode === "edit" ? props.returnTo : undefined;
   const router = useRouter();
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
   const [fieldErrors, setFieldErrors] = useState<AdminNewsDraftFieldErrors>({});
@@ -169,7 +174,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
             pdfChange, attachment?.label ?? "첨부 PDF", formData.get("draftPdfSafetyConfirmed") === "on");
           const id = responseBody.id;
           const mediaHref = typeof id === "string" && /^[a-f0-9]{24}$/.test(id)
-            ? `/admin/news/${id}#news-media-heading`
+            ? withListReturn(`/admin/news/${id}#news-media-heading`, returnTo)
             : "/admin/news";
           if (error) {
             setPdfRecovery({ href: mediaHref, error });
@@ -183,7 +188,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
         }
         const fallback = props.mode === "create" ? "/admin/news?created=1" : `/admin/news/${props.postId}?updated=1`;
         navigateAfterSave(() => {
-          router.push(getSafeRedirect(responseBody) ?? fallback);
+          router.push(withListReturn(getSafeRedirect(responseBody) ?? fallback, returnTo));
           router.refresh();
         });
         return;
@@ -294,6 +299,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
         <input
           id="admin-news-slug"
           name="slug"
+          readOnly={props.mode === "edit" && props.isRevision}
           type="text"
           required
           defaultValue={props.mode === "edit" ? props.initialValues.slug : ""}
@@ -400,7 +406,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
         <p className="text-small text-muted-foreground">PDF를 첨부하려면 임시저장 후 상세 화면에서 게시해 주세요.</p>
       ) : null}
       </fieldset>
-      <AdminStickyFormActions cancelHref={props.mode === "create" ? "/admin/news" : `/admin/news/${props.postId}`}>
+      <AdminStickyFormActions cancelHref={props.mode === "create" ? "/admin/news" : withListReturn(`/admin/news/${props.postId}`, returnTo)}>
         {/* 암묵적 Enter 제출은 첫 번째 제출 버튼인 임시저장을 사용합니다. */}
         <Button
           type="submit"
