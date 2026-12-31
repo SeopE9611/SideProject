@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import ts from "typescript";
+import * as cleanupLog from "../../src/lib/cleanup-log.mjs";
 
 const root = resolve(import.meta.dirname, "../../src");
 const require = createRequire(import.meta.url);
@@ -27,6 +28,7 @@ const auth = { getCurrentAdmin: async () => run.admin,
   isSameOriginRequest: (request) => request.headers.get("origin") === origin };
 const mocks = {
   "server-only": {},
+  "@/lib/cleanup-log.mjs": cleanupLog,
   "@/lib/mongodb": { getMongoDatabase: async () => database, getMongoClient: async () => client },
   "@/features/admin-auth/admin-auth.service": auth, "./admin-auth.service": auth,
   "@/lib/supabase-admin": { getGalleryPrivateBucketName: () => bucket,
@@ -189,6 +191,43 @@ const silent = (t) => {
   for (const key of ["warn", "error"]) t.mock.method(console, key, (...args) => logs.push(args));
   return logs;
 };
+
+test("대표 이미지 옵션은 손상 문서 ID를 읽어 출력하지 않고 콘솔 실패에도 정상 옵션을 유지한다", async (t) => {
+  reset();
+  const { id } = await create();
+  const now = new Date();
+  const valid = { ...run.documents[0], publicationStatus: "published", approvalStatus: "approved", publishedAt: now, updatedAt: now };
+  const invalid = { ...valid, _id: new ObjectId(), slug: "", title: "합성 비공개 제목", altText: "합성 비공개 설명" };
+  const convert = t.mock.method(invalid._id, "toHexString", () => { throw failure(); });
+  const { publicGalleryFilter } = load(resolve(root, "features/gallery/gallery.mongo-repository"));
+  const calls = [], logs = [];
+  t.mock.method(database, "collection", name => ({
+    find(filter) {
+      assert.equal(name, "gallery_items");
+      assert.deepEqual(filter, publicGalleryFilter(filter.publishedAt.$lte));
+      calls.push("find");
+      return this;
+    },
+    sort(order) { calls.push(order); return this; },
+    limit(size) { calls.push(size); return this; },
+    toArray() { return [invalid, valid]; },
+  }));
+  for (const method of ["log", "warn", "error"]) {
+    t.mock.method(console, method, (...args) => {
+      logs.push([method, ...args]);
+      if (logs.length > 1) throw failure();
+    });
+  }
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await repo.listAdminPublicGalleryCoverOptions(), [{
+      id, slug: draft.slug, title: draft.title, activityDate: draft.activityDate, altText: draft.altText,
+      mediaUrl: `/api/gallery/${draft.slug}/media`,
+    }]);
+    assert.deepEqual(calls.splice(0), ["find", { activityDate: -1, publishedAt: -1, _id: -1 }, 100]);
+  }
+  assert.equal(convert.mock.callCount(), 0);
+  assert.deepEqual(logs, Array(2).fill(["error", "대표 이미지 option 활동사진 검증 실패", { reason: "gallery_cover_document_invalid" }]));
+});
 
 test("T01~02, T36~40 등록 API와 감사, 검토 전환 및 대표 이미지 조회", async () => {
   reset();

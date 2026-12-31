@@ -1,6 +1,7 @@
 import { bodyImageSizes, resolveBodyImageAssets } from "@/features/news/body-image-assets";
 import { newsDocumentToBody, parseNewsBodyDocument, resolveNewsBodyUpdate, sameNewsBodyText, type NewsBodyDocument } from "../news/news.rich-text";
 import { createAdminTitleSearchExpression } from "@/lib/admin-title-search";
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { MongoServerError, ObjectId, type ClientSession, type Db, type Filter, type WithId } from "mongodb";
 
 import type { AdminPrincipal } from "@/features/admin-auth/admin-auth.types";
@@ -433,9 +434,7 @@ export async function findAdminProgramPostById(id: string, now: Date = new Date(
   if (
     !listItem || !isValidActiveProgramDocument(document)
   ) {
-    console.error("관리자 프로그램 상세 문서 검증 실패", {
-      documentId: document._id.toString(),
-    });
+    writeCleanupLog(() => console.error("관리자 프로그램 상세 문서 검증 실패", { reason: "program_detail_document_invalid" }));
     return null;
   }
 
@@ -985,9 +984,7 @@ export async function listAdminProgramPosts(input: {
   const items = documents.flatMap((document) => {
     const item = toAdminProgramListItem(document, now);
     if (!item) {
-      console.error("관리자 프로그램 문서 검증 실패", {
-        documentId: document._id.toString(),
-      });
+      writeCleanupLog(() => console.error("관리자 프로그램 문서 검증 실패", { reason: "program_list_document_invalid" }));
       return [];
     }
     return [item];
