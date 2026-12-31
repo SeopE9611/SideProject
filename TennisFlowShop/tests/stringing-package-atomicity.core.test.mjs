@@ -2325,7 +2325,7 @@ test("오프라인 삭제 경합은 동일·부분 중복 요청 중 하나만 �
   assert.equal(m.data.offline_service_records.length, 3);
 });
 
-// 관리자 상품 GET이 생성한 파이프라인에서 사용한 연산자만 해석하는 합성 모델.
+// 관리자·고객 상품 GET이 생성한 파이프라인에서 사용한 연산자만 해석하는 합성 모델.
 function productExpr(expr, doc, vars = {}) {
   const run = (value) => productExpr(value, doc, vars);
   if (typeof expr === "string" && expr.startsWith("$$")) return vars[expr.slice(2)];
@@ -2350,30 +2350,35 @@ function productExpr(expr, doc, vars = {}) {
     case "$eq": return run(args[0]) === run(args[1]);
     case "$gt": return run(args[0]) > run(args[1]);
     case "$lt": return run(args[0]) < run(args[1]);
+    case "$gte": return run(args[0]) >= run(args[1]);
     case "$lte": return run(args[0]) <= run(args[1]);
     default: assert.fail(op);
   }
 }
 
-function productQuery(docs) {
+const mongoPricing = load("lib/product-pricing.server.ts", { "server-only": {} });
+function productQuery(docs, viewer) {
   function match(doc, filter) {
     return Object.entries(filter).every(([key, value]) => {
       if (key === "$expr") return productExpr(value, doc);
       if (key === "$or") return value.some((part) => match(doc, part));
       if (key === "$and") return value.every((part) => match(doc, part));
+      if (value?.$regex) return new RegExp(value.$regex, value.$options).test(get(doc, key));
+      if (value?.$type === "number") return typeof get(doc, key) === "number" && get(doc, key) >= value.$gte;
       if (typeof value?.test === "function") return value.test(get(doc, key));
       return matches(doc, { [key]: value });
     });
   }
   const collection = {
     countDocuments: (filter) => docs.filter((doc) => match(doc, filter)).length,
-    find(filter, { projection }) {
-      const stages = [{ $match: filter }, { $project: projection }];
+    find(filter, { projection } = {}) {
+      const stages = [{ $match: filter }];
       return {
+        project(fields) { projection = fields; return this; },
         sort($sort) { stages.push({ $sort }); return this; },
         skip($skip) { stages.push({ $skip }); return this; },
         limit($limit) { stages.push({ $limit }); return this; },
-        toArray: () => collection.aggregate(stages).toArray(),
+        toArray: () => collection.aggregate([...stages, { $project: projection }]).toArray(),
       };
     },
     aggregate: (stages) => ({ toArray() {
@@ -2394,18 +2399,32 @@ function productQuery(docs) {
         else if ("$skip" in stage) rows = rows.slice(stage.$skip);
         else if (stage.$limit) rows = rows.slice(0, stage.$limit);
         else if (stage.$project) {
-          for (const doc of rows) for (const key of Object.keys(stage.$project)) delete doc[key];
+          const include = Object.values(stage.$project).includes(1);
+          for (const doc of rows) for (const key of Object.keys(doc)) {
+            if (include ? key !== "_id" && !stage.$project[key] : stage.$project[key] === 0) delete doc[key];
+          }
         } else assert.fail(JSON.stringify(stage));
       }
       return rows;
     } }),
   };
-  const path = "app/api/admin/products/route.ts";
+  const path = viewer ? "app/api/products/route.ts" : "app/api/admin/products/route.ts";
   const { GET } = load(path, stubImports(path, {
+    "@/lib/product-pricing.server": mongoPricing,
     "./revision": load("app/api/admin/products/revision.ts"),
+    "@/app/api/admin/products/route": {},
+    "@/lib/apps-in-toss": { applyAppsInTossCors: response => response },
+    "@/lib/api/perf": { createApiPerfLogger: () => ({
+      measure: (_, work) => typeof work === "function" ? work() : work, log() {},
+    }) },
+    "@/lib/public-visibility": load("lib/public-visibility.ts"),
+    "@/lib/public-visibility-viewer": { getVisibilityViewerFromCookies: () => viewer },
+    "@/lib/benefit-labels": load("lib/benefit-labels.ts"),
+    mongodb: { ObjectId },
     "next/server": { NextResponse: Response },
     "@/lib/admin.guard": { requireAdmin: () => ({ ok: true }) },
-    "@/lib/mongodb": { getDb: () => ({ collection: () => collection }) },
+    "@/lib/mongodb": { getDb: () => ({ collection: () => collection }),
+      default: Promise.resolve({ db: () => ({ collection: () => collection }) }) },
   }));
   return async (query) => {
     const response = await GET(new Request("https://synthetic.invalid/products?" + query));
@@ -2421,6 +2440,116 @@ const listProducts = [
   { _id: "D", price: 18000, inventory: { isSale: true, salePrice: 0 } },
 ];
 const productIds = (result) => result.items.map((item) => item._id).join("");
+
+const catalog = [
+  ["A", 20000, false], ["B", 25000, "true", 15000], ["C", 30000, 1, 22000],
+  ["D", 18000, false], ["E", 40000, true, 12000], ["F", 28000, "false", 10000],
+  ["G", 27000, true, 27000], ["H", 35000, true, 0],
+].map(([_id, price, isSale, salePrice]) => ({
+  _id, name: "String " + _id, price, brand: _id === "C" ? "other" : "brand", material: "poly",
+  ratingCount: _id === "A" ? 2 : 1, ratingAvg: _id === "B" ? 5 : 4,
+  inventory: { isSale, salePrice, isFeatured: _id === "A", isNew: _id === "D" },
+}));
+const catalogIds = result => result.products.map(p => p._id).join("");
+
+test("고객 상품 GET 원본 가격과 상세 구매 단가 및 관리자 표시 일치", async () => {
+  const pricing = load("lib/product-pricing.ts");
+  const imports = { "@/lib/product-pricing": pricing };
+  const { listPrice } = load("app/admin/products/_lib/listPrice.ts", imports);
+  const { buildProductDetailCartItem } = load("app/products/[id]/ProductDetailCartItem.utils.ts", imports);
+  const { products } = await productQuery(catalog, {})("sort=price-low");
+  const expected = [12000, 15000, 18000, 20000, 22000, 27000, 28000, 35000];
+  for (const [i, product] of products.entries()) {
+    const meta = pricing.getProductPriceDisplayMeta(product);
+    const displayPrice = meta.salePrice ?? product.price;
+    const item = buildProductDetailCartItem({ product, displayPrice, quantity: 2 });
+    assert.equal(item.price, expected[i]);
+    assert.equal(item.quantity, 2);
+    assert.equal(listPrice(product).effective, expected[i]);
+    assert.equal(pricing.getEffectiveProductPrice(product), expected[i]);
+  }
+});
+
+test("고객 상품 GET 판매가 정렬과 동일가 페이지 경계", async () => {
+  const query = productQuery(catalog, {});
+  const all = await query("sort=price-low");
+  assert.equal(catalogIds(all), "EBDACGFH");
+  assert.equal(catalogIds(await query("sort=price-high")), "HFGCADBE");
+  assert.equal(catalogIds(await query("")), "HGFEDCBA");
+  assert.equal(catalogIds(await query("sort=reviews-desc")), "ABHGFEDC");
+  assert.equal(all.products[0].price, 40000);
+  assert.equal(all.products[0].inventory.salePrice, 12000);
+  assert.ok(all.products.every(p => !("__listPrice" in p)));
+  assert.equal(all.pagination.limit, 12);
+  assert.equal((await query("limit=200")).pagination.limit, 100);
+  const ties = productQuery(catalog.map(p => ({ _id: p._id, price: 100 })), {});
+  for (const [i, ids] of ["EBD", "ACG", "FH", ""].entries()) {
+    const params = "sort=price-low&limit=3&page=" + (i + 1);
+    const page = await query(params);
+    assert.equal(catalogIds(page), ids);
+    assert.deepEqual(page.pagination, { page: i + 1, limit: 3, total: 8, hasMore: i < 2 });
+    assert.equal(catalogIds(await ties(params)), ["HGF", "EDC", "BA", ""][i]);
+  }
+});
+
+test("고객 상품 GET 할인과 복합 노출·검색 조건", async () => {
+  const query = productQuery(catalog, {});
+  for (const [params, ids] of [
+    ["sale", "EBC"], ["new", "D"], ["featured", "A"], ["sale,new", "EBDC"],
+    ["featured,sale", "EBAC"], ["sale&brand=brand&material=poly", "EB"],
+    ["sale&q=string+b", "B"], ["sale&q=absent", ""], ["all", "EBDACGFH"],
+  ]) {
+    const result = await query("sort=price-low&exposure=" + params);
+    assert.equal(catalogIds(result), ids);
+    assert.equal(result.pagination.total, ids.length);
+  }
+  assert.equal(catalogIds(await query("exposure=sale&sort=price-high")), "CBE");
+});
+
+test("고객 상품 GET 가격 범위 경계와 할인 교집합", async () => {
+  const query = productQuery(catalog, {});
+  for (const [params, ids] of [
+    ["maxPrice=15000", "EB"], ["maxPrice=20000", "EBDA"], ["minPrice=15000&maxPrice=22000", "BDAC"],
+    ["minPrice=22000", "CGFH"], ["minPrice=15000&maxPrice=15000", "B"],
+    ["exposure=sale&maxPrice=20000", "EB"], ["exposure=sale&minPrice=15000", "BC"],
+    ["exposure=sale&minPrice=22001", ""], ["minPrice=20000&maxPrice=10000", ""],
+    ["maxPrice=0", ""], ["minPrice=0", "EBDACGFH"], ["maxPrice=15000&maxPrice=0", "EB"],
+    ["minPrice=bad&maxPrice=Infinity", "EBDACGFH"], ["minPrice=-1&maxPrice=%20", ""],
+    ["minPrice=NaN&maxPrice=", "EBDACGFH"],
+  ]) assert.equal(catalogIds(await query("sort=price-low&" + params)), ids, params);
+});
+
+test("고객 상품 GET 공개 범위와 미리보기·교체서비스·제외 조건", async () => {
+  const id = String(productId);
+  const docs = [
+    { ...catalog[1], mountingFee: 0 }, { ...catalog[2], isVisible: false },
+    { ...catalog[4], isDeleted: true }, { ...catalog[4], _id: id },
+    { ...catalog[4], _id: "X", inventory: { ...catalog[4].inventory, status: "outofstock" } },
+  ];
+  const params = "sort=price-low&exposure=sale&maxPrice=22000&exclude=" + id;
+  for (const viewer of [{}, { isAdmin: false }, { isAdmin: true }]) {
+    const query = productQuery(docs, viewer);
+    const result = await query(params);
+    assert.equal(catalogIds(result), viewer.isAdmin ? "BC" : "B");
+    assert.equal(result.pagination.total, viewer.isAdmin ? 2 : 1);
+    assert.equal(catalogIds(await query("purpose=stringing&sort=price-high")), "B");
+    const preview = await query("preview=1&query=string+b");
+    assert.deepEqual(preview, [{ _id: "B", name: "String B", price: 25000, image: null }]);
+    assert.equal((await query("preview=1")).length, viewer.isAdmin ? 4 : 3);
+  }
+});
+
+test("고객 상품 GET 숫자 문자열 및 무효 할인값을 구분한다", async () => {
+  const docs = [0, -1, 25000, 30000, null, undefined, "bad", NaN, Infinity, true, [500], {}, "", " "]
+    .map((salePrice, i) => ({ _id: String(i), price: 25000, inventory: { isSale: true, salePrice } }));
+  for (const isSale of [false, "false", "1", "0", 0, 2, null, undefined, "TRUE", " true ", [true], {}]) {
+    docs.push({ _id: String(docs.length), price: 25000, inventory: { isSale, salePrice: 100 } });
+  }
+  docs.push({ _id: "S", price: " 25000 ", inventory: { isSale: 1, salePrice: " 15000.5 " } });
+  const query = productQuery(docs, {});
+  assert.equal(catalogIds(await query("exposure=sale&sort=price-low")), "S");
+  assert.equal((await query("sort=price-low&limit=100")).products.length, docs.length);
+});
 
 test("관리자 상품 레거시 할인 필터와 판매가 페이지는 동일한 조건을 사용한다", async () => {
   const query = productQuery([
@@ -2547,6 +2676,7 @@ function adminProductFixture(deny = "", related = {}) {
     mongodb: { ObjectId }, "next/server": { NextResponse: Response },
     "next/cache": { revalidateTag: (tag) => tags.push(tag) },
     "@/lib/product-pricing": load("lib/product-pricing.ts"),
+    "@/lib/product-pricing.server": mongoPricing,
     "./revision": revision, "../revision": revision,
     "@/lib/admin/product-delete-guard.server": deleteGuard,
     "@/lib/admin.guard": { requireAdmin: () => deny.startsWith("auth")

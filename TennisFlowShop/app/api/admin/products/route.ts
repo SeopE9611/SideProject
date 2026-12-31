@@ -1,3 +1,4 @@
+import { effectivePrice, validProductSale } from "@/lib/product-pricing.server";
 import { productRevision } from "./revision";
 import { NextRequest, NextResponse } from "next/server";
 import { Filter, Sort, Document } from "mongodb";
@@ -140,35 +141,6 @@ function toProductListItem(doc: ProductDoc): AdminProductListItemDto {
   };
 }
 
-// 숫자 문자열은 변환하되 불리언·날짜·잘못된 값은 가격으로 사용하지 않는다.
-function listAmount(field: string) {
-  const input = {
-    $cond: [
-      { $eq: [{ $type: field }, "string"] },
-      { $trim: { input: field } },
-      { $cond: [{ $isNumber: field }, field, null] },
-    ],
-  };
-  return {
-    $let: {
-      vars: { n: { $convert: { input, to: "double", onError: 0, onNull: 0 } } },
-      in: { $cond: [{ $and: [{ $gt: ["$$n", 0] }, { $lte: ["$$n", Number.MAX_VALUE] }] }, "$$n", 0] },
-    },
-  };
-}
-
-const amounts = { regular: listAmount("$price"), sale: listAmount("$inventory.salePrice") };
-const validSale = {
-  $and: [
-    { $in: ["$inventory.isSale", [true, "true", 1]] },
-    { $gt: ["$$sale", 0] },
-    { $lt: ["$$sale", "$$regular"] },
-  ],
-};
-const effectivePrice = {
-  $let: { vars: amounts, in: { $cond: [validSale, "$$sale", "$$regular"] } },
-};
-
 function buildFilter(dto: AdminProductsListRequestDto): Filter<Document> {
   const filter: Filter<Document> = { isDeleted: { $ne: true } };
 
@@ -181,7 +153,7 @@ function buildFilter(dto: AdminProductsListRequestDto): Filter<Document> {
   if (dto.material !== "all") filter.material = dto.material;
   if (dto.exposure === "featured") filter["inventory.isFeatured"] = true;
   if (dto.exposure === "new") filter["inventory.isNew"] = true;
-  if (dto.exposure === "sale") filter.$expr = { $let: { vars: amounts, in: validSale } };
+  if (dto.exposure === "sale") filter.$expr = validProductSale;
 
   if (dto.status === "out_of_stock") {
     filter["inventory.stock"] = 0;

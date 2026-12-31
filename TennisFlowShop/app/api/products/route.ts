@@ -1,3 +1,4 @@
+import { effectivePrice, validProductSale } from "@/lib/product-pricing.server";
 import { createApiPerfLogger } from "@/lib/api/perf";
 import { applyAppsInTossCors, createAppsInTossPreflightResponse } from "@/lib/apps-in-toss";
 import { parseBenefitFilters } from "@/lib/benefit-labels";
@@ -210,7 +211,7 @@ export async function GET(req: NextRequest) {
             ],
           };
         }
-        return { "inventory.isSale": true };
+        return { $expr: validProductSale };
       });
       (filter as any).$and = [...(((filter as any).$and as any[]) ?? []), { $or: exposureOr }];
     }
@@ -308,17 +309,13 @@ export async function GET(req: NextRequest) {
     }
 
     // 가격 범위 필터(기존 훅(useInfiniteProducts)에서 이미 사용중인 파라미터를 서버에서 반영)
-    if (minPrice || maxPrice) {
-      const priceFilter: { $gte?: number; $lte?: number } = {};
-      if (minPrice !== null && minPrice !== undefined && minPrice !== "") {
-        const min = Number(minPrice);
-        if (Number.isFinite(min)) priceFilter.$gte = min;
-      }
-      if (maxPrice !== null && maxPrice !== undefined && maxPrice !== "") {
-        const max = Number(maxPrice);
-        if (Number.isFinite(max)) priceFilter.$lte = max;
-      }
-      if (Object.keys(priceFilter).length > 0) filter.price = priceFilter;
+    const min = minPrice ? Number(minPrice) : NaN;
+    const max = maxPrice ? Number(maxPrice) : NaN;
+    const bounds = [];
+    if (Number.isFinite(min)) bounds.push({ $gte: ["$$price", min] });
+    if (Number.isFinite(max)) bounds.push({ $lte: ["$$price", max] });
+    if (bounds.length) {
+      filter.$expr = { $let: { vars: { price: effectivePrice }, in: { $and: bounds } } };
     }
 
     // purpose 필터: 특정 "용도"에 맞는 상품만 노출
@@ -330,11 +327,10 @@ export async function GET(req: NextRequest) {
     const db = client.db();
     const collection = db.collection<ProductDoc>("products");
 
-    let sortObj: { [key: string]: 1 | -1 } = { _id: -1 };
-
-    if (sort === "price-low") sortObj = { price: 1 };
-    else if (sort === "price-high") sortObj = { price: -1 };
-    else if (sort === "reviews-desc") sortObj = { ratingCount: -1, ratingAvg: -1, _id: -1 };
+    const priceSort = sort === "price-low" || sort === "price-high";
+    const sortObj: Record<string, 1 | -1> = sort === "reviews-desc"
+      ? { ratingCount: -1, ratingAvg: -1, _id: -1 }
+      : { _id: -1 };
 
     const idFilter =
       exclude && ObjectId.isValid(exclude) ? { _id: { $ne: new ObjectId(exclude) } } : {};
@@ -344,13 +340,16 @@ export async function GET(req: NextRequest) {
       Promise.all([
         perf.measure("products.count", () => collection.countDocuments(composed)),
         perf.measure("products.find", () =>
-          collection
-            .find(composed)
-            .project(productListProjection)
-            .sort(sortObj)
-            .skip(skip)
-            .limit(limit)
-            .toArray(),
+          priceSort
+            ? collection.aggregate([
+                { $match: composed },
+                { $addFields: { __listPrice: effectivePrice } },
+                { $sort: { __listPrice: sort === "price-low" ? 1 : -1, _id: -1 } },
+                { $skip: skip },
+                { $limit: limit },
+                { $project: productListProjection },
+              ]).toArray()
+            : collection.find(composed).project(productListProjection).sort(sortObj).skip(skip).limit(limit).toArray(),
         ),
       ]),
     );

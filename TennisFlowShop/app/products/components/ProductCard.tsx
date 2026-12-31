@@ -164,12 +164,10 @@ const ProductCard = React.memo(
 
     const inventory = product.inventory;
     const regularPrice = Number(product.price ?? 0);
-    const salePrice = Number(inventory?.salePrice ?? 0);
-    const isSale =
-      (inventory?.isSale === true || inventory?.isSale === "true" || inventory?.isSale === 1) &&
-      salePrice > 0 &&
-      salePrice < regularPrice;
-    const displayPrice = isSale ? salePrice : regularPrice;
+    const priceMeta = getProductPriceDisplayMeta(product);
+    const { salePrice, discountRate } = priceMeta;
+    const isSale = salePrice !== undefined;
+    const displayPrice = salePrice ?? regularPrice;
     const stockRaw = typeof inventory?.stock === "number" ? inventory.stock : null;
     const isSoldOut = isStringProductSoldOut(product);
     const stockForItem = typeof stockRaw === "number" ? stockRaw : undefined;
@@ -190,7 +188,7 @@ const ProductCard = React.memo(
           inventory?.isFeatured === 1,
         isSale,
         isSoldOut,
-        discountRate: isSale ? ((regularPrice - salePrice) / regularPrice) * 100 : undefined,
+        discountRate,
       },
       "image",
       { ensureNew: ensureNewBadge, excludeKinds: ["sale"] },
@@ -226,7 +224,7 @@ const ProductCard = React.memo(
         id: String(product._id),
         name: product.name,
         price: displayPrice,
-        ...getProductPriceDisplayMeta(product),
+        ...priceMeta,
         quantity: 1,
         image,
         stock: stockForItem,
