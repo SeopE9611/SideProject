@@ -16,8 +16,21 @@ const formats = [
   ]),
 ].map(([kind, bucket, pattern]) => ({ kind, bucket, pattern: new RegExp("^" + root + "/" + pattern + "$") }));
 
-function requireValid(ok) {
-  if (!ok) throw new Error("점검 데이터 또는 조회 범위를 확인할 수 없습니다.");
+class CheckError extends Error {}
+async function readSafely(read) {
+  try {
+    return await read();
+  } catch {
+    throw new CheckError("조회 실패");
+  }
+}
+function requireValid(ok, reason = "데이터 또는 조회 범위 확인 필요") {
+  if (!ok) throw new CheckError(reason);
+}
+function validateBuckets(buckets) {
+  requireValid([buckets.images, buckets.documents].every(name =>
+    typeof name === "string" && name.length && name.trim() === name && !name.includes("/")) &&
+    buckets.images !== buckets.documents, "버킷 설정 확인 필요");
 }
 function oid(value) {
   const key = String(value);
@@ -38,7 +51,7 @@ function references(data, buckets, now) {
       path.split("/")[2] === owner && file.bucket === buckets[format.bucket]);
     const key = keyOf(file.bucket, path);
     requireValid(!refs.has(key));
-    refs.set(key, { status, kind, size: file.byteSize });
+    refs.set(key, { status, kind, size: file.byteSize, role: format.bucket });
   }
 
   for (const collection of collections) {
@@ -76,7 +89,7 @@ function references(data, buckets, now) {
           if (attached) requireValid(asset.expiresAt === null);
           else {
             requireValid(["ready", "uploading", "discarded"].includes(asset.state) && date(asset.expiresAt));
-            state = asset.expiresAt <= now ? "expired" : "waiting";
+            if (status !== "trash") state = asset.expiresAt <= now ? "expired" : "waiting";
           }
           add(domain + "Image", owner, {
             bucket: asset.bucket, objectPath: [root, domain, owner, "body-images", image + ".webp"].join("/"),
@@ -91,18 +104,20 @@ function references(data, buckets, now) {
 }
 
 export async function inventory(storage, buckets) {
+  validateBuckets(buckets);
   const objects = new Map();
-  for (const bucket of Object.values(buckets)) {
-    const info = await storage.getBucket(bucket);
-    requireValid(!info.error && info.data?.public === false && info.data.id === bucket);
+  for (const bucket of [buckets.images, buckets.documents]) {
+    const info = await readSafely(() => storage.getBucket(bucket));
+    requireValid(!info.error && info.data?.public === false && info.data.id === bucket &&
+      (info.data.name === undefined || info.data.name === bucket), "비공개 버킷 조회 확인 필요");
     const pending = [root];
     while (pending.length) {
       const prefix = pending.pop();
       const seen = new Set();
       for (let offset = 0; ; ) {
-        const { data, error } = await storage.from(bucket).list(prefix, {
+        const { data, error } = await readSafely(() => storage.from(bucket).list(prefix, {
           limit: 100, offset, sortBy: { column: "name", order: "asc" },
-        });
+        }));
         requireValid(!error && Array.isArray(data));
         if (!data.length) break;
         for (const row of data) {
@@ -114,7 +129,8 @@ export async function inventory(storage, buckets) {
             requireValid(path.split("/").length <= 5);
             pending.push(path);
           } else {
-            requireValid(row.id && Number.isSafeInteger(row.metadata?.size) && row.metadata.size >= 0);
+            requireValid(typeof row.id === "string" && row.id.trim() &&
+              Number.isSafeInteger(row.metadata?.size) && row.metadata.size >= 0);
             objects.set(keyOf(bucket, path), { path, bucket, size: row.metadata.size, version: [row.id, row.updated_at] });
           }
         }
@@ -144,9 +160,32 @@ async function readDocuments(db) {
 }
 
 export function compare(data, objects, buckets, now) {
-  const refs = references(data, buckets, now);
+  validateBuckets(buckets);
   requireValid(date(now));
-  if (objects.size) requireValid([...refs.keys()].some(key => objects.has(key)));
+  const refs = references(data, buckets, now);
+  const summary = () => ({ objects: 0, references: 0, matched: 0, unreferenced: 0, missing: 0, status: "unused" });
+  const byBucket = { images: summary(), documents: summary() };
+  const stats = new Map([[buckets.images, byBucket.images], [buckets.documents, byBucket.documents]]);
+  for (const [key, object] of objects) {
+    requireValid(stats.has(object.bucket) && typeof object.path === "string" &&
+      object.path.startsWith(root + "/") && key === keyOf(object.bucket, object.path) &&
+      Number.isSafeInteger(object.size) && object.size >= 0);
+    stats.get(object.bucket).objects++;
+  }
+  for (const [key, ref] of refs) {
+    const bucket = byBucket[ref.role];
+    bucket.references++;
+    if (objects.has(key)) bucket.matched++;
+    else bucket.missing++;
+  }
+  requireValid(objects.size || refs.size, "전체 대상 비어 있음");
+  for (const bucket of stats.values()) {
+    if (!bucket.objects && !bucket.references) continue;
+    requireValid(bucket.objects, "버킷 참조 객체 전체 누락");
+    requireValid(bucket.references, "버킷 참조 없음");
+    requireValid(bucket.matched, "버킷 공통 참조 없음");
+    bucket.status = "matched";
+  }
   const counts = {};
   const findings = [];
   function record(key, kind, status, size) {
@@ -163,49 +202,51 @@ export function compare(data, objects, buckets, now) {
   for (const [key, object] of objects) {
     if (refs.has(key)) continue;
     const format = formats.find(f => f.pattern.test(object.path) && buckets[f.bucket] === object.bucket);
+    if (format) stats.get(object.bucket).unreferenced++;
     record(key, format?.kind ?? "unknown", format ? "unreferenced" : "unknown", object.size);
   }
-  return { checkedAt: now.toISOString(), objects: objects.size, references: refs.size, counts, findings };
+  return { checkedAt: now.toISOString(), objects: objects.size, references: refs.size, counts, findings, byBucket };
 }
 
 export async function inspect(db, storage, buckets, now = new Date()) {
-  requireValid(buckets.images && buckets.documents && buckets.images !== buckets.documents);
-  const before = await readDocuments(db);
+  validateBuckets(buckets);
+  const before = await readSafely(() => readDocuments(db));
   const objects = await inventory(storage, buckets);
   const again = await inventory(storage, buckets);
-  const after = await readDocuments(db);
+  const after = await readSafely(() => readDocuments(db));
   requireValid(JSON.stringify(before) === JSON.stringify(after) &&
-    JSON.stringify([...objects]) === JSON.stringify([...again]));
+    JSON.stringify([...objects]) === JSON.stringify([...again]), "조회 중 변경 감지");
   return compare(after, objects, buckets, now);
 }
 
 async function main() {
-  requireValid(process.argv.length === 3 && process.argv[2] === "--check");
+  requireValid(process.argv.length === 3 && process.argv[2] === "--check", "--check 인수 확인 필요");
   const env = process.env;
   const uri = env.SHALOM_MONGODB_URI;
   const url = env.SHALOM_SUPABASE_URL;
   const secret = env.SHALOM_SUPABASE_SECRET_KEY ?? env.SHALOM_SUPABASE_SERVICE_ROLE_KEY;
-  requireValid(uri && url && secret && new URL(url).protocol === "https:");
+  requireValid(uri && url && secret && new URL(url).protocol === "https:", "환경 설정 확인 필요");
   const { MongoClient } = await import("mongodb");
   const { createClient } = await import("@supabase/supabase-js");
   const client = new MongoClient(uri, { readPreference: "primary", serverSelectionTimeoutMS: 10000 });
+  let report;
   try {
     const db = client.db(env.SHALOM_MONGODB_DB || "shalom_house");
     const { storage } = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
-    const report = await inspect(db, storage, {
+    report = await inspect(db, storage, {
       images: env.SHALOM_SUPABASE_GALLERY_PRIVATE_BUCKET,
       documents: env.SHALOM_SUPABASE_DOCUMENTS_PRIVATE_BUCKET,
     });
-    console.log(JSON.stringify(report, null, 2));
-    process.exitCode = report.findings.length ? 1 : 0;
   } finally {
     await client.close();
   }
+  console.log(JSON.stringify(report, null, 2));
+  process.exitCode = report.findings.length ? 1 : 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(() => {
-    console.error("판정 보류 — --check 인수, 환경 설정, 읽기 권한, 참조 형식과 조회 중 변경 여부를 확인하세요.");
+  main().catch(error => {
+    console.error("판정 보류 —", error instanceof CheckError ? error.message : "환경 설정 또는 조회 실패");
     process.exitCode = 2;
   });
 }
