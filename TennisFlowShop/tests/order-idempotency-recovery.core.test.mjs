@@ -269,7 +269,10 @@ test("NICE 승인 금액을 저장해 재진입을 복구하고 충돌·처리 �
           niceOrderId: "fixture", amount: 15000, status: "ready",
           nicePrepared: { orderId: "fixture", clientId: "contract-client" },
           expiresAt: new Date(Date.now() + 60_000),
-          racketPayload: { racketId: productId, items: body.items, shippingInfo: body.shippingInfo },
+          ...(path ? { racketPayload: { racketId: productId, items: body.items, shippingInfo: body.shippingInfo } } : {
+            checkoutPayload: body, guardedProductIds: [new ObjectId(productId)],
+            nicePurchaseIntent: { scope: "fixture", revision: "revision" },
+          }),
         };
         const col = {
           findOne: async () => ({ ...session }),
@@ -290,9 +293,51 @@ test("NICE 승인 금액을 저장해 재진입을 복구하고 충돌·처리 �
             return { matchedCount: 1, modifiedCount: 1 };
           },
         }) };
+        let cancels = 0;
         let approvals = 0;
         let creates = 0;
+        const checkout = {};
+        if (!path) {
+          const sessions = { tossPaymentSessions: () => col };
+          const tx = { withTransaction: fn => fn(), endSession: async () => {} };
+          db.client = { startSession: () => tx };
+          const product = { _id: new ObjectId(productId), paymentGuardRevision: 0 };
+          const orders = db.collection;
+          db.collection = name => name === "products" ? {
+            findOne: async filter => product._id.equals(filter._id) ? product : null,
+            updateOne: async (filter, update, options) => {
+              assert.equal(options.session, tx);
+              assert.ok(product._id.equals(filter._id));
+              product.paymentGuardRevision += update.$inc.paymentGuardRevision;
+              return { acknowledged: true, modifiedCount: 1 };
+            },
+          } : orders(name);
+          col.findOneAndUpdate = async (filter, { $set }, options) => {
+            assert.equal(options.session, tx);
+            if (!session._id.equals(filter._id) || session.status !== "ready" || filter.status !== session.status ||
+                session.paymentKey || session.expiresAt <= filter.expiresAt.$gt) return null;
+            return { ...Object.assign(session, $set) };
+          };
+          let claimed = false;
+          const intent = { claimNicePurchase: async (_, row, tid, transaction) => {
+            if (claimed || transaction !== tx || row.status !== "processing" || row.paymentKey !== tid ||
+                !row._id.equals(session._id) || product.paymentGuardRevision !== 1) return false;
+            claimed = true;
+            return true;
+          } };
+          checkout["@/lib/payments/nice/product-approval"] = compileTsModule("lib/payments/nice/product-approval.ts", {
+            "./purchase-intent": intent,
+            "./product-prepare": compileTsModule("lib/payments/nice/product-prepare.ts", {
+              "./purchase-intent": intent, "@/lib/payments/toss/session": sessions,
+            }),
+            "@/lib/payments/toss/session": sessions,
+            "@/lib/public-visibility": compileTsModule("lib/public-visibility.ts"),
+            "@/lib/public-visibility-viewer": {},
+            "@/app/features/rentals/api/rental-stringing-options": {},
+          });
+        }
         const { GET } = compileTsModule(`app/api/payments/nice/${path}return/route.ts`, {
+          ...checkout,
           [`@/${recoveryPath.slice(0, -3)}`]: recovery,
           [`@/${returnPath}`]: returns,
           "@/lib/payments/nice/cancel-events": compileTsModule("lib/payments/nice/cancel-events.ts", {
@@ -319,7 +364,7 @@ test("NICE 승인 금액을 저장해 재진입을 복구하고 충돌·처리 �
               approvals++;
               return { resultCode: "0000", tid: "fixture-tid", orderId: "fixture", amount: "15000" };
             },
-            cancelNicePaymentByTid: () => assert.fail("PG 자동 취소"),
+            cancelNicePaymentByTid: () => { cancels++; assert.fail("PG 자동 취소"); },
             summarizeNiceCardRaw: () => ({}),
             extractNiceCardInfo: () => null,
             extractNiceEasyPayProvider: () => null,
@@ -334,6 +379,7 @@ test("NICE 승인 금액을 저장해 재진입을 복구하고 충돌·처리 �
           orderId: "fixture", amount: "15000", authToken: "contract-token", signature: "contract-signature",
         })));
         const first = await callback();
+        assert.equal(session.paymentKey, "fixture-tid");
         if (status === 201) {
           assert.equal(order.paymentInfo.rawSummary.totalAmount, 15000);
           assert.equal(order.paymentInfo.niceSync.source, "existing");
@@ -342,16 +388,19 @@ test("NICE 승인 금액을 저장해 재진입을 복구하고 충돌·처리 �
             assert.equal(new URL(response.headers.get("location")).searchParams.get("orderId"), String(order._id));
             assert.match(response.headers.get("set-cookie"), /orderAccessToken=/);
           }
+          assert.equal(cancels, 0);
           assert.equal(approvals, 1);
           assert.equal(creates, 1);
           continue;
         }
         assert.equal(new URL(first.headers.get("location")).searchParams.get("code"), "NICE_PAYMENT_STATE_CONFLICT");
+        assert.equal(first.headers.get("set-cookie"), null);
         const retry = await callback();
         assert.equal(new URL(retry.headers.get("location")).searchParams.get("code"), "NICE_PAYMENT_STATE_CONFLICT");
         assert.equal(retry.headers.get("set-cookie"), null);
         assert.equal(session.niceApprovalEvidence.resultCode, "0000");
         assert.equal(session.status, "processing");
+        assert.equal(cancels, 0);
         assert.equal(approvals, 1);
         assert.equal(creates, 1);
       }

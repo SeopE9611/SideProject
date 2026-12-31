@@ -32,6 +32,14 @@ const preparation = compileTsModule("lib/payments/nice/product-prepare.ts", {
   "@/lib/payments/toss/session": { tossPaymentSessions: db => db.collection("toss_payment_sessions") },
 });
 
+const approval = compileTsModule("lib/payments/nice/product-approval.ts", {
+  "./purchase-intent": intent, "./product-prepare": preparation,
+  "@/lib/payments/toss/session": { tossPaymentSessions: db => db.collection("toss_payment_sessions") },
+  "@/lib/public-visibility": compileTsModule("lib/public-visibility.ts"),
+  "@/lib/public-visibility-viewer": { getVisibilityViewerFromUserId: async () => ({ isAdmin: false }) },
+  "@/app/features/rentals/api/rental-stringing-options": compileTsModule("app/features/rentals/api/rental-stringing-options.ts"),
+});
+
 function fixture() {
   const rows = new Map();
   let loseClaim = false;
@@ -42,6 +50,13 @@ function fixture() {
   function match(row, filter) {
     return row && Object.entries(filter).every(([path, expected]) => {
       const actual = path.split(".").reduce((value, field) => value?.[field], row);
+      if (path === "$expr") {
+        assert.deepEqual(expected, { $gt: ["$expiresAt", "$$NOW"] });
+        return row.expiresAt > new Date();
+      }
+      if (expected === null) return actual == null;
+      if (expected?.$gt) return actual > expected.$gt;
+      if (expected?.$lte) return actual <= expected.$lte;
       if (expected && typeof expected === "object" && "$exists" in expected) {
         return (actual !== undefined) === expected.$exists;
       }
@@ -480,7 +495,7 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
         },
         findOne: async (filter) => [...sessions.values()].find((row) => match(row, filter)) ?? null,
         findOneAndUpdate: async (filter, { $set }) => {
-          const row = [...sessions.values()].find((item) => filter._id.equals(item._id) && item.status === filter.status);
+          const row = [...sessions.values()].find((item) => match(item, filter));
           if (!row) return null;
           Object.assign(row, $set);
           return { ...row };
@@ -523,6 +538,7 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
         "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => col },
         "@/lib/payments/nice/purchase-intent": intent,
         "@/lib/payments/nice/product-prepare": preparation,
+        "@/lib/payments/nice/product-approval": approval,
         "@/lib/payments/nice/cancel-events": cancelEvents,
         "@/lib/payments/nice/server": {
           createNiceOrderId: () => new ObjectId().toHexString(), buildNiceOrderName: () => "테스트 상품",
@@ -922,6 +938,7 @@ test("대여·패키지 Prepare와 Return에서 주문 및 이용권을 한 번 
         "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => extra.toss_payment_sessions },
         "@/lib/payments/nice/purchase-intent": intent,
         "@/lib/payments/nice/product-prepare": preparation,
+        "@/lib/payments/nice/product-approval": approval,
         "@/lib/payments/nice/session-evidence": evidence,
         "@/lib/payments/nice/cancel-events": cancelEvents,
         "@/lib/payments/nice/stringing-attempt": signing,

@@ -281,11 +281,11 @@ function sessionTerms(session: TossPaymentSession) {
   return { _id: scope, revision, amount, fingerprint: fingerprint(flowType, session.userId, amount, payload) };
 }
 
-export async function claimNicePurchase(db: Db, session: TossPaymentSession, tid: string) {
+export async function claimNicePurchase(db: Db, session: TossPaymentSession, tid: string, transaction?: ClientSession) {
   const terms = sessionTerms(session);
   if (!terms || !session._id || !session.niceOrderId || session.provider !== "nicepay") return false;
   const result = await slots(db).updateOne({ ...terms, state: "ready" },
-    { $set: { state: "claimed", claim: { sessionId: session._id, orderId: session.niceOrderId, tid } } }, { writeConcern });
+    { $set: { state: "claimed", claim: { sessionId: session._id, orderId: session.niceOrderId, tid } } }, transaction ? { session: transaction } : { writeConcern });
   return result.acknowledged && result.matchedCount === 1;
 }
 

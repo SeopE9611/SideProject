@@ -1,7 +1,7 @@
 import "server-only";
 
 import { cookies } from "next/headers";
-import { ObjectId, type Db } from "mongodb";
+import { ObjectId, type ClientSession, type Db } from "mongodb";
 
 import { verifyAccessToken } from "@/lib/auth.utils";
 import { isAdminRole } from "@/lib/admin/roles";
@@ -27,6 +27,7 @@ export async function getVisibilityViewerFromCookies(): Promise<VisibilityViewer
 export async function getVisibilityViewerFromUserId(
   db: Db,
   userId?: string | null,
+  session?: ClientSession,
 ): Promise<VisibilityViewer> {
   if (!userId || !ObjectId.isValid(userId)) {
     return { isAdmin: false };
@@ -34,7 +35,7 @@ export async function getVisibilityViewerFromUserId(
 
   const user = await db
     .collection("users")
-    .findOne({ _id: new ObjectId(userId) }, { projection: { role: 1 } });
+    .findOne({ _id: new ObjectId(userId) }, { session, projection: { role: 1 } });
 
   return {
     isAdmin: isAdminRole(String(user?.role ?? "")),

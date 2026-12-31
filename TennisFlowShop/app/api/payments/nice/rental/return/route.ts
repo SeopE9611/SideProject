@@ -1,9 +1,9 @@
-import { rentalStringingOptionError, rentalStringingOptionProjection, type RentalStringStock } from "@/app/features/rentals/api/rental-stringing-options";
-import { productVisibilityFilterFor } from "@/lib/public-visibility";
+import { getVisibilityViewerFromUserId } from "@/lib/public-visibility-viewer";
+import { approvalWindow, claimProductApproval, closeUnclaimed } from "@/lib/payments/nice/product-approval";
 import { cookies } from "next/headers";
 import { verifyAccessToken } from "@/lib/auth.utils";
 import type { TossPaymentSession } from "@/lib/payments/toss/session";
-import { claimNicePurchase, completeNicePurchase, releaseDeclinedNicePurchase, verifiedNiceServiceOrder } from "@/lib/payments/nice/purchase-intent";
+import { completeNicePurchase, releaseDeclinedNicePurchase, verifiedNiceServiceOrder } from "@/lib/payments/nice/purchase-intent";
 import { matchesNiceOrderApproval, niceOrderReturnProof } from "@/lib/payments/nice/order-return-recovery";
 import { verifiedStringingNiceResult, verifyStringingNiceSignature } from "@/lib/payments/nice/stringing-attempt";
 import { niceSessionApprovalEvidence } from "@/lib/payments/nice/session-evidence";
@@ -13,7 +13,6 @@ import {
 } from "@/app/features/rentals/api/create-rental-order-core";
 import { hasGuestRentalCookieAccess, setGuestRentalAccessCookie } from "@/lib/auth/guest-resource-access.server";
 import clientPromise from "@/lib/mongodb";
-import { getVisibilityViewerFromUserId } from "@/lib/public-visibility-viewer";
 import {
   approveNicePaymentByTid,
   extractNiceCardInfo,
@@ -22,7 +21,6 @@ import {
 import {
   ensureTossPaymentSessionIndexes,
   tossPaymentSessions,
-  type TossPaymentFailureStage,
 } from "@/lib/payments/toss/session";
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
@@ -105,7 +103,6 @@ export async function POST(req: Request) {
   try {
     const raw = await parseRequestPayload(req);
     const authResultCode = pick(raw, "authResultCode", "AuthResultCode");
-    const authResultMsg = pick(raw, "authResultMsg", "AuthResultMsg");
     const tid = pick(raw, "tid", "TID", "TxTid");
     const clientId = pick(raw, "clientId", "ClientId", "CID");
     const orderId = pick(raw, "orderId", "OrderId", "MOID", "Moid");
@@ -210,7 +207,6 @@ export async function POST(req: Request) {
     }
 
     if (session.status === "ready" && (session.paymentKey || session.niceApprovalEvidence?.resultCode === "0000")) return checkPayment();
-    const now = new Date();
     if (session.status === "processing") {
       if (session.nicePurchaseIntent && session.niceApprovalEvidence?.resultCode === "0000") {
         return completedRental(session).catch(checkPayment);
@@ -249,54 +245,20 @@ export async function POST(req: Request) {
       );
     }
 
-    if (session.expiresAt && session.expiresAt.getTime() < now.getTime()) {
-      await col.updateOne(
-        { _id: session._id, status: "ready" },
-        {
-          $set: {
-            status: "failed",
-            failureStage: "session_expired_before_confirm",
-            failureCode: "SESSION_EXPIRED",
-            failureMessage: "결제 세션 유효시간이 만료되었습니다.",
-            updatedAt: now,
-          },
-        },
-      );
-      return redirect303(
-        req,
-        toFailUrl("SESSION_EXPIRED", "결제 세션 유효시간이 만료되었습니다.", failOptions),
-      );
-    }
-
-    if (session.status !== "ready") {
-      return redirect303(
-        req,
-        toFailUrl(
-          "INVALID_PAYMENT_SESSION_STATUS",
-          "이미 처리 중이거나 처리 완료된 결제 세션입니다.",
-          failOptions,
-        ),
-      );
-    }
-
-    const claimedSession = await col.findOneAndUpdate(
-      {
-        _id: session._id,
-        status: "ready",
-      },
-      {
-        $set: {
-          status: "processing",
-          processingStartedAt: now,
-          updatedAt: now,
-        },
-      },
-      { returnDocument: "after" },
-    );
-
-    if (!claimedSession) {
-      const latest = await col.findOne({ niceOrderId: orderId });
-
+    const expired = () => redirect303(req, toFailUrl("SESSION_EXPIRED", "결제 세션 유효시간이 만료되었습니다.", failOptions));
+    const recoverClaim = async (reason = "conflict") => {
+      const latest = await col.findOne({ niceOrderId: orderId }).catch(() => null);
+      if (!latest) return checkPayment();
+      if (latest.status === "ready") {
+        if (approvalWindow(latest) === "expired" && await closeUnclaimed(db, latest, true)) return expired();
+        if (reason === "database") return redirect303(req, toFailUrl(
+          "PAYMENT_PROCESSING_FAILED", "일시적인 처리 오류입니다. 중복 결제하지 말고 결제 내역을 확인해 주세요.", failOptions,
+        ));
+        if (reason === "product") return redirect303(req, toFailUrl(
+          "PAYMENT_PROCESSING_FAILED", "상품 판매 상태와 선택 옵션을 확인해 주세요. 중복 결제하지 마세요.", failOptions,
+        ));
+        return checkPayment();
+      }
       if (latest?.status === "approved" && latest.mongoOrderId) {
         return completedRental(latest).catch(checkPayment);
       }
@@ -325,100 +287,38 @@ export async function POST(req: Request) {
           failOptions,
         ),
       );
-    }
-
-    session = claimedSession;
-
-    const markFailure = async (
-      stage: TossPaymentFailureStage,
-      code: string,
-      message: string,
-      includeApproveRaw?: Record<string, string>,
-    ) => {
-      await col.updateOne(
-        { _id: session._id },
-        {
-          $set: {
-            status: "failed",
-            failureStage: stage,
-            failureCode: code,
-            failureMessage: message,
-            ...(includeApproveRaw ? { niceApprovalEvidence: niceSessionApprovalEvidence(includeApproveRaw) } : {}),
-            updatedAt: new Date(),
-          },
-        },
-      );
     };
 
-    if (authResultCode !== "0000") {
-      await markFailure("verify_auth", "AUTH_FAILED", authResultMsg || "인증 결제에 실패했습니다.");
-      return redirect303(
-        req,
-        toFailUrl("AUTH_FAILED", authResultMsg || "인증 결제에 실패했습니다.", failOptions),
-      );
+    if (session.status !== "ready" || session.provider !== "nicepay" || approvalWindow(session) === "invalid") {
+      return checkPayment();
     }
-
-    const prepared = session.nicePrepared || { clientId: "", orderId: "" };
-    if (
-      !tid ||
-      !authToken ||
-      !signature ||
-      !clientId ||
-      !prepared.clientId ||
-      clientId !== prepared.clientId
-    ) {
-      await markFailure("verify_auth", "AUTH_FAILED", "인증 응답 필수값 검증에 실패했습니다.");
-      return redirect303(
-        req,
-        toFailUrl("AUTH_FAILED", "인증 응답 필수값 검증에 실패했습니다.", failOptions),
-      );
-    }
-
-    if (
-      !Number.isFinite(amount) ||
-      amount <= 0 ||
-      session.amount !== amount ||
-      prepared.orderId !== orderId
-    ) {
-      await markFailure("verify_auth", "AMOUNT_MISMATCH", "결제 금액 검증에 실패했습니다.");
-      return redirect303(
-        req,
-        toFailUrl("AMOUNT_MISMATCH", "결제 금액 검증에 실패했습니다.", failOptions),
-      );
+    if (approvalWindow(session) === "expired") {
+      if (await closeUnclaimed(db, session, true)) return expired();
+      return await recoverClaim();
     }
 
     const { clientKey, secretKey } = getApproveCredentials();
     const approveApiBase = getApproveApiBase();
     if (!clientKey || !secretKey || (session.userId !== null && !ObjectId.isValid(session.userId))) {
-      await markFailure("approve_payment", "APPROVE_FAILED", "결제 승인 설정이 올바르지 않습니다.");
-      return redirect303(
-        req,
-        toFailUrl("APPROVE_FAILED", "결제 승인 설정이 올바르지 않습니다.", failOptions),
-      );
+      return checkPayment();
     }
-
-    if (clientId !== clientKey || !returnProof ||
-      !verifyStringingNiceSignature(signature, authToken + clientId + String(amount) + secretKey)) return checkPayment();
-    const rentalPayload = session.rentalPayload as RentalCreatePayload | undefined;
-    const stringing = rentalPayload?.stringing;
-    if (!rentalPayload?.racketId || !rentalPayload.days) return checkPayment();
-    if (stringing?.requested) {
-      if (!stringing.stringId || !ObjectId.isValid(stringing.stringId)) return checkPayment();
-      const viewer = session.userId ? await getVisibilityViewerFromUserId(db, session.userId) : { isAdmin: false };
-      const product = await db.collection<RentalStringStock>("products").findOne(
-        { _id: new ObjectId(stringing.stringId), ...productVisibilityFilterFor(viewer) },
-        { projection: rentalStringingOptionProjection },
-      );
-      if (!product || rentalStringingOptionError(product, stringing)) return checkPayment();
+    const authenticated = !!tid && !!returnProof && !!authToken && !!signature &&
+      clientId === clientKey && clientId === session.nicePrepared?.clientId &&
+      session.nicePrepared?.orderId === orderId && Number.isFinite(amount) && amount > 0 && amount === session.amount &&
+      verifyStringingNiceSignature(signature, authToken + clientId + String(amount) + secretKey);
+    if (authResultCode !== "0000") {
+      // 서명 없는 결제창 종료도 안내하되 정상 ready를 변경하지 않는다.
+      if (authenticated && authResultCode && !await closeUnclaimed(db, session, false)) return await recoverClaim();
+      return redirect303(req, toFailUrl("AUTH_FAILED", "결제 인증이 완료되지 않았습니다.", failOptions));
     }
-    if (!await claimNicePurchase(db, session, tid).catch(() => false)) return checkPayment();
-
-    const approvalClaim = await col.updateOne(
-      { _id: session._id, status: "processing", paymentKey: { $exists: false } },
-      { $set: { paymentKey: tid, updatedAt: new Date() } },
-      { writeConcern: { w: "majority" } },
-    );
-    if (!approvalClaim.acknowledged || approvalClaim.matchedCount !== 1) return checkPayment();
+    if (!authenticated || !returnProof) {
+      if (session.amount !== amount) return redirect303(req, toFailUrl("AMOUNT_MISMATCH", "결제 금액 검증에 실패했습니다.", failOptions));
+      return checkPayment();
+    }
+    const claim = await claimProductApproval(db, session, tid);
+    if (claim.kind !== "claimed") return await recoverClaim(claim.kind);
+    session = claim.payment;
+    const rentalPayload = session.rentalPayload as RentalCreatePayload;
     let approvedRaw: Record<string, string>;
     try {
       approvedRaw = await approveNicePaymentByTid({
@@ -528,10 +428,10 @@ export async function POST(req: Request) {
       return checkPayment();
     }
 
-  } catch (error: any) {
+  } catch {
     return redirect303(
       req,
-      toFailUrl("SERVER_ERROR", error?.message || "카드/간편결제 처리 중 오류가 발생했습니다."),
+      toFailUrl("PAYMENT_PROCESSING_FAILED", "결제 처리 결과를 확인해 주세요."),
     );
   }
 }
