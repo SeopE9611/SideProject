@@ -1,4 +1,5 @@
 "use client";
+import { getProductPriceDisplayMeta } from "@/lib/product-pricing";
 import { useWishlist } from "@/app/features/wishlist/useWishlist";
 import type { User } from "@/app/store/authStore";
 import { useBuyNowStore } from "@/app/store/buyNowStore";
@@ -69,7 +70,6 @@ import {
   getGuestOrderModeClient,
   getProductDetailBadges,
   isColorSoldOut,
-  isTruthyBadgeField,
   normalizeGaugeDisplayLabel,
 } from "./ProductDetailClient.utils";
 import {
@@ -142,10 +142,8 @@ export default function ProductDetailClient({ product }: { product: any }) {
 
   const normalizedFeatureScores = normalizeFeatureScoresTo100(product?.features);
   const regularPrice = Number(product?.price ?? 0);
-  const salePrice = Number(product?.inventory?.salePrice ?? 0);
-  const isSale =
-    isTruthyBadgeField(product?.inventory?.isSale) && salePrice > 0 && salePrice < regularPrice;
-  const displayPrice = isSale ? salePrice : regularPrice;
+  const { salePrice } = getProductPriceDisplayMeta(product);
+  const displayPrice = salePrice ?? regularPrice;
 
   const {
     hybridSpec,
@@ -1044,7 +1042,7 @@ export default function ProductDetailClient({ product }: { product: any }) {
               price={
                 <CatalogPrice
                   regularPrice={regularPrice}
-                  salePrice={isSale ? salePrice : null}
+                  salePrice={salePrice ?? null}
                   size="detail"
                 />
               }

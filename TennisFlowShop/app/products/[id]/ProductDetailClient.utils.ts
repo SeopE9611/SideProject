@@ -1,3 +1,4 @@
+import { getProductPriceDisplayMeta } from "@/lib/product-pricing";
 import { stringColorLabel } from "@/lib/constants";
 import { formatGaugeLabel } from "@/lib/formatGaugeLabel";
 import { commerceBadgeSpecs } from "@/lib/badge-style";
@@ -21,16 +22,14 @@ export const isTruthyBadgeField = (value: unknown) =>
 
 export function getProductDetailBadges(product: any, isSoldOut = false): ProductBadge[] {
   const inventory = product?.inventory;
-  const regularPrice = Number(product?.price ?? 0);
-  const salePrice = Number(inventory?.salePrice ?? 0);
-  const isSale = isTruthyBadgeField(inventory?.isSale) && salePrice > 0 && salePrice < regularPrice;
+  const { salePrice, discountRate } = getProductPriceDisplayMeta(product);
   return commerceBadgeSpecs(
     {
       isNew: isTruthyBadgeField(inventory?.isNew) || isTruthyBadgeField(product?.isNew),
       isRecommended: isTruthyBadgeField(inventory?.isFeatured),
-      isSale,
+      isSale: salePrice !== undefined,
       isSoldOut,
-      discountRate: isSale ? ((regularPrice - salePrice) / regularPrice) * 100 : undefined,
+      discountRate,
     },
     "image",
     { excludeKinds: ["sale"] },
