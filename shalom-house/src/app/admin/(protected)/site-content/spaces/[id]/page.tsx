@@ -8,7 +8,7 @@ import { AdminStatusSummary } from "@/components/admin/admin-status-summary";
 import { getCurrentAdmin } from "@/features/admin-auth/admin-auth.service";
 import { hasAdminPermission } from "@/features/admin-auth/admin-authorization";
 import { getAdminFacilitySpace } from "@/features/facility-spaces/facility-space.admin-repository";
-import { getFacilitySpacePublicationStatusLabel } from "@/features/facility-spaces/facility-space.types";
+import { getFacilitySpacePublicationStatusLabel, spaceImageKindLabel } from "@/features/facility-spaces/facility-space.types";
 import { formatAdminDate } from "@/lib/format-admin-date";
 
 const publicationTone = {
@@ -95,8 +95,10 @@ export default async function Page({
                 <dd className="break-words">{d.media.altText}</dd>
               </div>
               <div className="min-w-0">
-                <dt className="font-bold text-muted-foreground">원본 파일명</dt>
-                <dd className="break-all">{d.media.originalFileName}</dd>
+                <dt className="font-bold text-muted-foreground">사진 성격 및 안전 확인</dt>
+                <dd>{spaceImageKindLabel(d.media.review?.kind)}</dd>
+                <dd>{d.media.review ? `안전 확인 완료 · ${formatAdminDate(d.media.review.checkedAt.toISOString())}`
+                  : "기존 등록 사진 · 안전 확인 이력 없음 · 다음 교체 시 안전 확인 필요"}</dd>
               </div>
               <div>
                 <dt className="font-bold text-muted-foreground">크기</dt>

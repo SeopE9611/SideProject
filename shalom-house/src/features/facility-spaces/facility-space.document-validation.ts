@@ -7,14 +7,23 @@ import {
   FACILITY_SPACE_ORIGINAL_FILE_NAME_MAX_LENGTH,
   normalizeFacilitySpaceOriginalFileName,
 } from "./facility-space.media-validation";
-import { isValidFacilitySpaceDate, type FacilitySpaceDocument, type FacilitySpaceMedia } from "./facility-space.types";
+import { isSpaceImageKind, spaceSafetyPolicy, isValidFacilitySpaceDate, type FacilitySpaceDocument, type FacilitySpaceMedia } from "./facility-space.types";
 import { validateFacilitySpaceInput } from "./facility-space.validation";
+
+function validReview(input: unknown) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const value = input as Record<string, unknown>;
+  return Object.keys(value).length === 5 && value.confirmed === true &&
+    isValidFacilitySpaceDate(value.checkedAt) && value.checkedBy instanceof ObjectId &&
+    value.policy === spaceSafetyPolicy && isSpaceImageKind(value.kind);
+}
 
 export function isValidFacilitySpaceMedia(facilitySpaceId: string, media: unknown): media is FacilitySpaceMedia {
   if (typeof media !== "object" || media === null) return false;
   const value = media as Record<string, unknown>;
   return (
-    Object.keys(value).length === 9 &&
+    Object.keys(value).length === 8 + Number("originalFileName" in value) + Number("review" in value) &&
+    (!("review" in value) || validReview(value.review)) &&
     value.bucket === getFacilitySpacePrivateBucketName() &&
     isValidFacilitySpaceMediaPath(facilitySpaceId, value.objectPath) &&
     value.mimeType === "image/webp" &&
@@ -33,9 +42,9 @@ export function isValidFacilitySpaceMedia(facilitySpaceId: string, media: unknow
     value.altText.length <= FACILITY_SPACE_ALT_TEXT_MAX_LENGTH &&
     !/[<>]|(?:^|\n)\s*(?:#{1,6}\s|(?:[-*+]|\d+[.)])\s)|\[[^\]]*\]\([^)]*\)/.test(value.altText) &&
     !/[\u0000-\u001F\u007F]/.test(value.altText) &&
-    typeof value.originalFileName === "string" &&
+    (!("originalFileName" in value) || (typeof value.originalFileName === "string" &&
     value.originalFileName.length <= FACILITY_SPACE_ORIGINAL_FILE_NAME_MAX_LENGTH &&
-    normalizeFacilitySpaceOriginalFileName(value.originalFileName) === value.originalFileName &&
+    normalizeFacilitySpaceOriginalFileName(value.originalFileName) === value.originalFileName)) &&
     typeof value.sha256 === "string" &&
     /^[a-f0-9]{64}$/.test(value.sha256)
   );
@@ -59,7 +68,9 @@ export function isValidStoredFacilitySpace(document: FacilitySpaceDocument): boo
   const validMedia =
     document.media === undefined ||
     document.media === null ||
-    (document._id instanceof ObjectId && isValidFacilitySpaceMedia(document._id.toHexString(), document.media));
+    (document._id instanceof ObjectId && isValidFacilitySpaceMedia(document._id.toHexString(), document.media) &&
+      (!document.media.review || (document.media.review.checkedAt >= document.createdAt &&
+        document.media.review.checkedAt <= document.updatedAt)));
   return validInput && document._id instanceof ObjectId && isValidFacilitySpaceDate(document.createdAt) &&
     isValidFacilitySpaceDate(document.updatedAt) && validDates && validMedia;
 }

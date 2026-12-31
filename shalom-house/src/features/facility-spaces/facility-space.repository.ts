@@ -9,7 +9,7 @@ export type PublicFacilitySpace = {
   id: string;
   title: string;
   description: string;
-  media: null | { src: string; altText: string; width: number; height: number };
+  media: null | { src: string; altText: string; width: number; height: number; staged?: boolean };
 };
 export async function listPublicFacilitySpaces(): Promise<readonly PublicFacilitySpace[]> {
   if (isVisualFixtureEnabled()) return getVisualAboutFixtures(visualSpaceFixtures);
@@ -36,7 +36,7 @@ export async function listPublicFacilitySpaces(): Promise<readonly PublicFacilit
       document.publicationStatus === "published" &&
       isValidFacilitySpaceDate(document.createdAt) &&
       isValidFacilitySpaceDate(document.updatedAt) &&
-      isValidFacilitySpaceDate(document.publishedAt) &&
+      isValidFacilitySpaceDate(document.publishedAt) && document.publishedAt <= new Date() &&
       document.archivedAt === null;
     if (!valid || !validation.ok) {
       console.error("공개 생활공간 문서 검증 실패", {
@@ -52,7 +52,10 @@ export async function listPublicFacilitySpaces(): Promise<readonly PublicFacilit
         description: validation.value.description,
         media: document.media
           ? { src: `/api/facility-spaces/${document._id.toHexString()}/media`, altText: document.media.altText,
-              width: document.media.width, height: document.media.height }
+              width: document.media.width, height: document.media.height,
+              // 기존 대체 텍스트가 연출임을 명시하며 끝나는 경우에만 화면에 안내한다.
+              staged: document.media.review ? document.media.review.kind === "staged"
+                : /(?:^|\s)표현한 연출 이미지[.]?$/.test(document.media.altText) }
           : null,
       },
     ];
@@ -68,6 +71,6 @@ export async function findPublicFacilitySpaceMediaById(id: string) {
     .collection<MongoFacilitySpaceDocument>(FACILITY_SPACE_COLLECTION_NAME)
     .findOne({ _id: new ObjectId(id), publicationStatus: "published" });
   if (!document || !isValidStoredFacilitySpace(document) || document.publicationStatus !== "published" ||
-      !isValidFacilitySpaceDate(document.publishedAt) || document.archivedAt !== null || !document.media) return null;
+      !isValidFacilitySpaceDate(document.publishedAt) || document.publishedAt > new Date() || document.archivedAt !== null || !document.media) return null;
   return document.media;
 }

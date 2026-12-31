@@ -29,7 +29,8 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
           altText: detail.media.altText,
           width: detail.media.width,
           height: detail.media.height,
-          originalFileName: detail.media.originalFileName,
+          kind: detail.media.review?.kind,
+          checkedAt: detail.media.review?.checkedAt.toISOString(),
         } : null}
         initialSpace={{
           title: detail.title,
