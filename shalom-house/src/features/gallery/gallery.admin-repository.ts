@@ -1,12 +1,12 @@
 import "server-only";
-import { MongoServerError, ObjectId, type Filter } from "mongodb";
+import { MongoErrorLabel, MongoServerError, type ClientSession, type Db, ObjectId, type Filter } from "mongodb";
 import type { AdminPrincipal } from "../admin-auth/admin-auth.types";
 import { getMongoClient, getMongoDatabase } from "@/lib/mongodb";
 import type { ValidatedAdminGalleryDraft } from "./gallery.admin-validation";
 import { createGalleryAuditSnapshot, type GalleryAuditAction } from "./gallery.audit";
 import { insertGalleryAuditEvent } from "./gallery.audit-repository";
 import { GALLERY_ITEM_COLLECTION_NAME, type MongoGalleryItemDocument } from "./gallery.mongo-schema";
-import { removePrivateGalleryImage, uploadPrivateGalleryImage } from "./gallery.storage";
+import { matchesGalleryUpload, removePrivateGalleryImage, uploadPrivateGalleryImage } from "./gallery.storage";
 import {
   isGalleryConsentStatus,
   isGalleryPublicationStatus,
@@ -81,6 +81,90 @@ function conflict(e: unknown): "slug_conflict" | "image_duplicate" | null {
   if (!(e instanceof MongoServerError) || e.code !== 11000) return null;
   return e.keyPattern?.slug === 1 ? "slug_conflict" : e.keyPattern?.["media.sha256"] === 1 ? "image_duplicate" : null;
 }
+type GalleryUpload = Awaited<ReturnType<typeof uploadPrivateGalleryImage>>;
+type CreationState = {
+  phase: "before_transaction" | "transaction" | "callback_aborted" | "committed" | "session_error";
+};
+
+function uncertainCommit(error: unknown) {
+  try {
+    return typeof error === "object" && error !== null && "hasErrorLabel" in error &&
+      typeof error.hasErrorLabel === "function" && error.hasErrorLabel(MongoErrorLabel.UnknownTransactionCommitResult);
+  } catch {
+    return true;
+  }
+}
+
+// 등록에만 적용한다. 콜백이 한 번이라도 정상 반환되면 이후 재시도 결과와 관계없이 원본을 보존한다.
+async function registerGalleryItem(state: CreationState, write: (db: Db, session: ClientSession) => Promise<void>) {
+  const client = await getMongoClient();
+  const db = await getMongoDatabase();
+  const session = client.startSession();
+  let commitPossible = false;
+  let callbackFailure: unknown;
+  state.phase = "transaction";
+  try {
+    await session.withTransaction(async () => {
+      callbackFailure = undefined;
+      try {
+        await write(db, session);
+        commitPossible = true;
+      } catch (error) {
+        if (uncertainCommit(error)) commitPossible = true;
+        callbackFailure = error;
+        throw error;
+      }
+    }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" } });
+    state.phase = "committed";
+  } catch (error) {
+    // 드라이버가 콜백을 중단하고 같은 오류를 반환한 경우만 허용한다.
+    if (!commitPossible && error instanceof Error && callbackFailure === error) {
+      try {
+        if (session.inTransaction() === false) state.phase = "callback_aborted";
+      } catch {
+        // 세션 상태를 읽지 못하면 삭제를 보류하고 원래 오류를 전달한다.
+      }
+    }
+    throw error;
+  } finally {
+    try {
+      await session.endSession();
+    } catch (endError) {
+      const committed = state.phase === "committed";
+      state.phase = "session_error";
+      if (committed) throw endError;
+      // 트랜잭션 실패가 먼저 발생했다면 그 오류를 유지한다.
+    }
+  }
+}
+
+async function compensateGalleryUpload(
+  id: ObjectId, uploaded: GalleryUpload, original: Buffer, state: CreationState, error: unknown,
+) {
+  const defer = (reason: string) => console.warn("활동사진 보상 삭제 보류", { reason });
+  try {
+    if (uncertainCommit(error)) return defer("unknown_commit");
+    if (state.phase !== "before_transaction" && state.phase !== "callback_aborted") return defer(state.phase);
+    const { bucket, objectPath } = uploaded;
+    if (objectPath !== `shalom-house/gallery/${id.toHexString()}/image.webp` ||
+        !(await matchesGalleryUpload(uploaded, original))) return defer("ownership_unverified");
+
+    // 실패한 세션 밖에서 primary의 최신 로컬 쓰기까지 확인한다. 게시·삭제 상태로 참조를 제한하지 않는다.
+    const reference = await (await getMongoDatabase()).collection<MongoGalleryItemDocument>(GALLERY_ITEM_COLLECTION_NAME)
+      .findOne({ $or: [{ _id: id }, { "media.bucket": bucket, "media.objectPath": objectPath }] }, {
+        projection: { _id: 1 }, readPreference: "primary", readConcern: { level: "local" }, maxTimeMS: 5000,
+      });
+    if (reference !== null) return defer("reference_possible");
+  } catch {
+    return defer("verification_failed");
+  }
+  try {
+    await removePrivateGalleryImage(uploaded.bucket, uploaded.objectPath);
+  } catch {
+    console.error("활동사진 보상 삭제 실패", { reason: "remove_failed" });
+  }
+}
+
 export async function createAdminGalleryDraft(input: {
   draft: ValidatedAdminGalleryDraft;
   image: {
@@ -96,14 +180,16 @@ export async function createAdminGalleryDraft(input: {
   const id = new ObjectId(),
     now = new Date(),
     objectPath = `shalom-house/gallery/${id.toHexString()}/image.webp`;
-  let uploaded: { bucket: string; objectPath: string } | null = null;
+  const state: CreationState = { phase: "before_transaction" };
+  let uploaded: GalleryUpload | null = null;
   try {
     uploaded = await uploadPrivateGalleryImage(objectPath, input.image.buffer);
     const document: MongoGalleryItemDocument = {
       _id: id,
       ...metadata(input.draft),
       media: {
-        ...uploaded,
+        bucket: uploaded.bucket,
+        objectPath: uploaded.objectPath,
         mimeType: "image/webp",
         byteSize: input.image.byteSize,
         width: input.image.width,
@@ -120,7 +206,7 @@ export async function createAdminGalleryDraft(input: {
       archivedAt: null,
       deletedAt: null,
     };
-    await transaction(async (db, session) => {
+    await registerGalleryItem(state, async (db, session) => {
       await db.collection<MongoGalleryItemDocument>(GALLERY_ITEM_COLLECTION_NAME).insertOne(document, { session });
       await insertGalleryAuditEvent({
         database: db,
@@ -154,17 +240,8 @@ export async function createAdminGalleryDraft(input: {
     });
     return { ok: true as const, id: id.toHexString() };
   } catch (error) {
-    if (uploaded) {
-      try {
-        await removePrivateGalleryImage(uploaded.bucket, uploaded.objectPath);
-      } catch (cleanup) {
-        console.error("활동사진 보상 삭제 실패", {
-          galleryItemId: id.toHexString(),
-          objectPath,
-          errorName: cleanup instanceof Error ? cleanup.name : "UnknownError",
-        });
-      }
-    }
+    if (uploaded) await compensateGalleryUpload(id, uploaded, input.image.buffer, state, error);
+    else console.warn("활동사진 보상 삭제 보류", { reason: "upload_unconfirmed" });
     const reason = conflict(error);
     if (reason) return { ok: false as const, reason };
     throw error;
