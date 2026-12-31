@@ -1,16 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { Document, Filter } from "mongodb";
+import { getProductPriceDisplayMeta } from "@/lib/product-pricing";
 import clientPromise from "@/lib/mongodb";
 import { getHangulInitials } from "@/lib/hangul-utils";
 import { productVisibilityFilterFor, racketVisibilityFilterFor } from "@/lib/public-visibility";
 import { getVisibilityViewerFromCookies } from "@/lib/public-visibility-viewer";
 
-type SearchResult = {
+export type SearchResult = {
   _id: string; // 기존 SearchPreview가 쓰는 필드 유지
   type: "product" | "racket";
   name: string;
   brand?: string;
   price?: number;
+  salePrice?: number;
   image?: string | null;
 };
 
@@ -97,7 +99,7 @@ export async function GET(req: NextRequest) {
       db
         .collection("products")
         .find(productSearchFilter)
-        .project(searchProjection)
+        .project({ ...searchProjection, "inventory.isSale": 1, "inventory.salePrice": 1 })
         .limit(candidateLimit)
         .toArray(),
       db
@@ -117,12 +119,15 @@ export async function GET(req: NextRequest) {
       const ok = isChosungOnly ? matchText([p.name, p.brand, ...searchKeywords]) : true;
       if (!ok) continue;
 
+      const { salePrice } = getProductPriceDisplayMeta(p);
+      const price = typeof p.price === "string" ? Number(p.price) : p.price;
       results.push({
         _id: String(p._id),
         type: "product",
         name: p.name ?? "",
         brand: p.brand ?? "",
-        price: typeof p.price === "number" ? p.price : 0,
+        price: Number.isFinite(price) ? price : 0,
+        salePrice,
         image:
           (Array.isArray(p.images) && p.images.length > 0 && typeof p.images[0] === "string"
             ? p.images[0]
