@@ -131,7 +131,8 @@ export async function inventory(storage, buckets) {
           } else {
             requireValid(typeof row.id === "string" && row.id.trim() &&
               Number.isSafeInteger(row.metadata?.size) && row.metadata.size >= 0);
-            objects.set(keyOf(bucket, path), { path, bucket, size: row.metadata.size, version: [row.id, row.updated_at] });
+            objects.set(keyOf(bucket, path), { path, bucket, size: row.metadata.size,
+              version: [row.id, row.updated_at], createdAt: row.created_at });
           }
         }
         offset += data.length;
@@ -162,7 +163,10 @@ async function readDocuments(db) {
 export function compare(data, objects, buckets, now) {
   validateBuckets(buckets);
   requireValid(date(now));
-  const refs = references(data, buckets, now);
+  return compareReferences(references(data, buckets, now), objects, buckets, now);
+}
+
+function compareReferences(refs, objects, buckets, now) {
   const summary = () => ({ objects: 0, references: 0, matched: 0, unreferenced: 0, missing: 0, status: "unused" });
   const byBucket = { images: summary(), documents: summary() };
   const stats = new Map([[buckets.images, byBucket.images], [buckets.documents, byBucket.documents]]);
@@ -208,7 +212,7 @@ export function compare(data, objects, buckets, now) {
   return { checkedAt: now.toISOString(), objects: objects.size, references: refs.size, counts, findings, byBucket };
 }
 
-export async function inspect(db, storage, buckets, now = new Date()) {
+export async function inspectSnapshot(db, storage, buckets, now = new Date()) {
   validateBuckets(buckets);
   const before = await readSafely(() => readDocuments(db));
   const objects = await inventory(storage, buckets);
@@ -216,7 +220,13 @@ export async function inspect(db, storage, buckets, now = new Date()) {
   const after = await readSafely(() => readDocuments(db));
   requireValid(JSON.stringify(before) === JSON.stringify(after) &&
     JSON.stringify([...objects]) === JSON.stringify([...again]), "조회 중 변경 감지");
-  return compare(after, objects, buckets, now);
+  requireValid(date(now));
+  const refs = references(after, buckets, now);
+  return { report: compareReferences(refs, objects, buckets, now), objects, refs };
+}
+
+export async function inspect(db, storage, buckets, now = new Date()) {
+  return (await inspectSnapshot(db, storage, buckets, now)).report;
 }
 
 async function main() {
