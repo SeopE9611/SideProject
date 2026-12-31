@@ -1,8 +1,13 @@
-import { isFacilitySpacePublicationStatus, type FacilitySpaceInput } from "./facility-space.types";
+import { isSpaceImageKind, type SpaceImageKind, isFacilitySpacePublicationStatus, type FacilitySpaceInput } from "./facility-space.types";
 export type FacilitySpaceFieldErrors = Partial<
   Record<keyof FacilitySpaceInput | "saveConfirmed" | "expectedUpdatedAt", string>
 >;
-export type FacilitySpaceSaveInput = { expectedUpdatedAt: Date | null; space: FacilitySpaceInput };
+export type StoredPhotoConfirmation = {
+  kind: SpaceImageKind;
+  contentSafetyConfirmed: true;
+  publishConfirmed: boolean;
+};
+export type FacilitySpaceSaveInput = { photo?: StoredPhotoConfirmation; expectedUpdatedAt: Date | null; space: FacilitySpaceInput };
 const exactKeys = (value: Record<string, unknown>, keys: readonly string[]) =>
   Object.keys(value).length === keys.length && Object.keys(value).every((key) => keys.includes(key));
 const forbiddenMarkup = /[<>]|(?:^|\n)\s*(?:#{1,6}\s|(?:[-*+]|\d+[.)])\s)|\[[^\]]*\]\([^)]*\)/;
@@ -56,7 +61,15 @@ export function validateFacilitySpaceSaveInput(
 ): { ok: true; value: FacilitySpaceSaveInput } | { ok: false; fieldErrors: FacilitySpaceFieldErrors } {
   const value = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
   const errors: FacilitySpaceFieldErrors = {};
-  if (!exactKeys(value, ["expectedUpdatedAt", "saveConfirmed", "space"]))
+  let photo: StoredPhotoConfirmation | undefined;
+  if ("photo" in value) {
+    const raw = value.photo && typeof value.photo === "object" ? value.photo as Record<string, unknown> : {};
+    if (value.expectedUpdatedAt !== null && exactKeys(raw, ["kind", "contentSafetyConfirmed", "publishConfirmed"]) &&
+        isSpaceImageKind(raw.kind) && raw.contentSafetyConfirmed === true && typeof raw.publishConfirmed === "boolean") {
+      photo = { kind: raw.kind, contentSafetyConfirmed: true, publishConfirmed: raw.publishConfirmed };
+    } else errors.saveConfirmed = "현재 사진의 성격과 안전 확인을 다시 확인해 주세요.";
+  }
+  if (!exactKeys(value, ["expectedUpdatedAt", "saveConfirmed", "space", ...("photo" in value ? ["photo"] : [])]))
     errors.saveConfirmed = "입력 구조가 올바르지 않습니다.";
   const space = validateFacilitySpaceInput(value.space);
   let expectedUpdatedAt: Date | null = null;
@@ -69,5 +82,5 @@ export function validateFacilitySpaceSaveInput(
   if (value.saveConfirmed !== true) errors.saveConfirmed = "공개 가능한 내용인지 확인해 주세요.";
   if (!space.ok || Object.keys(errors).length)
     return { ok: false, fieldErrors: { ...(!space.ok ? space.fieldErrors : {}), ...errors } };
-  return { ok: true, value: { expectedUpdatedAt, space: space.value } };
+  return { ok: true, value: { expectedUpdatedAt, space: space.value, photo } };
 }

@@ -1,4 +1,5 @@
 import "server-only";
+import { isSpaceImageKind } from "./facility-space.types";
 import { validateServerWebp } from "@/lib/server-webp-validation";
 
 export const FACILITY_SPACE_MEDIA_REQUEST_MAX_BYTES = 4 * 1024 * 1024;
@@ -25,12 +26,12 @@ export function validateFacilitySpaceMediaMetadata(input: unknown) {
   const value = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
   const expectedUpdatedAt = canonicalDate(value.expectedUpdatedAt);
   const altText = typeof value.altText === "string" ? value.altText.trim() : "";
-  const originalFileName = normalizeFacilitySpaceOriginalFileName(value.originalFileName);
-  const valid = exactKeys(value, ["expectedUpdatedAt", "altText", "originalFileName", "contentSafetyConfirmed"]);
+  const valid = exactKeys(value, ["expectedUpdatedAt", "altText", "kind", "contentSafetyConfirmed", "publishConfirmed"]);
   return valid && expectedUpdatedAt && altText && altText.length <= FACILITY_SPACE_ALT_TEXT_MAX_LENGTH &&
-    !forbiddenMarkup.test(altText) && !forbiddenControlCharacters.test(altText) && originalFileName &&
+    !forbiddenMarkup.test(altText) && !forbiddenControlCharacters.test(altText) && isSpaceImageKind(value.kind) &&
+    typeof value.publishConfirmed === "boolean" &&
     value.contentSafetyConfirmed === true
-    ? { ok: true as const, value: { expectedUpdatedAt, altText, originalFileName } }
+    ? { ok: true as const, value: { expectedUpdatedAt, altText, kind: value.kind, publishConfirmed: value.publishConfirmed, contentSafetyConfirmed: true as const } }
     : { ok: false as const };
 }
 

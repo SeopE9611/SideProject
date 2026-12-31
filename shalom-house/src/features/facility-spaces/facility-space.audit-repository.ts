@@ -54,7 +54,10 @@ export async function insertFacilitySpaceAuditEvent(input: {
     .collection<FacilitySpaceAuditEventDocument>(FACILITY_SPACE_AUDIT_COLLECTION_NAME)
     .insertOne(document, { session: input.session });
 }
-const actionLabels = { created: "생활공간 생성", updated: "생활공간 수정" };
+const actionLabels = {
+  created: "생활공간 생성", updated: "생활공간 수정", photo_added: "사진 등록", photo_replaced: "사진 교체",
+  photo_removed: "사진 제거", photo_reviewed: "기존 사진 안전 확인", photo_reclassified: "사진 성격 변경 및 안전 확인",
+};
 const fieldLabels: Record<FacilitySpaceAuditChangedField, string> = {
   title: "공간명",
   description: "공간 설명",

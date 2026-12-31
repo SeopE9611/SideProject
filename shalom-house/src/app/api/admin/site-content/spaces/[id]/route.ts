@@ -48,8 +48,11 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       validation.value.space,
       validation.value.expectedUpdatedAt!,
       authorization.admin,
+      undefined,
+      validation.value.photo,
     );
     if (!result.ok) {
+      if (result.reason === "photo_confirmation") return response({ ok: false, error: result.reason }, 400);
       const status =
         result.reason === "not_found"
           ? 404

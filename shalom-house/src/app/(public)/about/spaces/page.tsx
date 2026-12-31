@@ -56,15 +56,20 @@ export default async function SpacesPage() {
                     <p className={styles.description}>{space.description}</p>
                   </div>
                   {space.media ? (
-                    // eslint-disable-next-line @next/next/no-img-element -- no-store 공개 프록시의 즉시 접근 차단 의미를 유지합니다.
-                    <img
-                      src={space.media.src}
-                      alt={space.media.altText}
-                      width={space.media.width}
-                      height={space.media.height}
-                      loading="lazy"
-                      className={styles.image}
-                    />
+                    <figure className="min-w-0 self-start">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- 공개 프록시의 즉시 접근 차단을 유지합니다. */}
+                      <img
+                        src={space.media.src}
+                        alt={space.media.altText}
+                        width={space.media.width}
+                        height={space.media.height}
+                        loading="lazy"
+                        className={styles.image}
+                      />
+                      {space.media.staged ? (
+                        <figcaption className="mt-2 text-small text-muted-foreground">이해를 돕기 위한 연출 이미지입니다.</figcaption>
+                      ) : null}
+                    </figure>
                   ) : null}
                 </li>
               ))}

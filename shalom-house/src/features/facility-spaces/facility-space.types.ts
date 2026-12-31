@@ -8,6 +8,18 @@ export type FacilitySpaceInput = {
   publicationStatus: FacilitySpacePublicationStatus;
   displayOrder: number;
 };
+export type SpaceImageKind = "actual" | "staged";
+export const isSpaceImageKind = (value: unknown): value is SpaceImageKind => value === "actual" || value === "staged";
+export const spaceImageKindLabel = (kind?: SpaceImageKind) =>
+  kind === "actual" ? "실제 공간 사진" : kind === "staged" ? "연출 이미지" : "성격 미확인";
+export const spaceSafetyPolicy = "facility-photo-v1";
+export type SpacePhotoReview = {
+  confirmed: true;
+  checkedAt: Date;
+  checkedBy: ObjectId;
+  policy: typeof spaceSafetyPolicy;
+  kind: SpaceImageKind;
+};
 export type FacilitySpaceMedia = {
   bucket: string;
   objectPath: string;
@@ -16,7 +28,8 @@ export type FacilitySpaceMedia = {
   width: number;
   height: number;
   altText: string;
-  originalFileName: string;
+  originalFileName?: string;
+  review?: SpacePhotoReview;
   sha256: string;
 };
 export type FacilitySpaceDocument = FacilitySpaceInput & {
