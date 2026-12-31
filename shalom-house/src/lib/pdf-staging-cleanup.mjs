@@ -1,5 +1,6 @@
 // @ts-check
 import { ObjectId } from "mongodb";
+import { writeCleanupLog } from "./cleanup-log.mjs";
 
 /** @typedef {import("@supabase/supabase-js").SupabaseClient["storage"]} StorageClient */
 /** @typedef {ReturnType<StorageClient["from"]>} StorageBucket */
@@ -39,7 +40,7 @@ export async function scanPdfStaging(storage, {
       data = listed.data;
       if (data.hasNext && (!data.nextCursor || seen.has(data.nextCursor))) throw new Error();
     } catch {
-      console.error("PDF 임시 파일 목록 조회 실패", { prefix });
+      writeCleanupLog(() => console.error("PDF 임시 파일 목록 조회 실패", { domain, reason: "list_failed" }));
       result.listFailed = true;
       break;
     }
@@ -75,7 +76,9 @@ export async function scanPdfStaging(storage, {
         result.skipped += expired.size - deleted;
       } catch {
         result.failed += expired.size;
-        console.error("PDF 임시 파일 삭제 결과 확인 필요", { prefix, count: expired.size });
+        writeCleanupLog(() => console.error("PDF 임시 파일 삭제 결과 확인 필요", {
+          domain, reason: "delete_unconfirmed", count: expired.size,
+        }));
       }
     }
 
