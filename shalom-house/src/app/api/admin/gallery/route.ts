@@ -86,10 +86,8 @@ export async function POST(request: Request) {
       },
       201,
     );
-  } catch (error) {
-    console.error("관리자 활동사진 초안 저장 실패", {
-      name: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    console.error("관리자 활동사진 초안 저장 실패", { reason: "unavailable" });
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

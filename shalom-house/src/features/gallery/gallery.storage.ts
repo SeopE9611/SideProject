@@ -14,7 +14,7 @@ function assertPrivateGalleryStorageLocation(bucket: string, objectPath: string)
 export async function uploadPrivateGalleryImage(
   objectPath: string,
   imageBuffer: Buffer,
-): Promise<{ bucket: string; objectPath: string }> {
+): Promise<{ bucket: string; objectPath: string; storageId: string }> {
   const bucket = getGalleryPrivateBucketName();
   assertPrivateGalleryStorageLocation(bucket, objectPath);
 
@@ -27,7 +27,21 @@ export async function uploadPrivateGalleryImage(
     throw new Error("비공개 활동사진 업로드에 실패했습니다.");
   }
 
-  return { bucket, objectPath };
+  return { bucket, objectPath, storageId: data.id };
+}
+
+// 같은 경로에 다시 생성된 객체와 같은 ID로 덮어쓴 다른 내용을 모두 보호한다.
+export async function matchesGalleryUpload(
+  uploaded: { bucket: string; objectPath: string; storageId: string },
+  original: Buffer,
+): Promise<boolean> {
+  const { bucket, objectPath, storageId } = uploaded;
+  assertPrivateGalleryStorageLocation(bucket, objectPath);
+  if (typeof storageId !== "string" || !storageId.trim()) return false;
+  const { data, error } = await getSupabaseAdminClient().storage.from(bucket).info(objectPath);
+  if (error || data?.id !== storageId || data.bucketId !== bucket || data.name !== objectPath) return false;
+  const blob = await downloadPrivateGalleryImage(bucket, objectPath);
+  return blob.size === original.length && original.equals(Buffer.from(await blob.arrayBuffer()));
 }
 
 export async function downloadPrivateGalleryImage(bucket: string, objectPath: string): Promise<Blob> {
