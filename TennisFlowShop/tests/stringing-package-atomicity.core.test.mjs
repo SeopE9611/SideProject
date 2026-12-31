@@ -2346,6 +2346,7 @@ function productExpr(expr, doc, vars = {}) {
       return Number.isFinite(Number(input)) ? Number(input) : args.onError;
     }
     case "$and": return args.every(run);
+    case "$in": return args[1].includes(run(args[0]));
     case "$eq": return run(args[0]) === run(args[1]);
     case "$gt": return run(args[0]) > run(args[1]);
     case "$lt": return run(args[0]) < run(args[1]);
@@ -2421,6 +2422,68 @@ const listProducts = [
 ];
 const productIds = (result) => result.items.map((item) => item._id).join("");
 
+test("관리자 상품 레거시 할인 필터와 판매가 페이지는 동일한 조건을 사용한다", async () => {
+  const query = productQuery([
+    listProducts[0],
+    { _id: "B", price: 25000, inventory: { isSale: "true", salePrice: 15000 } },
+    { _id: "C", price: 30000, inventory: { isSale: 1, salePrice: 22000 } },
+    listProducts[3],
+    { _id: "E", price: 40000, inventory: { isSale: true, salePrice: 12000 } },
+    { _id: "F", price: 28000, inventory: { isSale: "false", salePrice: 10000 } },
+  ]);
+  assert.equal(productIds(await query("sort=price:asc")), "EBDACF");
+  assert.equal(productIds(await query("sort=price:desc")), "FCADBE");
+  const sale = await query("exposure=sale&sort=price:asc");
+  assert.equal(sale.total, 3);
+  assert.equal(productIds(sale), "EBC");
+  for (const [i, ids] of ["EB", "DA", "CF"].entries()) {
+    assert.equal(productIds(await query("sort=price:asc&pageSize=2&page=" + (i + 1))), ids);
+  }
+});
+
+test("관리자 상품 할인 표시와 고객 가격 및 NICEPAY 방문수령 견적이 일치한다", async () => {
+  const pricing = load("lib/product-pricing.ts");
+  const { listPrice } = load("app/admin/products/_lib/listPrice.ts", { "@/lib/product-pricing": pricing });
+  const path = "lib/payments/toss/checkout-quote.ts";
+  const { calculateCheckoutPayableAmount } = load(path, stubImports(path, {
+    mongodb: { ObjectId },
+    "@/lib/product-pricing": pricing,
+    "@/lib/public-visibility": { productVisibilityFilterFor: () => ({}) },
+    "@/lib/public-visibility-viewer": { getVisibilityViewerFromCookies: () => null },
+    "@/lib/orders/string-mounting-policy": { isMountableStringByFee: () => false },
+    "@/lib/shipping-fee": { normalizeItemShippingFee: () => 0, calcOrderShippingFeeWithBundlePolicy: () => 0 },
+    "@/app/features/stringing-applications/lib/package-pricing": load("app/features/stringing-applications/lib/package-pricing.ts"),
+  }));
+  for (const isSale of [true, "true", 1, false, "false", 0, "1", "0", "TRUE", "True", " true ", "", null, undefined, 2, -1, [true], {}]) {
+    const product = { price: " 25000 ", inventory: { isSale, salePrice: "15000" } };
+    const expected = [true, "true", 1].includes(isSale) ? 15000 : 25000;
+    const quote = await calculateCheckoutPayableAmount({
+      db: { collection: () => ({ findOne: () => product }) }, userId: null,
+      items: [{ productId: String(productId), quantity: 1 }], shippingInfo: { shippingMethod: "visit" },
+    });
+    assert.equal(quote.payableTotalPrice, expected);
+    assert.equal(pricing.getEffectiveProductPrice(product), expected);
+    assert.equal(listPrice(product).effective, expected);
+  }
+  for (const price of [null, undefined, "", " ", true, [], {}, NaN, Infinity, "bad"]) {
+    assert.equal(listPrice({ price }).effective, null);
+  }
+});
+
+test("관리자 상품 저장은 명시된 할인 플래그만 boolean으로 정규화한다", async () => {
+  for (const isSale of ["false", "true", 1, "1", false, true]) {
+    const { send } = adminProductFixture();
+    const fields = { inventory: { stock: 10, isSale, salePrice: 500 } };
+    const id = (await (await send("POST", undefined, fields)).json()).id;
+    for (const key of [id, productId]) {
+      if (key === productId) assert.equal((await send("PUT", 0, fields)).status, 200);
+      const { product } = await (await send("GET", undefined, {}, key)).json();
+      assert.equal(product.inventory.isSale, [true, "true", 1].includes(isSale));
+      assert.equal(product.inventory.salePrice, 500);
+    }
+  }
+});
+
 test("관리자 상품 판매가 정렬은 정가 역전과 페이지 경계, 동일가 보조 순서를 보존한다", async () => {
   const query = productQuery(listProducts);
   assert.equal([...listProducts].sort((a, b) => a.price - b.price).map((p) => p._id).join(""), "DABC");
@@ -2440,7 +2503,7 @@ test("관리자 상품 할인 판정은 표시·정렬·필터·건수와 복합
   });
   const invalid = [0, -1, 20000, 25000, undefined, null, "bad", true].map((salePrice) =>
     ({ price: 20000, inventory: { isSale: true, salePrice } }));
-  invalid.push(...[false, undefined, "true", 1].map((isSale) => ({ price: 20000, inventory: { isSale, salePrice: 500 } })),
+  invalid.push(...[false, undefined, "false", 0, "1", "0", "TRUE", "True", " true ", "", null, 2, -1, [true], {}].map((isSale) => ({ price: 20000, inventory: { isSale, salePrice: 500 } })),
     { price: 20000, salePrice: 50 }, { price: 0 }, { price: null }, { price: "bad" });
   for (const product of invalid) assert.equal(listPrice(product).discounted, false);
   const docs = [...listProducts, ...invalid, { _id: "E", price: " 20000 ", isVisible: false,
@@ -2483,6 +2546,7 @@ function adminProductFixture(deny = "", related = {}) {
   const stubs = {
     mongodb: { ObjectId }, "next/server": { NextResponse: Response },
     "next/cache": { revalidateTag: (tag) => tags.push(tag) },
+    "@/lib/product-pricing": load("lib/product-pricing.ts"),
     "./revision": revision, "../revision": revision,
     "@/lib/admin/product-delete-guard.server": deleteGuard,
     "@/lib/admin.guard": { requireAdmin: () => deny.startsWith("auth")
@@ -2752,9 +2816,11 @@ test("상품 삭제 보호 취소 요청·PG 후처리·재고 복구와 필수 
 });
 
 test("상품 수정 초기값과 자동 반영 결과가 같고 실제 입력과 이미지 순서 변경은 보존한다", () => {
-  const { initialBasicInfo, withHybridDefaults, normalizeHybridState, availableVariantStock,
+  const { initialSaleFields, initialBasicInfo, withHybridDefaults, normalizeHybridState, availableVariantStock,
     buildProductEditSnapshot: snapshot, reorderMainImage } =
-    load("app/admin/products/[id]/edit/utils/productEditTransforms.ts");
+    load("app/admin/products/[id]/edit/utils/productEditTransforms.ts", {
+      "@/lib/product-pricing": load("lib/product-pricing.ts"),
+    });
   const product = { name: "합성", price: "100", sku: null, description: "", gauge: "1.24",
     material: "hybrid", brand: "", length: "", color: "", isVisible: false,
     specifications: { hybrid: { main: { brand: "head", color: "black", gauge: "1.25" } } } };
@@ -2772,6 +2838,20 @@ test("상품 수정 초기값과 자동 반영 결과가 같고 실제 입력과
     colorInventories: [{ image: "black" }], images: ["first", "second"], isVisible: false };
   assert.equal(form.inventory.stock, 192);
   assert.equal(availableVariantStock([]), 0);
+  for (const flag of ["true", 1, true, false, "false", "1", 0, null, undefined]) {
+    const inventory = initialSaleFields({ isSale: flag, salePrice: "50" });
+    const enabled = [true, "true", 1].includes(flag);
+    const state = () => snapshot({ ...form, inventory });
+    const initial = snapshot({ ...form, inventory: { isSale: enabled, salePrice: 50 } });
+    assert.equal(state(), initial);
+    inventory.isSale = !enabled;
+    assert.notEqual(state(), initial);
+    inventory.isSale = enabled;
+    inventory.salePrice = 45;
+    assert.notEqual(state(), initial);
+    inventory.salePrice = 50;
+    assert.equal(state(), initial);
+  }
   const baseline = snapshot(form);
   // 이전에는 기본값 보완 전에 기준을 만들고 이후 effect에서 세 필드를 변경했다.
   const before = { ...basicInfo, brand: "", color: "", length: "" };

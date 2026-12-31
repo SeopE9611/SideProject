@@ -1,4 +1,4 @@
-const isTruthySaleFlag = (value: unknown) => value === true || value === "true" || value === 1;
+export const isTruthySaleFlag = (value: unknown) => value === true || value === "true" || value === 1;
 
 const toSafePrice = (value: unknown) => {
   const numberValue = Number(value);
