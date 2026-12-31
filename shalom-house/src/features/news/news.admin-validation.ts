@@ -60,7 +60,7 @@ export type AdminNewsPublishValidationResult =
       formError?: "invalid_version";
     };
 
-export const adminNewsPublicationActions = ["unpublish", "archive"] as const;
+export const adminNewsPublicationActions = ["unpublish", "archive", "revise"] as const;
 
 export type AdminNewsPublicationAction = (typeof adminNewsPublicationActions)[number];
 
@@ -181,7 +181,8 @@ export function validateAdminNewsPublicationStateInput(input: unknown): AdminNew
   const expectedUpdatedAt = parseCanonicalIsoDate(value.expectedUpdatedAt);
   const fieldErrors: AdminNewsPublicationStateFieldErrors = {};
 
-  if (!isAdminNewsPublicationAction(value.action)) {
+  if (!isAdminNewsPublicationAction(value.action) ||
+      (value.action === "revise" && Object.keys(value).some((key) => !["action", "transitionConfirmed", "expectedUpdatedAt"].includes(key)))) {
     fieldErrors.action = "게시 상태 변경 방법을 선택해 주세요.";
   }
   if (value.transitionConfirmed !== true) {
@@ -221,6 +222,9 @@ export function validateAdminNewsDraftInput(input: unknown, automaticFields = fa
     fieldErrors.category = "소식 분류를 선택해 주세요.";
   }
 
+  if (["requiresReapproval", "revisionPublishedAt", "publishedAt", "publicationStatus", "approvalStatus"].some((key) => key in value)) {
+    fieldErrors.contentSafetyConfirmed = "게시 상태와 승인 정보는 수정할 수 없습니다.";
+  }
   const slug = !automaticFields && typeof value.slug === "string" ? value.slug.trim().toLowerCase() : "";
   if (!automaticFields && !slug) {
     fieldErrors.slug = "슬러그를 입력해 주세요.";
@@ -292,6 +296,9 @@ export function validateAdminNewsDraftUpdateInput(input: unknown, automaticField
   const value = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
   const expectedUpdatedAt = parseCanonicalIsoDate(value.expectedUpdatedAt);
   const hasValidVersion = expectedUpdatedAt !== null;
+  if (value.publishImmediately === true || (automaticFields && "slug" in value)) {
+    return { ok: false, fieldErrors: { contentSafetyConfirmed: "수정 요청으로 게시하거나 기존 주소를 변경할 수 없습니다." } };
+  }
 
   if (!draftValidation.ok || !hasValidVersion) {
     return {

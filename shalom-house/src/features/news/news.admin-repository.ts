@@ -6,7 +6,7 @@ import { MongoServerError, ObjectId, type ClientSession, type Db, type Filter, t
 import type { AdminPrincipal } from "@/features/admin-auth/admin-auth.types";
 import { getMongoClient, getMongoDatabase } from "@/lib/mongodb";
 
-import { insertNewsAuditEvent } from "./news.audit-repository";
+import { findUnpublishedNewsDate, insertNewsAuditEvent } from "./news.audit-repository";
 import {
   createNewsAuditSnapshot,
   getDraftChangedFields,
@@ -48,6 +48,8 @@ export type AdminNewsListItem = {
   createdAt: string;
   updatedAt: string;
   isPubliclyVisible: boolean;
+  isRevision: boolean;
+  requiresReapproval: boolean;
 };
 
 export type AdminNewsDetail = AdminNewsListItem & {
@@ -56,7 +58,7 @@ export type AdminNewsDetail = AdminNewsListItem & {
   bodyImageSizes?: Record<string, { width: number; height: number }>;
   bodyDocumentInvalid: boolean;
   isEditable: boolean;
-  isAdminEditable: boolean;
+  canStartRevision: boolean;
   canAdminPublish: boolean;
   canRequestReview: boolean;
   canDirectPublish: boolean;
@@ -142,7 +144,7 @@ export type ChangeAdminNewsPublicationStateResult =
       id: string;
       slug: string;
       action: AdminNewsPublicationAction;
-      publicationStatus: "review" | "archived";
+      publicationStatus: "review" | "archived" | "draft";
       publishedAt: string | null;
       updatedAt: string;
     }
@@ -260,12 +262,18 @@ function isEditableDraftState(
   );
 }
 
-function isAdminEditableNews(document: Pick<MongoNewsPostDocument, "publicationStatus" | "approvalStatus" | "publishedAt">): boolean {
+function canPublishDirectly(document: MongoNewsPostDocument) {
+  if (document.requiresReapproval !== undefined || document.revisionPublishedAt !== undefined) return false;
   return isEditableDraftState(document.publicationStatus, document.approvalStatus, document.publishedAt) ||
-    (document.publicationStatus === "review" &&
-      (document.approvalStatus === "pending" || document.approvalStatus === "approved") &&
-      (document.publishedAt === null || isValidDate(document.publishedAt))) ||
-    isPublishedApprovedState(document.publicationStatus, document.approvalStatus, document.publishedAt);
+    (document.publicationStatus === "review" && document.approvalStatus === "approved" &&
+      (document.publishedAt === null || isValidDate(document.publishedAt)));
+}
+
+async function revisionDate(database: Db, document: WithId<MongoNewsPostDocument>, session?: ClientSession) {
+  if (document.publicationStatus !== "review" || document.approvalStatus !== "approved" ||
+      document.requiresReapproval !== undefined || document.revisionPublishedAt !== undefined ||
+      document.deletedAt != null || !document.body.length) return null;
+  return findUnpublishedNewsDate(database, document._id, document.updatedAt, document.publishedAt, session);
 }
 
 function isPendingReviewState(
@@ -306,6 +314,10 @@ function isPubliclyVisible(
 
 function toAdminNewsListItem(document: WithId<MongoNewsPostDocument>, now: Date): AdminNewsListItem | null {
   if (
+    (document.requiresReapproval !== undefined && document.requiresReapproval !== true) ||
+    (document.requiresReapproval && !document.revisionPublishedAt) ||
+    (document.revisionPublishedAt !== undefined && (!isValidDate(document.revisionPublishedAt) ||
+      document.revisionPublishedAt > document.updatedAt)) ||
     !isValidNewsSlug(document.slug) ||
     !isNewsCategory(document.category) ||
     !isNewsPublicationStatus(document.publicationStatus) ||
@@ -331,6 +343,8 @@ function toAdminNewsListItem(document: WithId<MongoNewsPostDocument>, now: Date)
     createdAt: document.createdAt.toISOString(),
     updatedAt: document.updatedAt.toISOString(),
     isPubliclyVisible: isPubliclyVisible(document, now),
+    isRevision: document.revisionPublishedAt !== undefined,
+    requiresReapproval: document.requiresReapproval === true,
   };
 }
 
@@ -378,6 +392,8 @@ export async function findAdminNewsPostById(id: string, now: Date = new Date()):
         body: 1,
         bodyDocument: 1,
         bodyImages: 1,
+        requiresReapproval: 1,
+        revisionPublishedAt: 1,
         publicationStatus: 1,
         approvalStatus: 1,
         publishedAt: 1,
@@ -406,13 +422,13 @@ export async function findAdminNewsPostById(id: string, now: Date = new Date()):
     body: document.body,
     ...(!bodyDocumentInvalid && rich ? { bodyDocument: rich, ...(document.bodyImages?.length ? { bodyImageSizes: bodyImageSizes(document.bodyImages, rich) } : {}) } : {}),
     bodyDocumentInvalid,
-    isAdminEditable: isAdminEditableNews(document),
-    canAdminPublish: !bodyDocumentInvalid && isAdminEditableNews(document) && document.publicationStatus !== "published",
+    canStartRevision: !bodyDocumentInvalid && Boolean(await revisionDate(database, document)),
+    canAdminPublish: !bodyDocumentInvalid && canPublishDirectly(document),
     isEditable: isEditableDraftState(document.publicationStatus, document.approvalStatus, document.publishedAt),
-    canDirectPublish: isEditableDraftState(document.publicationStatus, document.approvalStatus, document.publishedAt),
+    canDirectPublish: !listItem.isRevision && isEditableDraftState(document.publicationStatus, document.approvalStatus, document.publishedAt),
     canRequestReview: isEditableDraftState(document.publicationStatus, document.approvalStatus, document.publishedAt),
     canDecideReview: isPendingReviewState(document.publicationStatus, document.approvalStatus, document.publishedAt),
-    canPublish: isApprovedReviewState(document.publicationStatus, document.approvalStatus, document.publishedAt),
+    canPublish: !listItem.requiresReapproval && !bodyDocumentInvalid && isApprovedReviewState(document.publicationStatus, document.approvalStatus, document.publishedAt),
     canManagePublicationState: isPublishedApprovedState(
       document.publicationStatus,
       document.approvalStatus,
@@ -444,7 +460,11 @@ async function changeNewsAndInsertAudit(input: {
   const collection = input.database.collection<MongoNewsPostDocument>(NEWS_COLLECTION_NAME);
   const before = await collection.findOneAndUpdate(
     input.filter,
-    { $set: input.set },
+    {
+      $set: input.set,
+      ...(input.action === "review_approved" ? { $unset: { requiresReapproval: "" as const } } : {}),
+      ...(input.action === "published" ? { $unset: { revisionPublishedAt: "" as const } } : {}),
+    },
     {
       session: input.session,
       returnDocument: "before",
@@ -502,6 +522,40 @@ export async function changeAdminNewsPublicationState(input: {
   const eventId = new ObjectId();
   const nextUpdatedAt = createNextUpdatedAt(input.expectedUpdatedAt, input.now ?? new Date());
   return runNewsAdminTransaction(async ({ database, session }) => {
+    if (input.action === "revise") {
+      if (input.actor.role !== "admin") return { ok: false, reason: "not_manageable" };
+      const current = await database.collection<MongoNewsPostDocument>(NEWS_COLLECTION_NAME)
+        .findOne({ _id: newsPostId, ...activeDocumentFilter }, { session });
+      if (!current) return { ok: false, reason: "not_found" };
+      if (!toAdminNewsListItem(current, nextUpdatedAt) || !Array.isArray(current.body) ||
+          !current.body.every(isNonEmptyString) || !isValidStoredNewsMedia(current))
+        return { ok: false, reason: "not_manageable" };
+      if (current.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()) return { ok: false, reason: "edit_conflict" };
+      if (current.bodyDocument !== undefined) {
+        const rich = parseNewsBodyDocument(current.bodyDocument);
+        if (!rich || !sameNewsBodyText(current.body, newsDocumentToBody(rich))) return { ok: false, reason: "not_manageable" };
+      }
+      const originalDate = await revisionDate(database, current, session);
+      if (!originalDate) return { ok: false, reason: "not_manageable" };
+      const revision = await changeNewsAndInsertAudit({
+        database, session, newsPostId, eventId, actor: input.actor, action: "revision_started", toVersionAt: nextUpdatedAt,
+        filter: {
+          _id: newsPostId, ...activeDocumentFilter, updatedAt: input.expectedUpdatedAt,
+          publicationStatus: "review", approvalStatus: "approved", publishedAt: current.publishedAt ?? { $type: "null" },
+          requiresReapproval: { $exists: false }, revisionPublishedAt: { $exists: false },
+        },
+        set: {
+          publicationStatus: "draft", approvalStatus: "pending", publishedAt: null,
+          requiresReapproval: true, revisionPublishedAt: originalDate, updatedAt: nextUpdatedAt,
+        },
+        changedFields: current.publishedAt
+          ? ["publicationStatus", "approvalStatus", "requiresReapproval", "revisionPublishedAt", "publishedAt"]
+          : ["publicationStatus", "approvalStatus", "requiresReapproval", "revisionPublishedAt"],
+      });
+      if (!revision) return { ok: false, reason: "edit_conflict" };
+      return { ok: true, id: input.id, slug: current.slug, action: input.action,
+        publicationStatus: "draft", publishedAt: null, updatedAt: nextUpdatedAt.toISOString() };
+    }
     const change = await changeNewsAndInsertAudit({
       database,
       session,
@@ -573,8 +627,7 @@ export async function directPublishAdminNewsPost(input: {
     const current = await database.collection<MongoNewsPostDocument>(NEWS_COLLECTION_NAME)
       .findOne({ _id: newsPostId, ...activeDocumentFilter }, { session });
     if (!current) return { ok: false, reason: "not_found" };
-    if (!toAdminNewsListItem(current, transitionAt) || !isAdminEditableNews(current) ||
-        current.publicationStatus === "published" || !Array.isArray(current.body) ||
+    if (!toAdminNewsListItem(current, transitionAt) || !canPublishDirectly(current) || !Array.isArray(current.body) ||
         current.body.length === 0 || !current.body.every(isNonEmptyString) || !isValidStoredNewsMedia(current))
       return { ok: false, reason: "not_direct_publishable" };
     if (current.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()) return { ok: false, reason: "edit_conflict" };
@@ -594,6 +647,8 @@ export async function directPublishAdminNewsPost(input: {
       filter: {
         _id: newsPostId,
         ...activeDocumentFilter,
+        requiresReapproval: { $exists: false },
+        revisionPublishedAt: { $exists: false },
         publicationStatus: current.publicationStatus,
         approvalStatus: current.approvalStatus,
         publishedAt: current.publishedAt,
@@ -630,6 +685,14 @@ export async function publishAdminNews(input: {
   const eventId = new ObjectId();
   const publicationTime = createNextUpdatedAt(input.expectedUpdatedAt, input.now ?? new Date());
   return runNewsAdminTransaction(async ({ database, session }) => {
+    const current = await database.collection<MongoNewsPostDocument>(NEWS_COLLECTION_NAME)
+      .findOne({ _id: newsPostId, ...activeDocumentFilter }, { session });
+    if (!current) return { ok: false, reason: "not_found" };
+    if (current.requiresReapproval !== undefined || !toAdminNewsListItem(current, publicationTime) ||
+        !isApprovedReviewState(current.publicationStatus, current.approvalStatus, current.publishedAt))
+      return { ok: false, reason: "not_publishable" };
+    if (current.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()) return { ok: false, reason: "edit_conflict" };
+    const publishedAt = current.revisionPublishedAt ?? publicationTime;
     const change = await changeNewsAndInsertAudit({
       database,
       session,
@@ -641,6 +704,8 @@ export async function publishAdminNews(input: {
       filter: {
         _id: newsPostId,
         ...activeDocumentFilter,
+        requiresReapproval: { $exists: false },
+        revisionPublishedAt: current.revisionPublishedAt ?? { $exists: false },
         publicationStatus: "review",
         approvalStatus: "approved",
         publishedAt: null,
@@ -648,25 +713,20 @@ export async function publishAdminNews(input: {
       },
       set: {
         publicationStatus: "published",
-        publishedAt: publicationTime,
+        publishedAt,
         updatedAt: publicationTime,
       },
-      changedFields: ["publicationStatus", "publishedAt"],
+      changedFields: current.revisionPublishedAt
+        ? ["publicationStatus", "publishedAt", "revisionPublishedAt"] : ["publicationStatus", "publishedAt"],
     });
     if (change)
       return {
         ok: true,
         id: input.id,
         slug: change.after.slug,
-        publishedAt: publicationTime.toISOString(),
+        publishedAt: publishedAt.toISOString(),
         updatedAt: publicationTime.toISOString(),
       };
-    const current = await database
-      .collection<MongoNewsPostDocument>(NEWS_COLLECTION_NAME)
-      .findOne({ _id: newsPostId }, { session });
-    if (!current || current.deletedAt != null) return { ok: false, reason: "not_found" };
-    if (!isApprovedReviewState(current.publicationStatus, current.approvalStatus, current.publishedAt))
-      return { ok: false, reason: "not_publishable" };
     return { ok: false, reason: "edit_conflict" };
   });
 }
@@ -687,11 +747,12 @@ export async function updateAdminNewsDraft(input: {
       const current = await database.collection<MongoNewsPostDocument>(NEWS_COLLECTION_NAME)
         .findOne({ _id: newsPostId, ...activeDocumentFilter }, { session });
       if (!current) return { ok: false, reason: "not_found" };
-      const editable = input.actor.role === "admin" ? isAdminEditableNews(current) :
-        isEditableDraftState(current.publicationStatus, current.approvalStatus, current.publishedAt);
+      const editable = isEditableDraftState(current.publicationStatus, current.approvalStatus, current.publishedAt);
       if (!editable || !toAdminNewsListItem(current, nextUpdatedAt) || !Array.isArray(current.body) ||
           current.body.length === 0 || !current.body.every(isNonEmptyString) || !isValidStoredNewsMedia(current)) return { ok: false, reason: "not_editable" };
       if (current.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()) return { ok: false, reason: "edit_conflict" };
+      if (current.revisionPublishedAt && input.draft.slug !== current.slug &&
+          (input.actor.role !== "admin" || input.draft.slug !== "")) return { ok: false, reason: "not_editable" };
       if (input.draft.bodyDocument && input.actor.role !== "admin") return { ok: false, reason: "not_editable" };
       const resolved = resolveNewsBodyUpdate(current.body, current.bodyDocument, input.draft.body, input.draft.bodyDocument);
       if (!resolved.ok) return resolved;
@@ -719,7 +780,9 @@ export async function updateAdminNewsDraft(input: {
         filter: {
           _id: newsPostId,
           ...activeDocumentFilter,
-          publicationStatus: current.publicationStatus,
+          requiresReapproval: current.requiresReapproval ?? { $exists: false },
+          revisionPublishedAt: current.revisionPublishedAt ?? { $exists: false },
+          publicationStatus: "draft",
           approvalStatus: current.approvalStatus,
           publishedAt: current.publishedAt,
           updatedAt: input.expectedUpdatedAt,
@@ -837,7 +900,9 @@ export async function decideAdminNewsReview(input: {
             approvalStatus: "rejected",
             updatedAt: nextUpdatedAt,
           },
-      changedFields: approved ? ["approvalStatus"] : ["publicationStatus", "approvalStatus"],
+      changedFields: (before) => approved
+        ? before.requiresReapproval ? ["approvalStatus", "requiresReapproval"] : ["approvalStatus"]
+        : ["publicationStatus", "approvalStatus"],
     });
     if (change)
       return {
@@ -894,6 +959,8 @@ export async function listAdminNewsPosts(input: {
         category: 1,
         title: 1,
         summary: 1,
+        requiresReapproval: 1,
+        revisionPublishedAt: 1,
         publicationStatus: 1,
         approvalStatus: 1,
         publishedAt: 1,
@@ -972,6 +1039,10 @@ async function changeAdminNewsTrashState(input: {
         {
           _id: newsPostId,
           updatedAt: input.expectedUpdatedAt,
+          requiresReapproval: current.requiresReapproval ?? { $exists: false },
+          revisionPublishedAt: current.revisionPublishedAt ?? { $exists: false },
+          publicationStatus: current.publicationStatus,
+          approvalStatus: current.approvalStatus,
           ...(input.restore
             ? { deletedAt: { $type: "date" } }
             : {
@@ -981,6 +1052,7 @@ async function changeAdminNewsTrashState(input: {
         {
           $set: {
             deletedAt: input.restore ? null : transitionAt,
+            ...(current.revisionPublishedAt ? { requiresReapproval: true as const } : {}),
             publicationStatus: input.restore ? "draft" : "archived",
             approvalStatus: "pending",
             publishedAt: null,
@@ -1002,7 +1074,9 @@ async function changeAdminNewsTrashState(input: {
         toVersionAt: transitionAt,
         before: createNewsAuditSnapshot(current),
         after: createNewsAuditSnapshot(after),
-        changedFields: ["deletedAt", "publicationStatus", "approvalStatus", "publishedAt"],
+        changedFields: current.revisionPublishedAt && !current.requiresReapproval
+          ? ["deletedAt", "publicationStatus", "approvalStatus", "publishedAt", "requiresReapproval"]
+          : ["deletedAt", "publicationStatus", "approvalStatus", "publishedAt"],
       });
       return {
         ok: true,
@@ -1046,7 +1120,12 @@ async function changeAdminNewsMedia(input: {
       return { ok: false, reason: "not_editable" };
     const change = await changeNewsAndInsertAudit({ database, session, newsPostId, eventId: new ObjectId(),
       actor: input.actor, action: "draft_updated", toVersionAt: transitionAt,
-      filter: { _id: newsPostId, ...activeDocumentFilter, updatedAt: input.expectedUpdatedAt },
+      filter: {
+        _id: newsPostId, ...activeDocumentFilter, updatedAt: input.expectedUpdatedAt,
+        publicationStatus: "draft", approvalStatus: current.approvalStatus, publishedAt: null,
+        requiresReapproval: current.requiresReapproval ?? { $exists: false },
+        revisionPublishedAt: current.revisionPublishedAt ?? { $exists: false },
+      },
       set: { ...input.set, updatedAt: transitionAt }, changedFields: [input.changedField] });
     if (!change) return { ok: false, reason: "edit_conflict" };
     return { ok: true, id: input.id, updatedAt: transitionAt.toISOString(),

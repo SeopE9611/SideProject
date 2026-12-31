@@ -19,6 +19,8 @@ export type MongoNewsAttachment = {
 export type MongoNewsPostDocument = {
   _id: ObjectId;
   viewCount?: number;
+  requiresReapproval?: true;
+  revisionPublishedAt?: Date;
   slug: string;
   category: NewsCategory;
   title: string;

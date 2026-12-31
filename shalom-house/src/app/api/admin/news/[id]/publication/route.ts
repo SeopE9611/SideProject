@@ -1,4 +1,4 @@
-import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
+import { authorizeCurrentAdmin, hasAdminPermission } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { changeAdminNewsPublicationState, isValidAdminNewsId } from "@/features/news/news.admin-repository";
 import { validateAdminNewsPublicationStateInput } from "@/features/news/news.admin-validation";
@@ -94,6 +94,9 @@ export async function POST(request: Request, context: RouteContext) {
       }
       return jsonResponse({ ok: false, error: "validation", fieldErrors: validation.fieldErrors }, 400);
     }
+    if (validation.value.action === "revise" && !hasAdminPermission(admin, "content.update")) {
+      return jsonResponse({ ok: false, error: "forbidden" }, 403);
+    }
     const result = await changeAdminNewsPublicationState({
       id,
       action: validation.value.action,
@@ -116,7 +119,7 @@ export async function POST(request: Request, context: RouteContext) {
           {
             ok: false,
             error: "not_manageable",
-            message: "현재 게시 상태에서는 게시 중단 또는 보관을 처리할 수 없습니다.",
+            message: "현재 상태에서는 요청한 변경을 처리할 수 없습니다.",
           },
           409,
         );
@@ -130,7 +133,7 @@ export async function POST(request: Request, context: RouteContext) {
         409,
       );
     }
-    const publication = result.action === "unpublish" ? "unpublished" : "archived";
+    const publication = result.action === "revise" ? "revision" : result.action === "unpublish" ? "unpublished" : "archived";
     return jsonResponse(
       {
         ...result,

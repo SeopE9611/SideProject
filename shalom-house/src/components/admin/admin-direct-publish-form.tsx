@@ -1,9 +1,12 @@
 "use client";
 
+import { withListReturn } from "@/components/admin/with-list-return";
+
 import { useRouter } from "next/navigation";
 import { useId, useState, type FormEvent } from "react";
 
 type AdminDirectPublishFormProps = {
+  returnTo?: string;
   id: string;
   endpoint: string;
   expectedUpdatedAt: string;
@@ -58,7 +61,7 @@ export function AdminDirectPublishForm(props: AdminDirectPublishFormProps) {
         typeof body.redirectTo === "string" &&
         body.redirectTo.startsWith("/admin/")
       ) {
-        router.push(body.redirectTo);
+        router.push(withListReturn(body.redirectTo, props.returnTo));
         router.refresh();
         return;
       }

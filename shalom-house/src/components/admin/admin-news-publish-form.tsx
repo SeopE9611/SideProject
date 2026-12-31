@@ -1,11 +1,14 @@
 "use client";
 
+import { withListReturn } from "@/components/admin/with-list-return";
+
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import { validateAdminNewsPublishInput, type AdminNewsPublishFieldErrors } from "@/features/news/news.admin-validation";
 
 export type AdminNewsPublishFormProps = {
+  returnTo?: string;
   postId: string;
   expectedUpdatedAt: string;
 };
@@ -83,7 +86,7 @@ export function AdminNewsPublishForm(props: AdminNewsPublishFormProps) {
       ) {
         const fallback = `/admin/news/${props.postId}?published=1`;
         const redirectTo = responseBody.redirectTo.startsWith("/admin/news/") ? responseBody.redirectTo : fallback;
-        router.push(redirectTo);
+        router.push(withListReturn(redirectTo, props.returnTo));
         router.refresh();
         return;
       }

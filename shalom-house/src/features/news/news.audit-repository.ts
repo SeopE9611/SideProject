@@ -16,6 +16,31 @@ import { ADMIN_NEWS_ATTACHMENT_MAX_BYTES, isValidNewsAttachmentLabel, normalizeN
 
 export const NEWS_AUDIT_COLLECTION_NAME = "news_audit_events";
 
+type RevisionState = Pick<NewsAuditSnapshot, "publicationStatus" | "approvalStatus"> & { requiresReapproval: boolean };
+
+function validRevisionState(value: unknown, after: boolean) {
+  return typeof value === "object" && value !== null &&
+    "publicationStatus" in value && value.publicationStatus === (after ? "draft" : "review") &&
+    "approvalStatus" in value && value.approvalStatus === (after ? "pending" : "approved") &&
+    "requiresReapproval" in value && value.requiresReapproval === after;
+}
+
+// 관리자는 게시일을 유지하고 게시 담당자는 비운다. 두 경우 모두 같은 버전의 중단 기록만 신뢰한다.
+export async function findUnpublishedNewsDate(
+  database: Db, newsPostId: ObjectId, updatedAt: Date, publishedAt: Date | null, session?: ClientSession,
+) {
+  const event = await database.collection<MongoNewsAuditEventDocument>(NEWS_AUDIT_COLLECTION_NAME).findOne({
+    newsPostId, schemaVersion: 1, action: "unpublished", occurredAt: updatedAt, toVersionAt: updatedAt,
+    "before.publicationStatus": "published", "before.approvalStatus": "approved",
+    "before.publishedAt": publishedAt ?? { $type: "date" },
+    "after.publicationStatus": "review", "after.approvalStatus": "approved",
+    "after.publishedAt": publishedAt ?? { $type: "null" },
+  }, { session, projection: { "before.publishedAt": 1 } });
+  const before = event?.before;
+  return before && "publishedAt" in before && isValidDate(before.publishedAt) && before.publishedAt <= updatedAt
+    ? before.publishedAt : null;
+}
+
 export type MongoNewsAuditEventDocument = {
   _id: ObjectId;
   schemaVersion: 1;
@@ -25,8 +50,8 @@ export type MongoNewsAuditEventDocument = {
   occurredAt: Date;
   fromVersionAt: Date | null;
   toVersionAt: Date;
-  before: NewsAuditSnapshot | null;
-  after: NewsAuditSnapshot;
+  before: NewsAuditSnapshot | RevisionState | null;
+  after: NewsAuditSnapshot | RevisionState;
   changedFields: NewsAuditChangedField[];
 };
 
@@ -112,6 +137,15 @@ export async function insertNewsAuditEvent(input: InsertNewsAuditEventInput): Pr
     throw new Error("감사 이벤트 데이터가 유효하지 않습니다.");
   }
 
+  const revision = input.action === "revision_started";
+  const before = revision && input.before ? {
+    publicationStatus: input.before.publicationStatus, approvalStatus: input.before.approvalStatus, requiresReapproval: false,
+  } : input.before;
+  const after = revision ? {
+    publicationStatus: input.after.publicationStatus, approvalStatus: input.after.approvalStatus, requiresReapproval: true,
+  } : input.after;
+  if (revision && (!validRevisionState(before, false) || !validRevisionState(after, true)))
+    throw new Error("수정용 초안 전환 상태가 유효하지 않습니다.");
   const document: MongoNewsAuditEventDocument = {
     _id: input.eventId,
     schemaVersion: 1,
@@ -121,8 +155,8 @@ export async function insertNewsAuditEvent(input: InsertNewsAuditEventInput): Pr
     occurredAt: input.occurredAt,
     fromVersionAt: input.fromVersionAt,
     toVersionAt: input.toVersionAt,
-    before: input.before,
-    after: input.after,
+    before,
+    after,
     changedFields,
   };
   await input.database
@@ -140,6 +174,7 @@ const adminAuditActionLabels: Record<string, string> = {
   published: "게시",
   direct_published: "바로 게시",
   unpublished: "게시 중단",
+  revision_started: "수정용 초안 전환",
   archived: "보관",
   soft_deleted: "삭제",
   restored: "복구",
@@ -153,6 +188,8 @@ const adminAuditFieldLabels: Record<string, string> = {
   body: "본문",
   bodyDocument: "본문 서식",
   deletedAt: "삭제일",
+  requiresReapproval: "재승인 필요 여부",
+  revisionPublishedAt: "기존 게시일 보존 정보",
   coverImage: "대표 활동사진",
   attachment: "PDF 첨부파일",
   publicationStatus: "게시 상태",
@@ -221,7 +258,9 @@ export async function listAdminNewsAuditHistory(input: {
       (event.fromVersionAt === null || isValidDate(event.fromVersionAt)) &&
       isValidDate(event.toVersionAt) &&
       (event.occurredAt as Date).getTime() === (event.toVersionAt as Date).getTime() &&
-      (event.before === null || isValidSnapshot(event.before)) && isValidSnapshot(event.after) &&
+      (event.action === "revision_started"
+        ? validRevisionState(event.before, false) && validRevisionState(event.after, true)
+        : (event.before === null || isValidSnapshot(event.before)) && isValidSnapshot(event.after)) &&
       Array.isArray(event.changedFields) &&
       event.changedFields.every((field) => typeof field === "string" && newsAuditChangedFields.includes(field as never)) &&
       new Set(event.changedFields).size === event.changedFields.length;
