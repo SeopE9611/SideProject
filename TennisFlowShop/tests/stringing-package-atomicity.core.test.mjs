@@ -2452,6 +2452,397 @@ const catalog = [
 }));
 const catalogIds = result => result.products.map(p => p._id).join("");
 
+// 실제 검색 컴포넌트의 이벤트와 JSX를 실행한다. DOM의 기본 포커스 이동은 모의하지 않는다.
+function mountSearchBox() {
+  const hooks = [], requests = [], timers = new Map(), listeners = new Map();
+  let cursor, effects, tree, selected = 0, focusCount = 0, updates = 0;
+  const hook = init => hooks[cursor++] ??= init();
+  const useEffect = (run, deps) => {
+    const slot = hook(() => ({}));
+    if (!slot.deps || deps.some((dep, i) => dep !== slot.deps[i])) {
+      effects.push(() => { slot.cleanup?.(); slot.run = run; slot.cleanup = run(); slot.deps = deps; });
+    }
+  };
+  const react = {
+    useRef: current => hook(() => ({ current })),
+    useState(initial) {
+      const slot = hook(() => ({ value: initial }));
+      return [slot.value, next => { updates++; slot.value = typeof next === "function" ? next(slot.value) : next; }];
+    },
+    useCallback: fn => hook(() => fn), useLayoutEffect: useEffect,
+  };
+  const node = (type, props) => ({ type, props });
+  const imports = {
+    react, "react/jsx-runtime": { jsx: node, jsxs: node },
+    "lucide-react": { Search: "icon", SearchX: "icon" },
+    "@/components/ui/input": { Input: "input" }, "@/components/ui/button": { Button: "button" },
+    "next/link": { default: "link" },
+  };
+  const input = { focus() { focusCount++; document.activeElement = input; find("input")[0].onFocus(); } };
+  const panel = { contains: element => element === link || element === retry };
+  const link = {}, retry = {};
+  const root = { contains: element => element === input || panel.contains(element) };
+  const document = {
+    activeElement: input,
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: type => listeners.delete(type),
+  };
+  const { outputText } = ts.transpileModule(read("components/SearchPreview.tsx"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, {
+    exports, require(name) { assert.ok(Object.hasOwn(imports, name), name); return imports[name]; },
+    document, AbortController, console: { error() {} },
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout: fn => timers.delete(fn),
+    fetch: (url, init) => new Promise((resolve, reject) => {
+      requests.push({ url, signal: init?.signal, resolve, reject,
+        respond(data, status = 200) { resolve({ ok: status === 200, status, json: async () => data }); } });
+    }),
+  });
+  function nodes(child) {
+    if (Array.isArray(child)) return child.flatMap(nodes);
+    return child?.props ? [child, ...nodes(child.props.children)] : [];
+  }
+  const find = type => nodes(tree).filter(n => n.type === type).map(n => n.props);
+  const textOf = child => Array.isArray(child) ? child.map(textOf).join("") :
+    child?.props ? textOf(child.props.children) : typeof child === "string" || typeof child === "number" ? String(child) : "";
+  function render() {
+    cursor = 0; effects = [];
+    tree = exports.default({ onSelect: () => selected++ });
+    for (const { type, props } of nodes(tree)) {
+      if (props.ref) props.ref.current = type === "input" ? input : props === tree.props ? root : panel;
+    }
+    effects.forEach(run => run());
+  }
+  render();
+  return {
+    requests, timers, document, link, input, retry, find, render,
+    get root() { return tree.props; }, get field() { return find("input")[0]; },
+    get links() { return find("link").map(p => p.href); }, get text() { return textOf(tree); },
+    get selected() { return selected; }, get focusCount() { return focusCount; },
+    change(value) { this.field.onChange({ currentTarget: { value } }); render(); },
+    fire() {
+      assert.deepEqual([...timers.values()], [300]);
+      const [run] = timers.keys(); timers.delete(run); run(); render();
+      return requests.at(-1);
+    },
+    async settle() { await new Promise(resolve => setImmediate(resolve)); render(); },
+    pointer(target) { listeners.get("pointerdown")({ target }); render(); },
+    get updates() { return updates; },
+    replayEffects() { this.unmount(); for (const slot of hooks) if (slot.run) slot.cleanup = slot.run(); },
+    blur(relatedTarget) { document.activeElement = relatedTarget; tree.props.onBlur({ currentTarget: root, relatedTarget }); render(); },
+    escape(isComposing = false) {
+      tree.props.onKeyDown({ key: "Escape", target: document.activeElement, nativeEvent: { isComposing }, preventDefault() {} }); render();
+    },
+    unmount() { for (const slot of hooks) slot.cleanup?.(); },
+  };
+}
+
+const spinString = { _id: "1".repeat(24), type: "product", name: "포트폴리오 데모 스핀 1.25",
+  price: 23000, salePrice: 19000, image: "/spin.png" };
+const spinRacket = { _id: "racket-2", type: "racket", name: "포트폴리오 데모 스핀 라켓", price: 125000 };
+
+test("검색창은 마지막 유효 입력만 300ms 후 요청하고 입력 즉시 기존 링크를 없앤다", async () => {
+  const box = mountSearchBox();
+  box.replayEffects();
+  for (const term of ["", "ㅅ", " ", "ㅅㅍ", ""]) box.change(term);
+  assert.equal(box.timers.size, 0);
+  for (const term of ["ㅅ", "ㅅㅍ"]) box.change(term);
+  assert.equal(box.requests.length, 0);
+  assert.equal(box.text, "");
+  const req = box.fire();
+  assert.equal(req.url, "/api/search?query=" + encodeURIComponent("ㅅㅍ"));
+  assert.equal(box.field["aria-busy"], true);
+  assert.equal(box.text, "검색 중입니다.");
+  req.respond([spinString, spinRacket]);
+  await box.settle();
+  assert.deepEqual(box.links, ["/products/" + spinString._id, "/rackets/racket-2"]);
+  assert.match(box.text, /검색 결과 2건/);
+  const previous = box.find("link")[0];
+  box.change("ㅅㅍㄹㅋ");
+  assert.deepEqual(box.links, []);
+  assert.equal(box.text, "");
+  let blocked = 0;
+  for (const event of [previous.onClick, previous.onAuxClick]) event({ preventDefault: () => blocked++ });
+  assert.equal(blocked, 2);
+  assert.equal(box.selected, 0);
+  box.fire().respond([spinRacket]);
+  assert.deepEqual(box.links, []);
+  await box.settle();
+  assert.deepEqual(box.links, ["/rackets/racket-2"]);
+  box.change("검색표본없음2979");
+  assert.equal(box.text, "");
+  box.fire().respond([]);
+  await box.settle();
+  assert.equal(box.text, "“검색표본없음2979”에 대한 검색 결과가 없습니다.");
+  box.change("새 검색");
+  assert.equal(box.text, "");
+  box.unmount();
+  assert.equal(box.timers.size, 0);
+});
+
+test("검색창은 취소를 따르는 요청과 무시하는 요청 모두 입력 직후 무효화한다", async () => {
+  const box = mountSearchBox();
+  box.change("헤드");
+  const a = box.fire();
+  a.signal.addEventListener("abort", () => a.reject(a.signal.reason));
+  box.change("윌슨");
+  await box.settle();
+  assert.ok(a.signal.aborted);
+  assert.equal(box.text, "");
+  const b = box.fire();
+  box.change("헤드");
+  b.respond([spinRacket]);
+  await box.settle();
+  assert.equal(box.text, "");
+  const latest = box.fire();
+  assert.notEqual(latest.signal, a.signal);
+  assert.equal(latest.signal.aborted, false);
+  latest.respond([spinString]);
+  await box.settle();
+  assert.deepEqual(box.links, ["/products/" + spinString._id]);
+});
+
+test("검색창은 A→B→A 역순 성공·실패·빈 결과와 지연된 JSON을 구분한다", async () => {
+  const box = mountSearchBox();
+  for (const finish of [req => req.respond([spinRacket]), req => req.respond([]), req => req.reject(new Error())]) {
+    box.change("헤드");
+    const a1 = box.fire();
+    box.change("윌슨");
+    const b = box.fire();
+    box.change("헤드");
+    const a2 = box.fire();
+    a2.respond([spinString]);
+    await box.settle();
+    finish(b);
+    finish(a1);
+    await box.settle();
+    assert.deepEqual(box.links, ["/products/" + spinString._id]);
+    assert.ok(a1.signal.aborted && b.signal.aborted && !a2.signal.aborted);
+  }
+  box.change("이전");
+  const parsing = box.fire();
+  let finishJson;
+  parsing.resolve({ ok: true, json: () => new Promise(resolve => { finishJson = resolve; }) });
+  await box.settle();
+  box.change("최신");
+  const current = box.fire();
+  finishJson([spinRacket]);
+  await box.settle();
+  assert.equal(box.text, "검색 중입니다.");
+  assert.ok(!current.signal.aborted);
+  box.change("다음");
+  assert.ok(current.signal.aborted);
+});
+
+test("검색창은 삭제·외부 터치·포커스 이탈·Escape·종료 후 늦은 성공과 실패를 무시한다", async () => {
+  const box = mountSearchBox();
+  for (const close of [() => box.change(""), () => box.change("  "), () => box.pointer({}),
+    () => box.blur({}), () => box.blur(null), () => box.escape()]) {
+    for (const failed of [false, true]) {
+      box.document.activeElement = box.input;
+      box.field.onFocus();
+      box.change("헐크");
+      const req = box.fire();
+      close();
+      assert.ok(req.signal.aborted);
+      assert.equal(box.timers.size, 0);
+      if (failed) req.reject(new Error());
+      else req.respond([spinString]);
+      await box.settle();
+      assert.equal(box.text, "");
+      assert.equal(box.field["aria-busy"], false);
+    }
+  }
+  box.change("헐크");
+  const first = box.fire();
+  box.pointer({});
+  assert.equal(box.field.value, "헐크");
+  box.field.onFocus();
+  const next = box.fire();
+  first.respond([]);
+  await box.settle();
+  assert.equal(box.text, "검색 중입니다.");
+  const mobile = mountSearchBox();
+  mobile.change("ㅅㅍ");
+  const closing = mobile.fire();
+  mobile.unmount();
+  const updates = mobile.updates;
+  assert.ok(closing.signal.aborted && !next.signal.aborted);
+  closing.respond([spinString]);
+  next.respond([spinRacket]);
+  await box.settle();
+  assert.equal(mobile.updates, updates);
+  assert.deepEqual(box.links, ["/rackets/racket-2"]);
+});
+
+test("검색창은 HTTP·네트워크·JSON·잘못된 항목을 빈 결과와 구분하며 오류 원문을 숨긴다", async () => {
+  const box = mountSearchBox();
+  const invalid = [null, undefined, 1, "문자열", {}, { message: "서버 원문" }, [null], [spinRacket, {}],
+    ...[{ _id: "" }, { _id: "../other" }, { type: "other" }, { name: 3 }, { price: "100" },
+      { salePrice: null }, { image: {} }].map(fields => [{ ...spinString, ...fields }]),
+    [{ ...spinRacket, _id: "a/b" }]];
+  for (const fail of [
+    ...[400, 401, 403, 404, 429, 500, 503].map(status => req => req.respond([], status)),
+    req => req.reject(new Error("네트워크 실패")),
+    req => req.resolve({ ok: true, json: async () => { throw new SyntaxError(); } }),
+    ...invalid.map(data => req => req.respond(data)),
+  ]) {
+    box.change("헐크");
+    assert.equal(box.text, "");
+    fail(box.fire());
+    await box.settle();
+    assert.equal(box.field.value, "헐크");
+    assert.match(box.text, /검색 결과를 불러오지 못했습니다/);
+    assert.doesNotMatch(box.text, /없습니다|서버 원문|네트워크 실패/);
+    assert.deepEqual(box.links, []);
+    assert.equal(box.find("button")[0].type, "button");
+  }
+  const previousRetry = box.find("button")[0];
+  box.change("스핀");
+  previousRetry.onClick();
+  assert.equal(box.find("button").length, 0);
+  assert.equal(box.text, "");
+  box.fire().respond([{ _id: spinString._id, name: "스핀", type: "product" }]);
+  await box.settle();
+  assert.equal(box.links.length, 1);
+  assert.equal(box.find("img").length, 0);
+  box.change("라켓");
+  box.fire().respond([{ ...spinRacket, _id: "중고.1", image: "javascript:invalid" }]);
+  await box.settle();
+  assert.deepEqual(box.links, ["/rackets/" + encodeURIComponent("중고.1")]);
+  assert.equal(box.find("img").length, 0);
+});
+
+test("검색창 재시도는 포커스를 먼저 복귀시키고 중복 실행과 변경·종료 뒤 응답을 차단한다", async () => {
+  const box = mountSearchBox();
+  for (const outcome of ["성공", "빈 결과", "실패", "변경", "닫기"]) {
+    box.document.activeElement = box.input;
+    box.field.onFocus();
+    box.change("ㅅ ㅍ");
+    const first = box.fire();
+    first.respond({ message: "서버 오류" }, 500);
+    await box.settle();
+    box.blur(box.retry);
+    const button = box.find("button")[0];
+    const count = box.requests.length;
+    button.onClick();
+    button.onClick();
+    box.render();
+    assert.equal(box.requests.length, count + 1);
+    assert.equal(box.timers.size, 0);
+    assert.equal(box.document.activeElement, box.input);
+    assert.equal(box.text, "검색 중입니다.");
+    assert.equal(box.find("button").length, 0);
+    const retry = box.requests.at(-1);
+    assert.equal(retry.url, first.url);
+    assert.notEqual(retry.signal, first.signal);
+    if (outcome === "변경") box.change("윌슨");
+    if (outcome === "닫기") box.pointer({});
+    if (outcome === "실패") retry.reject(new Error());
+    else retry.respond(outcome === "빈 결과" ? [] : [spinRacket]);
+    await box.settle();
+    if (outcome === "성공") assert.deepEqual(box.links, ["/rackets/racket-2"]);
+    else if (outcome === "빈 결과") assert.match(box.text, /결과가 없습니다/);
+    else if (outcome === "실패") assert.equal(box.find("button").length, 1);
+    else {
+      assert.ok(retry.signal.aborted);
+      assert.equal(box.text, "");
+    }
+  }
+});
+
+test("검색창은 제거할 내부 포커스만 복귀시키고 정상 링크 선택과 외부 포커스를 보존한다", async () => {
+  const box = mountSearchBox();
+  box.change("이전");
+  const old = box.fire();
+  box.change("ㅅㅍ");
+  box.fire().respond([spinString, spinRacket]);
+  await box.settle();
+  for (const target of [box.link, box.link, box.input, box.link]) box.blur(target);
+  assert.equal(box.selected, 0);
+  assert.equal(box.links.length, 2);
+  box.change("ㅅㅍㄹㅋ");
+  assert.equal(box.focusCount, 1);
+  assert.equal(box.document.activeElement, box.input);
+  box.fire().respond([spinRacket]);
+  await box.settle();
+  box.blur(box.link);
+  assert.equal(box.root["data-search-active"], true);
+  box.escape();
+  assert.equal(box.root["data-search-active"], false);
+  assert.equal(box.field.value, "");
+  assert.equal(box.focusCount, 2);
+  assert.equal(box.timers.size, 0);
+  box.change("ㅅㅍ");
+  box.fire().respond([spinString, spinRacket]);
+  await box.settle();
+  box.pointer(box.link);
+  box.blur(null);
+  const link = box.find("link")[1];
+  const click = { preventDefault() { assert.fail("정상 선택 차단"); } };
+  link.onAuxClick(click);
+  assert.equal(box.selected, 0);
+  link.onClick(click);
+  assert.equal(box.selected, 1);
+  old.respond([spinString]);
+  await box.settle();
+  assert.equal(box.text, "");
+  box.change("헤드");
+  const pending = box.fire();
+  const external = {};
+  box.blur(external);
+  pending.respond([spinString]);
+  await box.settle();
+  assert.equal(box.document.activeElement, external);
+  assert.equal(box.focusCount, 2);
+  assert.equal(box.text, "");
+});
+
+test("검색창은 한글 조합 중 초기화하지 않고 조합 종료와 마지막 입력을 한 번만 검색한다", async () => {
+  const box = mountSearchBox();
+  box.change("스핀");
+  box.fire().respond([spinString]);
+  await box.settle();
+  box.field.onCompositionStart({ currentTarget: { value: "스핀" } });
+  box.change("ㅎ");
+  box.escape(true);
+  assert.equal(box.field.value, "ㅎ");
+  assert.deepEqual(box.links, []);
+  assert.equal(box.timers.size, 0);
+  box.field.onCompositionEnd({ currentTarget: { value: "ㅎㅋ" } });
+  box.change("ㅎㅋ");
+  assert.equal(box.fire().url, "/api/search?query=" + encodeURIComponent("ㅎㅋ"));
+  box.field.onCompositionStart({ currentTarget: { value: "ㅎㅋ" } });
+  box.pointer({});
+  box.field.onCompositionEnd({ currentTarget: { value: "헐" } });
+  box.change("헐");
+  assert.equal(box.timers.size, 0);
+});
+
+test("검색창은 일반·초성 검색어를 그대로 인코딩하고 상품 할인·라켓 단일 가격과 링크를 유지한다", async () => {
+  const box = mountSearchBox();
+  const hulk = { ...spinString, _id: "3".repeat(24), name: "가연스포츠 헐크", price: 11000, salePrice: 9000 };
+  const clash = { ...spinRacket, _id: "4".repeat(24), name: "CLASH 100 V2", price: 139000 };
+  for (const term of ["헐크", "ㅎㅋ", "ㅎ ㅋ", "ㄱㅇㅅㅍㅊ", "ㄱㅇㅅㅍㅊㅎㅋ", "ㄱㅇㅅㅍㅊ ㅎㅋ",
+    "ㅅㅍ", "ㅅ ㅍ", "ㅅㅍㄹㅋ", "ㅅㅍ ㄹㅋ", "Wilson", "CLASH 100 V2", "1.25", "스핀 1.25", "A+B & #"]) {
+    box.change(term);
+    const req = box.fire();
+    assert.equal(req.url, "/api/search?query=" + encodeURIComponent(term));
+    req.respond([hulk, spinString, clash, spinRacket]);
+    await box.settle();
+  }
+  assert.deepEqual(box.links, ["/products/" + hulk._id, "/products/" + spinString._id, "/rackets/" + clash._id, "/rackets/racket-2"]);
+  assert.equal(box.find("del").length, 2);
+  assert.equal(box.find("img")[0].src, "/spin.png");
+  assert.match(box.text, /판매가 9,000원정가 11,000원/);
+  assert.match(box.text, /판매가 19,000원정가 23,000원/);
+  assert.match(box.text, /중고 라켓139,000원/);
+  assert.match(box.text, /중고 라켓125,000원/);
+});
+
 function searchGet(db, role) {
   const { GET } = load("app/api/search/route.ts", {
     "next/server": { NextResponse: Response },
