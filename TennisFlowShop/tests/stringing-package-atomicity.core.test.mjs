@@ -2452,27 +2452,48 @@ const catalog = [
 }));
 const catalogIds = result => result.products.map(p => p._id).join("");
 
-function searchPreview(products, used_rackets = [], isAdmin = false) {
+function searchGet(db, role) {
+  const { GET } = load("app/api/search/route.ts", {
+    "next/server": { NextResponse: Response },
+    "@/lib/mongodb": { default: Promise.resolve({ db: () => db }) },
+    "@/lib/hangul-utils": load("lib/hangul-utils.ts"),
+    "@/lib/product-pricing": load("lib/product-pricing.ts"),
+    "@/lib/public-visibility": load("lib/public-visibility.ts"),
+    "@/lib/public-visibility-viewer": load("lib/public-visibility-viewer.ts", {
+      "server-only": {}, mongodb: { ObjectId },
+      "next/headers": { cookies: () => ({ get: key => key === "accessToken" && role ? { value: role } : undefined }) },
+      "@/lib/auth.utils": { verifyAccessToken: token => ({ role: token }) },
+      "@/lib/admin/roles": load("lib/admin/roles.ts"),
+    }),
+  });
+  return query => GET(new Request("https://synthetic.invalid/api/search?query=" + encodeURIComponent(query)));
+}
+
+function searchPreview(products, used_rackets = [], role) {
   const calls = [];
   function match(doc, filter) {
     return Object.entries(filter).every(([key, value]) => {
       if (key === "$and") return value.every(part => match(doc, part));
       if (key === "$or") return value.some(part => match(doc, part));
-      if (value?.$regex) return [doc[key]].flat().some(v => new RegExp(value.$regex, value.$options).test(v ?? ""));
+      if (value?.$regex !== undefined) {
+        const regex = new RegExp(value.$regex, value.$options);
+        return [doc[key]].flat().some(v => typeof v === "string" && regex.test(v));
+      }
       return matches(doc, { [key]: value });
     });
   }
   const db = { collection(name) {
     const docs = { products, used_rackets }[name];
     return { find(filter) {
-      let projection;
+      const call = { name, filter };
+      calls.push(call);
       return {
-        project(fields) { projection = fields; return this; },
+        project(fields) { call.projection = fields; return this; },
         limit(n) {
-          calls.push({ name, projection, n });
+          call.n = n;
           return { toArray: () => docs.filter(doc => match(doc, filter)).slice(0, n).map(doc => {
             const row = { _id: doc._id };
-            for (const [field, spec] of Object.entries(projection)) {
+            for (const [field, spec] of Object.entries(call.projection)) {
               const value = get(doc, field);
               if (value === undefined) continue;
               if (field.startsWith("inventory.")) (row.inventory ??= {})[field.split(".")[1]] = value;
@@ -2484,17 +2505,11 @@ function searchPreview(products, used_rackets = [], isAdmin = false) {
       };
     } };
   } };
-  const { GET } = load("app/api/search/route.ts", {
-    "next/server": { NextResponse: Response },
-    "@/lib/mongodb": { default: Promise.resolve({ db: () => db }) },
-    "@/lib/hangul-utils": load("lib/hangul-utils.ts"),
-    "@/lib/product-pricing": load("lib/product-pricing.ts"),
-    "@/lib/public-visibility": load("lib/public-visibility.ts"),
-    "@/lib/public-visibility-viewer": { getVisibilityViewerFromCookies: () => ({ isAdmin }) },
-  });
+  const getResponse = searchGet(db, role);
+  const isAdmin = role === "admin" || role === "superadmin";
   return async query => {
     calls.length = 0;
-    const res = await GET(new Request("https://synthetic.invalid/api/search?query=" + encodeURIComponent(query)));
+    const res = await getResponse(query);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("Cache-Control"), isAdmin && query.trim() ? "no-store" : "public, s-maxage=15, stale-while-revalidate=30");
     const rows = await res.json();
@@ -2533,7 +2548,9 @@ test("통합 검색 할인 활성화와 가격 경계 및 레거시 숫자 문�
   const query = searchPreview(inputs.map((p, i) => ({ ...p, _id: i, name: "긴 상품명".repeat(15) })));
   for (let i = 0; i < inputs.length; i += 10) {
     const batch = inputs.slice(i, i + 10);
-    const { rows } = await searchPreview(batch.map((p, j) => ({ ...p, _id: j, name: "가격" })))("가격");
+    const search = searchPreview(batch.map((p, j) => ({ ...p, _id: j, name: "가격" })));
+    const { rows } = await search("가격");
+    assert.deepEqual((await search("ㄱㄱ")).rows, rows);
     assert.equal(rows.length, batch.length);
     for (const [j, row] of rows.entries()) {
       assert.equal(row.salePrice ?? row.price, getEffectiveProductPrice(batch[j]));
@@ -2558,12 +2575,173 @@ test("통합 검색 혼합 결과·초성·공개 범위 및 라켓 가격을 �
     { _id: "R", name: racket.model, type: "racket", brand: "Wilson", price: 139000, image: "first" },
   ]);
   assert.deepEqual(calls.map(c => c.n), [10, 10]);
-  assert.deepEqual((await searchPreview(products, rackets, true)("Wilson")).rows.map(r => r._id), ["P", "H", "R", "I"]);
+  assert.deepEqual((await searchPreview(products, rackets, "admin")("Wilson")).rows.map(r => r._id), ["P", "H", "R", "I"]);
   const initials = await query("ㅎㅋ");
-  assert.deepEqual(initials.calls.map(c => c.n), [50, 50]);
+  assert.deepEqual(initials.calls.map(c => [c.name, c.n]), [["products", 10], ["used_rackets", 10]]);
+  for (const { name, filter, projection } of initials.calls) {
+    const [visibility, search] = filter.$and;
+    assert.ok(visibility.isVisible);
+    assert.ok(name === "products" ? visibility.isDeleted : visibility.$or);
+    const fields = [name === "products" ? "name" : "model", "brand", "searchKeywords"];
+    assert.deepEqual(Array.from(search.$or, condition => Object.keys(condition)[0]), fields);
+    for (const condition of search.$or) {
+      const { $regex, $options } = Object.values(condition)[0];
+      const pattern = new RegExp($regex, $options);
+      assert.match("헐크", pattern);
+      assert.doesNotMatch("헤드 카본", pattern);
+    }
+    assert.equal(projection.images.$slice, 1);
+    assert.ok(!("inventory" in projection) && !("searchKeywords" in projection));
+  }
   for (const term of ["헐크", "별칭", "ㅎㅋ"]) assert.deepEqual((await query(term)).rows, [rows[0]]);
   assert.deepEqual((await query("없음")).rows, []);
   assert.deepEqual((await query(" ")).calls, []);
+});
+
+test("통합 검색 초성 19종의 양 끝 음절과 쌍자음 경계를 구분한다", () => {
+  const { getHangulInitials, getHangulInitialSearch } = load("lib/hangul-utils.ts");
+  const initials = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+  for (const [i, initial] of Array.from(initials).entries()) {
+    const pattern = new RegExp(getHangulInitialSearch(initial).pattern);
+    const start = 0xac00 + i * 588;
+    assert.match(initial, pattern);
+    for (const code of [start, start + 587]) {
+      assert.match(String.fromCharCode(code), pattern);
+      assert.equal(getHangulInitials(String.fromCharCode(code)), initial);
+    }
+    assert.doesNotMatch(String.fromCharCode(start - 1, start + 588), pattern);
+  }
+  assert.equal(getHangulInitials("가연스포츠 헐크 헤드 호크 힣"), "ㄱㅇㅅㅍㅊ ㅎㅋ ㅎㄷ ㅎㅋ ㅎ");
+  assert.equal(getHangulInitials("포트폴리오 데모 스핀 1.25"), "ㅍㅌㅍㄹㅇ ㄷㅁ ㅅㅍ 1.25");
+  for (const term of [..."ㄳㄵㄶㄺㄻㄼㄽㄾㄿㅀㅄ", "", " ", "ㅎㄳ", "ㅎ크", "Aㅋ", "1ㅋ", "ㅎ.*ㅋ"]) {
+    assert.equal(getHangulInitialSearch(term), null);
+  }
+});
+
+test("통합 검색은 각 컬렉션에서 500건 중 유일한 초성 일치를 제한 전에 찾는다", async () => {
+  for (const position of [1, 10, 49, 50, 51, 100, 500]) {
+    for (const type of ["product", "racket"]) {
+      const field = type === "product" ? "name" : "model";
+      const docs = Array.from({ length: 500 }, (_, i) => ({
+        _id: i + 1, [field]: i + 1 === position ? "가연스포츠 헐크" : "테니스",
+      }));
+      const search = type === "product" ? searchPreview(docs) : searchPreview([], docs);
+      const { rows, calls } = await search("ㅎㅋ");
+      assert.deepEqual(rows.map(r => [r.type, r._id]), [[type, String(position)]]);
+      assert.deepEqual(calls.map(c => c.n), [10, 10]);
+    }
+  }
+  const products = Array.from({ length: 30 }, (_, i) => ({ _id: i, name: "헐크" }));
+  const rackets = products.map(p => ({ _id: p._id, model: "호크" }));
+  for (const count of [0, 3, 30]) {
+    const { rows } = await searchPreview(products.slice(0, count), rackets)("ㅎㅋ");
+    assert.equal(rows.length, 10);
+    assert.deepEqual(rows.map(r => r.type), rows.map((_, i) => i < count ? "product" : "racket"));
+  }
+});
+
+test("통합 검색은 초성 사이 일반 공백만 건너뛰며 헐크와 데모 스핀의 판매가를 유지한다", async () => {
+  const search = searchPreview([
+    { _id: "H", name: "가연스포츠 헐크", price: 11000, inventory: { isSale: true, salePrice: 9000 } },
+    { _id: "F", name: "가연스포츠 퍼펙트파이어" }, { _id: "I", name: "가연스포츠 아이스크림" },
+    { _id: "A", name: "헤드 호크" }, { _id: "B", name: "헤드  호크터치" },
+    ...["헤드 카본", "하이브리드 코어", "하1크", "하A크", "하-크", "하\t크", "스나핀"].map(name => ({ _id: name, name })),
+  ]);
+  const ids = async term => (await search(term)).rows.map(r => r._id);
+  const hulk = (await search("헐크")).rows;
+  assert.deepEqual(hulk.map(r => [r._id, r.price, r.salePrice]), [["H", 11000, 9000]]);
+  for (const term of ["ㅎㅋ", "ㅎ ㅋ", "ㅎ  ㅋ", "\t ㅎㅋ \n"]) {
+    assert.deepEqual(await ids(term), ["H", "A", "B"]);
+    assert.deepEqual((await search(term)).rows[0], hulk[0]);
+  }
+  assert.deepEqual(await ids("ㅎㄷㅎㅋ"), ["A", "B"]);
+  for (const term of ["가연스포츠", "ㄱㅇㅅㅍㅊ", "ㅅㅍ"]) assert.deepEqual(await ids(term), ["H", "F", "I"]);
+  for (const term of ["가연스포츠 헐크", "ㄱㅇㅅㅍㅊㅎㅋ", "ㄱㅇㅅㅍㅊ ㅎㅋ"]) {
+    assert.deepEqual((await search(term)).rows, hulk);
+  }
+  for (const term of ["ㅎ\tㅋ", "ㅎ-ㅋ", "ㅉㅉ"]) assert.deepEqual(await ids(term), []);
+
+  const demo = searchPreview([
+    { _id: "S", name: "포트폴리오 데모 스핀 1.25", price: 23000, inventory: { isSale: "true", salePrice: 19000 } },
+  ], [{ _id: "R", model: "포트폴리오 데모 스핀 라켓" }]);
+  const spin = (await demo("스핀")).rows;
+  assert.deepEqual(spin.map(r => r._id), ["S", "R"]);
+  assert.deepEqual([spin[0].price, spin[0].salePrice], [23000, 19000]);
+  for (const term of ["ㅅㅍ", "ㅅ ㅍ"]) assert.deepEqual((await demo(term)).rows, spin);
+  for (const term of ["ㅅㅍㄹㅋ", "ㅅㅍ ㄹㅋ"]) assert.deepEqual((await demo(term)).rows, [spin[1]]);
+});
+
+test("통합 검색 초성은 상품과 라켓의 필드 및 키워드 배열 요소를 연결하지 않는다", async () => {
+  const docs = [
+    { _id: "필드", name: "헤드", brand: "카본" },
+    { _id: "배열", searchKeywords: ["헤드", "카본"] },
+    { _id: "이름", name: "헤드 카본" },
+    { _id: "브랜드", brand: "헤드 카본" },
+    { _id: "키워드", searchKeywords: ["헤드 카본", "가연스포츠 헐크"] },
+    { _id: "초성", searchKeywords: ["ㄷㅋ"] },
+  ];
+  const search = searchPreview(docs, docs.map(({ name, ...doc }) => ({ ...doc, model: name })));
+  for (const [term, expected] of [["ㄷㅋ", ["이름", "브랜드", "키워드", "초성"]], ["ㄱㅇㅅㅍㅊㅎㅋ", ["키워드"]]]) {
+    const { rows } = await search(term);
+    for (const type of ["product", "racket"]) {
+      assert.deepEqual(rows.filter(row => row.type === type).map(r => r._id), expected);
+    }
+  }
+});
+
+test("통합 검색 일반 문자열은 내부 공백과 정규식 특수문자 및 혼합 입력을 그대로 찾는다", async () => {
+  const literals = ["ㄳ", "ㅎ크", "Aㅋ", "1ㅋ", "ㅎ.*ㅋ", "[]()+?^$|{}\\", "가".repeat(81)];
+  const search = searchPreview([
+    { _id: "W", name: "Wilson Clash NXT", brand: "Wilson", searchKeywords: ["윌슨", "HEAD HAWK"] },
+    { _id: "S", name: "스핀 1.25" },
+    { _id: "X", name: "스핀1X25 WilsonClash HEADHAWK 헐크 A크 1크" },
+    { _id: "L", name: "문자열", searchKeywords: literals },
+  ], [{ _id: "R", model: "CLASH 100 V2", price: 139000 }]);
+  for (const [terms, ids] of [
+    [["Wilson", "wilson", "WILSON"], ["W", "X"]],
+    [["윌슨", "Wilson Clash", "NXT", "HEAD HAWK"], ["W"]],
+    [["CLASH"], ["W", "X", "R"]],
+    [["CLASH 100 V2", "100"], ["R"]],
+    [["1.25", "스핀 1.25"], ["S"]],
+    [literals, ["L"]],
+  ]) {
+    for (const term of terms) assert.deepEqual((await search(term)).rows.map(r => r._id), ids, term);
+  }
+});
+
+test("통합 검색 일반·초성 모두 역할별 공개 범위, 판매 완료 라켓과 캐시 정책을 유지한다", async () => {
+  const products = [{ _id: "P" }, { _id: "H", isVisible: false }, { _id: "D", isDeleted: true }]
+    .map(p => ({ ...p, name: "헐크", images: ["first", "second"], thumbnailUrl: "fallback" }));
+  const rackets = [{ _id: "R", status: "sold" }, { _id: "I", status: "inactive" },
+    { _id: "K", status: "비노출" }, { _id: "V", isVisible: false }]
+    .map(r => ({ ...r, model: "CLASH 100 V2", price: 139000, searchKeywords: ["헐크"] }));
+  for (const role of [undefined, "user", "admin", "superadmin"]) {
+    const search = searchPreview([...products, { _id: "X", name: "테니스" }], [...rackets, { _id: "Y", model: "테니스" }], role);
+    const { rows } = await search("헐크");
+    assert.deepEqual((await search("ㅎ ㅋ")).rows, rows);
+    assert.deepEqual(rows.map(r => r._id), role === "admin" || role === "superadmin"
+      ? ["P", "H", "R", "I", "K", "V"] : ["P", "R"]);
+    assert.equal(rows[0].image, "first");
+    assert.deepEqual(rows.find(r => r._id === "R"),
+      { _id: "R", type: "racket", name: "CLASH 100 V2", brand: "", price: 139000, image: null });
+  }
+});
+
+test("통합 검색은 빈 입력과 초성 80자 초과 시 조회하지 않고 조회 오류는 500을 반환한다", async () => {
+  const docs = [{ _id: "P", name: "가".repeat(80) }];
+  for (const role of [undefined, "admin"]) {
+    const search = searchPreview(docs, [], role);
+    assert.equal((await search("ㄱ ".repeat(80))).rows.length, 1);
+    for (const term of ["", " \t\n ", "ㄱ".repeat(81), "ㄱ ".repeat(5000)]) {
+      assert.deepEqual(await search(term), { rows: [], calls: [] });
+    }
+  }
+  const fail = searchGet({ collection() { throw new Error("합성 조회 오류"); } });
+  for (const term of ["헐크", "ㅎㅋ"]) {
+    const response = await fail(term);
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { message: "서버 오류" });
+  }
 });
 
 test("고객 상품 GET 원본 가격과 상세 구매 단가 및 관리자 표시 일치", async () => {
