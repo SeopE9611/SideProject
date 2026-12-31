@@ -2959,16 +2959,33 @@ test("NICE 승인 보호 만료 경계와 최종 선점 직전 만료", async ()
   const payment = { expiresAt: new Date(100) };
   assert.equal(approvalGuard.approvalWindow(payment, 99), "open");
   assert.equal(approvalGuard.approvalWindow(payment, 100), "expired");
+  assert.equal(approvalGuard.approvalWindow(payment, 101), "expired");
   for (const expiresAt of [undefined, new Date(NaN), "invalid", new Date(0), "during"]) {
     const { m } = adminProductFixture();
     await prepareProduct(m);
+    let expiredAtWrite = false;
     if (expiresAt === "during") m.hook = ({ name, update, options }) => {
-      if (name === "toss_payment_sessions" && update) options.session.local.toss_payment_sessions[0].expiresAt = new Date(0);
+      if (name === "toss_payment_sessions" && update) {
+        expiredAtWrite = options.session.local.products[0].paymentGuardRevision === m.data.products[0].paymentGuardRevision + 1;
+        options.session.local.toss_payment_sessions[0].expiresAt = new Date(0);
+      }
     };
     else m.data.toss_payment_sessions[0].expiresAt = expiresAt;
-    const before = clone(m.data);
+    // Node 버전별 Invalid Date 비교 및 TAP 직렬화 차이를 비교용 복사본에만 한정한다.
+    const snapshot = () => {
+      const data = clone(m.data);
+      if (expiresAt instanceof Date && Number.isNaN(expiresAt.getTime())) {
+        const row = data.toss_payment_sessions[0];
+        assert.ok(row.expiresAt instanceof Date);
+        assert.ok(Number.isNaN(row.expiresAt.getTime()));
+        row.expiresAt = { type: "Date", valid: false };
+      }
+      return data;
+    };
+    const before = snapshot();
     assert.equal(await approveProduct(m), "conflict");
-    assert.deepEqual(m.data, before);
+    assert.equal(expiredAtWrite, expiresAt === "during");
+    assert.deepEqual(snapshot(), before);
     assert.equal(m.pg, 0);
   }
 });
