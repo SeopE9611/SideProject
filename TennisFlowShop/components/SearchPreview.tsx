@@ -1,3 +1,4 @@
+import type { SearchResult } from "@/app/api/search/route";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Search, SearchX } from "lucide-react";
@@ -15,7 +16,7 @@ export default function SearchPreview({
   variant?: "default" | "chrome";
 }) {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<any[]>([]);
+  const [results, setResults] = useState<SearchResult[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isChrome = variant === "chrome";
@@ -86,6 +87,7 @@ export default function SearchPreview({
         >
           {results.length > 0 ? (
             results.map((item) => {
+              const salePrice = item.type === "product" ? item.salePrice : undefined;
               // type 에 따라 이동 경로 분기
               const href =
                 item.type === "racket" ? `/rackets/${item._id}` : `/products/${item._id}`;
@@ -110,25 +112,36 @@ export default function SearchPreview({
                       alt={item.name}
                       className={
                         isChrome
-                          ? "h-14 w-14 rounded-xl object-cover"
-                          : "h-14 w-14 rounded-xl object-cover shadow"
+                          ? "h-14 w-14 shrink-0 rounded-xl object-cover"
+                          : "h-14 w-14 shrink-0 rounded-xl object-cover shadow"
                       }
                     />
                   ) : (
-                    <div className="w-14 h-14 bg-muted rounded-xl" />
+                    <div className="w-14 h-14 shrink-0 bg-muted rounded-xl" />
                   )}
 
-                  <div className="flex flex-col gap-1">
-                    <div className="text-ui-body font-medium text-foreground group-hover:text-foreground">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <div className="break-words text-ui-body font-medium text-foreground group-hover:text-foreground">
                       {item.name}
                     </div>
-                    <div className="flex items-center gap-2 text-ui-label text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-label text-muted-foreground">
                       {/* 타입 뱃지: 라켓 / 스트링 구분 */}
                       <span className="inline-flex items-center rounded-full border border-border px-2 py-0.5 text-ui-micro text-foreground">
                         {item.type === "racket" ? "중고 라켓" : "스트링"}
                       </span>
                       {typeof item.price === "number" && item.price > 0 && (
-                        <span className="text-foreground">{item.price.toLocaleString()}원</span>
+                        salePrice !== undefined ? (
+                          <>
+                            <span className="whitespace-nowrap font-semibold text-foreground">
+                              <span className="sr-only">판매가 </span>{salePrice.toLocaleString()}원
+                            </span>
+                            <del className="whitespace-nowrap text-muted-foreground">
+                              <span className="sr-only">정가 </span>{item.price.toLocaleString()}원
+                            </del>
+                          </>
+                        ) : (
+                          <span className="whitespace-nowrap text-foreground">{item.price.toLocaleString()}원</span>
+                        )
                       )}
                     </div>
                   </div>

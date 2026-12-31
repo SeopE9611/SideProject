@@ -2452,6 +2452,120 @@ const catalog = [
 }));
 const catalogIds = result => result.products.map(p => p._id).join("");
 
+function searchPreview(products, used_rackets = [], isAdmin = false) {
+  const calls = [];
+  function match(doc, filter) {
+    return Object.entries(filter).every(([key, value]) => {
+      if (key === "$and") return value.every(part => match(doc, part));
+      if (key === "$or") return value.some(part => match(doc, part));
+      if (value?.$regex) return [doc[key]].flat().some(v => new RegExp(value.$regex, value.$options).test(v ?? ""));
+      return matches(doc, { [key]: value });
+    });
+  }
+  const db = { collection(name) {
+    const docs = { products, used_rackets }[name];
+    return { find(filter) {
+      let projection;
+      return {
+        project(fields) { projection = fields; return this; },
+        limit(n) {
+          calls.push({ name, projection, n });
+          return { toArray: () => docs.filter(doc => match(doc, filter)).slice(0, n).map(doc => {
+            const row = { _id: doc._id };
+            for (const [field, spec] of Object.entries(projection)) {
+              const value = get(doc, field);
+              if (value === undefined) continue;
+              if (field.startsWith("inventory.")) (row.inventory ??= {})[field.split(".")[1]] = value;
+              else row[field] = spec.$slice ? value.slice(0, spec.$slice) : value;
+            }
+            return row;
+          }) };
+        },
+      };
+    } };
+  } };
+  const { GET } = load("app/api/search/route.ts", {
+    "next/server": { NextResponse: Response },
+    "@/lib/mongodb": { default: Promise.resolve({ db: () => db }) },
+    "@/lib/hangul-utils": load("lib/hangul-utils.ts"),
+    "@/lib/product-pricing": load("lib/product-pricing.ts"),
+    "@/lib/public-visibility": load("lib/public-visibility.ts"),
+    "@/lib/public-visibility-viewer": { getVisibilityViewerFromCookies: () => ({ isAdmin }) },
+  });
+  return async query => {
+    calls.length = 0;
+    const res = await GET(new Request("https://synthetic.invalid/api/search?query=" + encodeURIComponent(query)));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("Cache-Control"), isAdmin && query.trim() ? "no-store" : "public, s-maxage=15, stale-while-revalidate=30");
+    const rows = await res.json();
+    assert.ok(Array.isArray(rows));
+    return { rows, calls: calls.slice() };
+  };
+}
+
+test("통합 검색 판매가는 헐크와 스핀의 정가 및 고객 할인 가격을 구분한다", async () => {
+  const products = [
+    { _id: "L", name: "헐크", price: 11000, inventory: { isSale: true, salePrice: 9000, stock: 5 } },
+    { _id: "M", name: "스핀", price: 23000, inventory: { isSale: true, salePrice: 19000 } },
+  ].map(p => ({ ...p, brand: "합성", productRevision: 3, paymentGuardRevision: 4, variantInventories: [{}] }));
+  const { rows, calls } = await searchPreview(products)("합성");
+  const { getEffectiveProductPrice } = load("lib/product-pricing.ts");
+  assert.deepEqual(rows.map(r => r.price), [11000, 23000]);
+  assert.deepEqual(rows.map(r => r.salePrice ?? r.price), products.map(getEffectiveProductPrice));
+  assert.deepEqual(rows.map(r => r.salePrice), [9000, 19000]);
+  assert.deepEqual(calls.map(c => c.name), ["products", "used_rackets"]);
+  assert.deepEqual(Object.keys(calls[0].projection).filter(k => k.startsWith("inventory")).sort(),
+    ["inventory.isSale", "inventory.salePrice"]);
+  assert.ok(!Object.keys(calls[1].projection).some(k => k.startsWith("inventory")));
+  for (const row of rows) assert.deepEqual(Object.keys(row).sort(), ["_id", "brand", "image", "name", "price", "salePrice", "type"]);
+});
+
+test("통합 검색 할인 활성화와 가격 경계 및 레거시 숫자 문자열", async () => {
+  const inputs = [
+    ...[true, "true", 1, false, "false", 0, "1", "TRUE", null, undefined, [true], {}]
+      .map(isSale => ({ price: 25000, inventory: { isSale, salePrice: 15000 } })),
+    ...[0, -1000, 25000, 30000, undefined, "bad"].map(salePrice => ({ price: 25000, inventory: { isSale: true, salePrice } })),
+    { price: "25000", inventory: { isSale: true, salePrice: "15000" } },
+    { price: " 25000 ", inventory: { isSale: "true", salePrice: " 15000 " } },
+    ...[25000, "bad", "", null, undefined, 0, 1234567890].map(price => ({ price })),
+  ];
+  const { getEffectiveProductPrice, getProductPriceDisplayMeta } = load("lib/product-pricing.ts");
+  const query = searchPreview(inputs.map((p, i) => ({ ...p, _id: i, name: "긴 상품명".repeat(15) })));
+  for (let i = 0; i < inputs.length; i += 10) {
+    const batch = inputs.slice(i, i + 10);
+    const { rows } = await searchPreview(batch.map((p, j) => ({ ...p, _id: j, name: "가격" })))("가격");
+    assert.equal(rows.length, batch.length);
+    for (const [j, row] of rows.entries()) {
+      assert.equal(row.salePrice ?? row.price, getEffectiveProductPrice(batch[j]));
+      assert.equal(row.salePrice, getProductPriceDisplayMeta(batch[j]).salePrice);
+      assert.equal("salePrice" in row, [0, 1, 2, 18, 19].includes(i + j));
+    }
+  }
+  assert.equal((await query("상품명")).rows.length, 10);
+});
+
+test("통합 검색 혼합 결과·초성·공개 범위 및 라켓 가격을 보존한다", async () => {
+  const product = { _id: "P", name: "헐크", brand: "Wilson", price: 11000, thumbnailUrl: "fallback",
+    inventory: { isSale: 1, salePrice: 9000 }, searchKeywords: ["별칭"] };
+  const racket = { _id: "R", model: "CLASH 100 V2", brand: "Wilson", price: 139000,
+    images: ["first", "second"], inventory: product.inventory };
+  const products = [product, { ...product, _id: "H", isVisible: false }, { ...product, _id: "D", isDeleted: true }];
+  const rackets = [racket, { ...racket, _id: "I", status: "inactive" }];
+  const query = searchPreview(products, rackets);
+  const { rows, calls } = await query("wilson");
+  assert.deepEqual(rows, [
+    { _id: "P", name: "헐크", type: "product", brand: "Wilson", price: 11000, salePrice: 9000, image: "fallback" },
+    { _id: "R", name: racket.model, type: "racket", brand: "Wilson", price: 139000, image: "first" },
+  ]);
+  assert.deepEqual(calls.map(c => c.n), [10, 10]);
+  assert.deepEqual((await searchPreview(products, rackets, true)("Wilson")).rows.map(r => r._id), ["P", "H", "R", "I"]);
+  const initials = await query("ㅎㅋ");
+  assert.deepEqual(initials.calls.map(c => c.n), [50, 50]);
+  for (const term of ["헐크", "별칭", "ㅎㅋ"]) assert.deepEqual((await query(term)).rows, [rows[0]]);
+  assert.deepEqual((await query("없음")).rows, []);
+  assert.deepEqual((await query(" ")).calls, []);
+});
+
 test("고객 상품 GET 원본 가격과 상세 구매 단가 및 관리자 표시 일치", async () => {
   const pricing = load("lib/product-pricing.ts");
   const imports = { "@/lib/product-pricing": pricing };
