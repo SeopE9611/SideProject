@@ -1,8 +1,31 @@
 import type { SearchResult } from "@/app/api/search/route";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Search, SearchX } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+
+type SearchPhase =
+  | { status: "debouncing" | "loading" | "empty" | "error" }
+  | { status: "success"; results: SearchResult[] };
+
+type Preview = { id: number; query: string } & SearchPhase;
+
+function isSearchResult(value: unknown): value is SearchResult {
+  if (!value || typeof value !== "object") return false;
+  const { _id, type, name, price, salePrice, image, brand } = value as Partial<SearchResult>;
+  if (typeof _id !== "string" || typeof name !== "string" || !name.trim()) return false;
+  // 상품 상세는 ObjectId만, 라켓 상세는 기존 문자열 식별자도 허용한다.
+  if (type === "product") {
+    if (!/^[a-f\d]{24}$/i.test(_id)) return false;
+  } else if (type !== "racket" || !/^[\p{L}\p{N}_-][\p{L}\p{N}_.~-]*$/u.test(_id)) return false;
+  return (
+    (brand === undefined || typeof brand === "string") &&
+    (image == null || typeof image === "string") &&
+    (price === undefined || (Number.isFinite(price) && price >= 0)) &&
+    (salePrice === undefined || (Number.isFinite(salePrice) && salePrice > 0 && price !== undefined && salePrice < price))
+  );
+}
 
 export default function SearchPreview({
   placeholder = "상품 검색...",
@@ -16,57 +39,148 @@ export default function SearchPreview({
   variant?: "default" | "chrome";
 }) {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [isOpen, setIsOpen] = useState(false);
-  const timeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // null이면 사용자가 닫았거나 입력 대기 전이다. 응답은 이미 열린 같은 요청만 갱신한다.
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
+  const leftSearch = useRef(false);
+  const pointerInPanel = useRef(false);
+  const requestSeq = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const controller = useRef<AbortController | null>(null);
   const isChrome = variant === "chrome";
 
-  useEffect(() => {
-    if (!query.trim()) {
-      setResults([]);
-      setIsOpen(false);
-      return;
-    }
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    timeoutRef.current = setTimeout(async () => {
-      try {
-        // 통합 검색 API (스트링 + 중고 라켓)
-        const res = await fetch(`/api/search?query=${encodeURIComponent(query)}`);
-        const data = await res.json();
-        setResults(data);
-        setIsOpen(true);
-      } catch (e) {
-        console.error("검색 오류", e);
-      }
-    }, 300);
-    return () => {
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    };
-  }, [query]);
-
-  const containerRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (!containerRef.current?.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+  const cancel = useCallback(() => {
+    requestSeq.current++;
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+    controller.current?.abort();
+    controller.current = null;
   }, []);
 
+  const close = useCallback(() => {
+    cancel();
+    setPreview(null);
+  }, [cancel]);
+
+  const leave = useCallback(() => {
+    // 외부 터치 뒤 blur보다 늦게 도착하는 조합 종료와 마지막 change도 검색을 열지 않는다.
+    leftSearch.current = true;
+    composing.current = false;
+    close();
+  }, [close]);
+
+  useLayoutEffect(() => {
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      pointerInPanel.current = !!panelRef.current?.contains(target);
+      if (!containerRef.current?.contains(target)) leave();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      cancel();
+    };
+  }, [cancel, leave]);
+
+  function restorePanelFocus() {
+    if (panelRef.current?.contains(document.activeElement)) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }
+
+  function search(value: string, retry = false) {
+    if (!leftSearch.current) restorePanelFocus();
+    setQuery(value);
+    if (leftSearch.current) return;
+    cancel();
+    if (!value.trim() || composing.current) {
+      setPreview(null);
+      return;
+    }
+
+    const id = requestSeq.current;
+    setPreview({ id, query: value, status: retry ? "loading" : "debouncing" });
+    const update = (phase: SearchPhase) => {
+      if (requestSeq.current !== id) return;
+      setPreview(prev => prev?.id === id ? { id, query: value, ...phase } : prev);
+    };
+
+    const run = async () => {
+      if (requestSeq.current !== id) return;
+      timer.current = null;
+      const request = new AbortController();
+      controller.current = request;
+      if (!retry) update({ status: "loading" });
+      try {
+        const res = await fetch(`/api/search?query=${encodeURIComponent(value)}`, { signal: request.signal });
+        if (requestSeq.current !== id) return;
+        if (!res.ok) return update({ status: "error" });
+        const data: unknown = await res.json();
+        if (requestSeq.current !== id) return;
+        if (!Array.isArray(data) || !data.every(isSearchResult)) return update({ status: "error" });
+        update(data.length ? { status: "success", results: data } : { status: "empty" });
+      } catch {
+        if (!request.signal.aborted) update({ status: "error" });
+      } finally {
+        if (requestSeq.current === id) controller.current = null;
+      }
+    };
+    if (retry) void run();
+    else timer.current = setTimeout(run, 300);
+  }
+
+  function enter() {
+    leftSearch.current = false;
+    if (!preview && query.trim() && !composing.current) search(query);
+  }
+
+  const current = preview?.query === query ? preview : null;
+  const visible = current && current.status !== "debouncing";
+
   return (
-    <div className={`relative ${className}`} ref={containerRef}>
+    <div
+      className={`relative ${className}`}
+      ref={containerRef}
+      data-search-active={Boolean(query)}
+      onBlur={event => {
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        // 일부 브라우저는 패널 안의 버튼을 눌러도 포커스 대상을 제공하지 않는다.
+        if (!event.relatedTarget && pointerInPanel.current) return;
+        leave();
+      }}
+      onKeyDown={event => {
+        pointerInPanel.current = false;
+        if (event.target === inputRef.current) leftSearch.current = false;
+        if (event.key !== "Escape" || !query || composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        restorePanelFocus();
+        close();
+        setQuery("");
+      }}
+    >
       {/* 입력창 */}
       <div className="relative">
         <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
         <Input
+          ref={inputRef}
           type="search"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onFocus={() => {
-            if (results.length >= 0) setIsOpen(true);
+          aria-label={placeholder}
+          aria-busy={current?.status === "loading"}
+          onChange={event => search(event.currentTarget.value)}
+          onCompositionStart={event => {
+            composing.current = true;
+            search(event.currentTarget.value);
           }}
+          onCompositionEnd={event => {
+            composing.current = false;
+            if (document.activeElement === inputRef.current) search(event.currentTarget.value);
+          }}
+          onFocus={enter}
+          onClick={enter}
           placeholder={placeholder}
           className={
             isChrome
@@ -77,36 +191,82 @@ export default function SearchPreview({
       </div>
 
       {/* 결과창 */}
-      {isOpen && query.trim() && (
-        <div
-          className={
-            isChrome
+      <div
+        ref={panelRef}
+        className={
+          !visible
+            ? "sr-only"
+            : isChrome
               ? "absolute z-50 mt-2 max-h-80 w-full overflow-y-auto rounded-panel border border-border/80 bg-card shadow-float transition-[background-color,color,border-color,box-shadow,opacity] duration-200"
               : "absolute z-50 mt-2 w-full max-h-80 overflow-y-auto rounded-2xl border border-border bg-card shadow-lg transition-[background-color,color,border-color,box-shadow,opacity] duration-200"
-          }
-        >
-          {results.length > 0 ? (
-            results.map((item) => {
+        }
+      >
+        <div role="status">
+          {current?.status === "loading" && (
+            <p className="px-4 py-5 text-center text-ui-body text-muted-foreground">검색 중입니다.</p>
+          )}
+          {current?.status === "success" && (
+            <span className="sr-only">검색 결과 {current.results.length}건</span>
+          )}
+          {current?.status === "empty" && (
+            <div className="flex min-h-[120px] flex-col items-center justify-center px-4 py-7 text-ui-body text-muted-foreground">
+              <SearchX className="w-10 h-10 text-muted-foreground mb-2" aria-hidden="true" />
+              <div className="max-w-full break-words text-center">
+                <span className="font-medium text-foreground">“{query}”</span>
+                <span>에 대한 검색 결과가 없습니다.</span>
+              </div>
+            </div>
+          )}
+          {current?.status === "error" && (
+            <div className="px-4 pt-5 text-center text-ui-body text-muted-foreground">
+              <p className="font-medium text-foreground">검색 결과를 불러오지 못했습니다.</p>
+              <p>잠시 후 다시 시도해 주세요.</p>
+            </div>
+          )}
+        </div>
+        {current?.status === "error" && (
+          <div className="flex justify-center py-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (current.id === requestSeq.current) search(query, true);
+              }}
+            >
+              다시 시도
+            </Button>
+          </div>
+        )}
+        {current?.status === "success" &&
+            current.results.map((item) => {
               const salePrice = item.type === "product" ? item.salePrice : undefined;
               // type 에 따라 이동 경로 분기
               const href =
-                item.type === "racket" ? `/rackets/${item._id}` : `/products/${item._id}`;
+                item.type === "racket" ? `/rackets/${encodeURIComponent(item._id)}` : `/products/${item._id}`;
 
               return (
                 <Link
-                  key={item._id}
+                  key={`${item.type}-${item._id}`}
                   href={href}
-                  className={
+                  className={`focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
                     isChrome
                       ? "group flex items-center gap-4 px-4 py-3 transition-colors duration-200 hover:bg-muted/50 hover:text-foreground"
                       : "flex items-center gap-4 px-4 py-3 hover:bg-secondary hover:text-foreground transition-colors duration-200 group"
-                  }
-                  onClick={() => {
-                    setIsOpen(false);
-                    onSelect?.(); // 바깥(=Header Sheet)에게 "선택됨" 알림
+                  }`}
+                  onClick={event => {
+                    if (current.id !== requestSeq.current) {
+                      event.preventDefault();
+                      return;
+                    }
+                    close();
+                    onSelect?.();
+                  }}
+                  onAuxClick={event => {
+                    if (current.id !== requestSeq.current) event.preventDefault();
                   }}
                 >
-                  {item.image ? (
+                  {item.image && /^(?:https?:\/\/|\/(?!\/))/i.test(item.image) ? (
                     <img
                       src={item.image}
                       alt={item.name}
@@ -147,18 +307,8 @@ export default function SearchPreview({
                   </div>
                 </Link>
               );
-            })
-          ) : (
-            <div className="flex min-h-[120px] flex-col items-center justify-center px-4 py-7 text-ui-body text-muted-foreground">
-              <SearchX className="w-10 h-10 text-muted-foreground mb-2" />
-              <div>
-                <span className="font-medium text-foreground">“{query}”</span>
-                <span>에 대한 검색 결과가 없습니다.</span>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+            })}
+      </div>
     </div>
   );
 }

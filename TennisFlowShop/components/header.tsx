@@ -347,6 +347,14 @@ const Header = () => {
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent
           side="left"
+          onEscapeKeyDown={event => {
+            // Radix가 문서 캡처 단계에서 먼저 처리하므로 활성 검색의 Escape는 검색창에 맡긴다.
+            if (!(event.target instanceof Element)) return;
+            const search = event.target.closest("[data-search-active]");
+            if (search && (search.getAttribute("data-search-active") === "true" || event.isComposing || event.keyCode === 229)) {
+              event.preventDefault();
+            }
+          }}
           className="w-[min(88vw,340px)] max-w-[340px] h-[100dvh] max-h-[100dvh] overflow-hidden bg-background p-0 flex flex-col border-r border-border/80"
         >
           {/* 상단 로고/검색 */}
@@ -379,13 +387,15 @@ const Header = () => {
                 도깨비테니스
               </div>
             </Link>
-            <div className="mt-3">
-              <SearchPreview
-                placeholder="스트링 / 라켓 검색"
-                className="w-full"
-                onSelect={() => setOpen(false)}
-                variant="chrome"
-              />
+            <div className="mt-3 min-h-10">
+              {open && (
+                <SearchPreview
+                  placeholder="스트링 / 라켓 검색"
+                  className="w-full"
+                  onSelect={() => setOpen(false)}
+                  variant="chrome"
+                />
+              )}
             </div>
             <div className="mt-2">
               {user && (
@@ -931,16 +941,6 @@ const Header = () => {
 
               {/* 아이콘/유저 */}
               <div className="justify-self-end flex min-w-0 items-center gap-1.5 xl:gap-2 2xl:gap-3 min-w-fit shrink-0 pl-2">
-                <SheetTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="bp-lg:hidden rounded-control p-2 transition-[background-color,color,border-color,box-shadow,opacity] duration-300 hover:bg-muted focus-visible:ring-2 ring-ring"
-                    aria-label="메뉴 열기"
-                  >
-                    <Menu className="h-5 w-5" />
-                  </Button>
-                </SheetTrigger>
                 <Link href="/support" className="hidden 2xl:inline-flex">
                   <Button
                     variant="ghost"
