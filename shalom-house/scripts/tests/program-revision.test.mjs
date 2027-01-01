@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import ts from "typescript";
+import * as cleanupLog from "../../src/lib/cleanup-log.mjs";
 
 const root = resolve(import.meta.dirname, "../../src");
 const require = createRequire(import.meta.url);
@@ -14,6 +15,7 @@ const env = { SHALOM_SUPABASE_DOCUMENTS_PRIVATE_BUCKET: bucket };
 const actor = { id: new ObjectId().toHexString(), role: "admin", displayName: "테스트" };
 let admin, post, events, failAudit;
 const mocks = {
+  "@/lib/cleanup-log.mjs": cleanupLog,
   "server-only": {},
   "@/lib/mongodb": { getMongoDatabase: async () => database, getMongoClient: async () => client },
   "@/features/admin-auth/admin-auth.service": { getCurrentAdmin: async () => admin,
@@ -173,6 +175,45 @@ function request(fields = {}, headers = {}, key = id) {
 const imageStatus = async () => (await serveBodyImage("programs", post.slug, imageId, false)).status;
 const success = async (promise) => assert.equal((await promise).ok, true);
 const blocked = async (promise) => assert.equal((await promise).ok, false);
+
+for (const throws of [false, true]) {
+  test(`관리자 프로그램 검증 실패 시 상세·목록과 로그 보호 (콘솔 ${throws ? "예외" : "정상"})`, async (t) => {
+    const logs = [], calls = [];
+    const invalid = row(1, date, { summary: "", title: "비공개 제목", body: ["비공개 본문"] });
+    const valid = row(2);
+    if (throws) t.mock.method(invalid._id, "toString", () => { throw new Error("ID 변환 금지"); });
+    for (const method of ["log", "warn", "error"]) {
+      t.mock.method(console, method, (...args) => {
+        logs.push([method, ...args]);
+        if (throws) throw new Error("합성 출력 오류");
+      });
+    }
+    t.mock.method(database, "collection", (name) => {
+      assert.equal(name, "program_posts");
+      return {
+        findOne({ _id }) { calls.push("findOne"); return _id.equals(valid._id) ? valid : invalid; },
+        countDocuments() { calls.push("count"); return 23; },
+        find() { calls.push("find"); return this; },
+        sort(order) { calls.push(order); return this; },
+        skip(offset) { calls.push(["skip", offset]); return this; },
+        limit(size) { calls.push(["limit", size]); return this; },
+        toArray() { calls.push("toArray"); return [row(3), invalid, valid]; },
+      };
+    });
+    assert.equal(await repo.findAdminProgramPostById(id), null);
+    const detail = await repo.findAdminProgramPostById(valid._id.toHexString());
+    assert.deepEqual([detail.title, detail.body, detail.purpose], [valid.title, valid.body, valid.purpose]);
+    const { items, ...page } = await repo.listAdminProgramPosts({ page: 3, filters: {} });
+    assert.deepEqual(page, { page: 2, pageSize: 20, totalItems: 23, totalPages: 2 });
+    assert.deepEqual(items.map(item => [item.slug, item.sortOrder]), [["post-3", 100], ["post-2", 100]]);
+    assert.deepEqual(calls, ["findOne", "findOne", "count", "find", { updatedAt: -1, _id: -1 },
+      ["skip", 20], ["limit", 20], "toArray"]);
+    assert.deepEqual(logs, [
+      ["error", "관리자 프로그램 상세 문서 검증 실패", { reason: "program_detail_document_invalid" }],
+      ["error", "관리자 프로그램 문서 검증 실패", { reason: "program_list_document_invalid" }],
+    ]);
+  });
+}
 
 test("T01~07, T15~17, T25, T28~32 수정용 초안에서 이미지 제거 후 재검토·재게시", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1) });

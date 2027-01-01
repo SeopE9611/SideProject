@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { Hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import ts from "typescript";
+import * as cleanupLog from "../../src/lib/cleanup-log.mjs";
 
 const root = resolve(import.meta.dirname, "../../src");
 const require = createRequire(import.meta.url);
@@ -13,6 +15,7 @@ const { renderToStaticMarkup } = require("react-dom/server");
 const loaded = new Map();
 const mocks = {
   "server-only": {},
+  "@/lib/cleanup-log.mjs": cleanupLog,
   "cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
   "@/lib/mongodb": { getMongoDatabase: async () => ({ collection: () => collection }) },
   "@/features/gallery/gallery.repository": {
@@ -92,16 +95,43 @@ const env = {
 };
 let signed;
 let failSigning;
+const actor = { id: "synthetic-admin", role: "admin", displayName: "가상 관리자" };
+const origin = "https://test.invalid";
+let operations;
+let removeError;
+function captureAdminLogs(t, fail = false) {
+  const logs = [];
+  for (const method of ["log", "warn", "error"]) {
+    t.mock.method(console, method, (...args) => {
+      logs.push([method, ...args]);
+      if (fail) throw removeError;
+    });
+  }
+  return logs;
+}
+
 mocks["@supabase/supabase-js"] = { createClient: () => ({ storage: { from: (bucket) => ({
+  async remove(paths) {
+    operations.push(["remove", bucket, paths]);
+    if (removeError) throw removeError;
+    return { error: null };
+  },
   async createSignedUrl(path, seconds) {
     signed = { bucket, path, seconds };
     if (failSigning) throw new Error(path);
     return { data: { signedUrl: "https://storage.invalid/" + path + "?token=mock" } };
   },
 }) } }) };
-mocks["@/lib/private-pdf-transfer"] = {};
-mocks["@/features/admin-auth/admin-authorization"] = {};
-mocks["@/features/admin-auth/admin-auth.service"] = { getCurrentAdmin: async () => ({ role: "admin" }) };
+mocks["@/lib/private-pdf-transfer"] = { handlePrivatePdfTransfer: () => new Response(null, { status: 204 }) };
+mocks["@/features/admin-auth/admin-authorization"] = {
+  async authorizeCurrentAdmin(permission) {
+    assert.equal(permission, "content.update");
+    return { ok: true, admin: actor };
+  },
+};
+mocks["@/features/admin-auth/admin-auth.service"] = {
+  getCurrentAdmin: async () => actor, isSameOriginRequest: (request) => request.headers.get("origin") === origin,
+};
 
 const { ContentAttachment } = load(resolve(root, "components/layout/content-attachment"));
 const render = (attachment) => renderToStaticMarkup(createElement(ContentAttachment, { headingId: "files", attachment }));
@@ -123,15 +153,23 @@ for (const [domain, type, idField, download] of [
   const objectPath = "shalom-house/" + domain + "/" + id + "/attachments/" + new ObjectId().toHexString() + ".pdf";
   const href = "/api/" + domain + "/post-1/attachment";
   let post;
-  mocks["@/" + feature + ".admin-repository"] = {
+  const adminRepository = {
     ["isValidAdmin" + type + "Id"]: (value) => value === id,
     ["inspectAdmin" + type + "MediaTarget"]: async () => ({ ok: true }),
     ["findAdmin" + type + "PostById"]: async () => post,
+    ["removeAdmin" + type + "Attachment"]: async (input) => {
+      operations.push(["unlink", input]);
+      return { ok: true, previousAttachment: post.attachment };
+    },
+    ["setAdmin" + type + "Attachment"]: () => assert.fail("예상하지 않은 첨부"),
   };
+  mocks["@/" + feature + ".admin-repository"] = adminRepository;
   const admin = load(resolve(root, "app/api/admin/" + domain + "/[id]/attachment/route"));
   function setup(fields = {}, changes = {}) {
     signed = null;
     failSigning = false;
+    operations = [];
+    removeError = null;
     post = row(1, date, { category: domain === "news" ? "notice" : "생활",
       attachment: { label, originalFileName: names[0], bucket, objectPath, byteSize: 2048,
         contentType: "application/pdf", storedAt: date, ...fields }, ...changes });
@@ -142,6 +180,100 @@ for (const [domain, type, idField, download] of [
   const get = (slug = "post-1") => route.GET(null, { params: Promise.resolve({ slug }) });
   const detail = () => repo.findPublishedBySlug("post-1");
   const number = domain === "news" ? 1 : 2;
+
+  const storage = load(resolve(root, feature + ".storage"));
+  const removeMethod = "removePrivate" + type + "Attachment";
+  const removeBody = JSON.stringify({ expectedUpdatedAt: after.toISOString(), removeConfirmed: true });
+  const remove = ({ body = removeBody, headers = {}, target = id } = {}) => admin.DELETE(new Request(origin, {
+    method: "DELETE", headers: { "content-type": "application/json", origin, ...headers }, body,
+  }), { params: Promise.resolve({ id: target }) });
+
+  test(domain + " 관리자 POST는 첨부 처리를 한 번 위임", async (t) => {
+    setup();
+    const logs = captureAdminLogs(t);
+    const transfer = t.mock.method(mocks["@/lib/private-pdf-transfer"], "handlePrivatePdfTransfer");
+    const request = new Request(origin, { method: "POST" });
+    const response = await admin.POST(request, { params: Promise.resolve({ id }) });
+    assert.equal(transfer.mock.callCount(), 1);
+    const { arguments: [input, postId, options], result } = transfer.mock.calls[0];
+    assert.equal(input, request);
+    assert.equal(postId, id);
+    assert.equal(response, result);
+    assert.equal(options.domain, domain);
+    assert.equal(options.remove, storage[removeMethod]);
+    assert.equal(options.attach, adminRepository["setAdmin" + type + "Attachment"]);
+    assert.deepEqual(operations, []);
+    assert.deepEqual(logs, []);
+  });
+
+  for (const scenario of ["정상", "첨부 없음", "삭제 실패", "지문 오류", "콘솔 오류"]) {
+    test(domain + " 관리자 DELETE " + scenario + " 시 로그·응답과 삭제 순서", async (t) => {
+      setup({}, scenario === "첨부 없음" ? { attachment: null } : {});
+      const logs = captureAdminLogs(t, scenario === "콘솔 오류");
+      const failed = !["정상", "첨부 없음"].includes(scenario);
+      if (failed) removeError = Object.assign(new Error("mongodb://test.invalid\n" + names[0]), {
+        name: "Authorization: Bearer synthetic\nCookie: session=fake",
+        stack: "test@example.invalid 010-0000-0000",
+        response: { data: { actor, post, key: "fake-supabase-secret", url: "https://test.invalid/?token=fake" } },
+        toJSON() { throw new Error(objectPath); },
+        toString() { throw new Error(objectPath); },
+      });
+      const spy = t.mock.method(storage, removeMethod);
+      const fields = { domain, reason: "attachment_delete_failed" };
+      if (scenario === "지문 오류") {
+        t.mock.method(Hash.prototype, "digest", () => { throw removeError; });
+      } else if (failed) {
+        fields.fingerprint = cleanupLog.cleanupObjectFields(domain, bucket, objectPath).fingerprint;
+        assert.match(fields.fingerprint, /^[a-f0-9]{16}$/);
+      }
+
+      const response = await remove();
+      assert.equal(response.status, failed ? 503 : 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await response.json(), failed ? { ok: false, error: "attachment_cleanup_pending" }
+        : { ok: true, redirectTo: `/admin/${domain}/${id}?mediaUpdated=1` });
+      const expected = [["unlink", { id, expectedUpdatedAt: after, actor }]];
+      if (post.attachment) expected.push(["remove", bucket, [objectPath]]);
+      assert.deepEqual(operations, expected);
+      assert.deepEqual(spy.mock.calls.map(call => call.arguments), post.attachment ? [[id, bucket, objectPath]] : []);
+      const message = domain === "news" ? "기존 소식 PDF 삭제 실패" : "기존 프로그램 PDF 삭제 실패";
+      assert.deepEqual(logs, failed ? [["error", message, fields]] : []);
+    });
+  }
+
+  test(domain + " 관리자 DELETE 권한·입력·DB 오류 시 Storage 삭제 없음", async (t) => {
+    setup();
+    const logs = captureAdminLogs(t);
+    const spy = t.mock.method(storage, removeMethod);
+    async function rejected(status, error, input) {
+      const response = await remove(input);
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await response.json(), { ok: false, error });
+    }
+    await rejected(403, "forbidden", { headers: { origin: "https://other.invalid" } });
+    await rejected(404, "not_found", { target: "invalid" });
+    const auth = t.mock.method(mocks["@/features/admin-auth/admin-authorization"], "authorizeCurrentAdmin");
+    for (const [status, reason] of [[401, "unauthorized"], [403, "forbidden"]]) {
+      auth.mock.mockImplementationOnce(async () => ({ ok: false, reason }));
+      await rejected(status, reason);
+    }
+    await rejected(415, "unsupported_media_type", { headers: { "content-type": "text/plain" } });
+    await rejected(413, "payload_too_large", { headers: { "content-length": "16385" } });
+    await rejected(413, "payload_too_large", { body: "x".repeat(16385) });
+    await rejected(400, "invalid_json", { body: "{" });
+    await rejected(400, "validation", { body: "{}" });
+    const unlink = t.mock.method(adminRepository, "removeAdmin" + type + "Attachment");
+    for (const [status, reason] of [[404, "not_found"], [409, "edit_conflict"], [503, "invalid_document"]]) {
+      unlink.mock.mockImplementationOnce(async () => ({ ok: false, reason }));
+      await rejected(status, reason);
+    }
+    unlink.mock.mockImplementationOnce(async () => { throw new Error(objectPath); });
+    await rejected(503, "unavailable");
+    assert.equal(spy.mock.callCount(), 0);
+    assert.deepEqual(operations, []);
+    assert.deepEqual(logs, []);
+  });
 
   test("T0" + number + " " + domain + " 공개 상세", async () => {
     setup();

@@ -1,6 +1,7 @@
 import { bodyImageSizes, resolveBodyImageAssets } from "@/features/news/body-image-assets";
 import { parseNewsBodyDocument, newsDocumentToBody, sameNewsBodyText, resolveNewsBodyUpdate, type NewsBodyDocument } from "./news.rich-text";
 import { createAdminTitleSearchExpression } from "@/lib/admin-title-search";
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { MongoServerError, ObjectId, type ClientSession, type Db, type Filter, type WithId } from "mongodb";
 
 import type { AdminPrincipal } from "@/features/admin-auth/admin-auth.types";
@@ -409,9 +410,7 @@ export async function findAdminNewsPostById(id: string, now: Date = new Date()):
   const listItem = toAdminNewsListItem(document, now);
   if (!listItem || !Array.isArray(document.body) || !document.body.every(isNonEmptyString) ||
       !isValidStoredNewsMedia(document)) {
-    console.error("관리자 뉴스 상세 문서 검증 실패", {
-      documentId: document._id.toString(),
-    });
+    writeCleanupLog(() => console.error("관리자 뉴스 상세 문서 검증 실패", { reason: "news_detail_document_invalid" }));
     return null;
   }
 
@@ -978,9 +977,7 @@ export async function listAdminNewsPosts(input: {
   const items = documents.flatMap((document) => {
     const item = toAdminNewsListItem(document, now);
     if (!item || !isValidStoredNewsMedia(document)) {
-      console.error("관리자 뉴스 문서 검증 실패", {
-        documentId: document._id.toString(),
-      });
+      writeCleanupLog(() => console.error("관리자 뉴스 문서 검증 실패", { reason: "news_list_document_invalid" }));
       return [];
     }
     return [item];

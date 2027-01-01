@@ -1,4 +1,5 @@
 import { handlePrivatePdfTransfer } from "@/lib/private-pdf-transfer";
+import { cleanupObjectFields, writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { getCurrentAdmin, isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { findAdminProgramPostById, inspectAdminProgramMediaTarget, isValidAdminProgramId, removeAdminProgramAttachment, setAdminProgramAttachment } from "@/features/programs/program.admin-repository";
@@ -6,10 +7,14 @@ import { ADMIN_PROGRAM_ATTACHMENT_MAX_BYTES, validateProgramAttachmentFile, vali
 import { getProgramPrivateBucketName, redirectPrivateProgramAttachment, removePrivateProgramAttachment, uploadPrivateProgramAttachment } from "@/features/programs/program.storage";
 export const runtime = "nodejs"; const JSON_MAX = 16 * 1024;
 const json = (body: unknown, status: number) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
-const errorName = (error: unknown) => error instanceof Error ? error.name : "UnknownError";
-async function cleanupAttachment(programId: string, bucket: string, objectPath: string, message: string) {
+async function cleanupAttachment(programId: string, bucket: string, objectPath: string) {
   try { await removePrivateProgramAttachment(programId, bucket, objectPath); return true; }
-  catch (error) { console.error(message, { programId, objectPath, errorName: errorName(error) }); return false; }
+  catch {
+    writeCleanupLog(() => console.error("기존 프로그램 PDF 삭제 실패", {
+      ...cleanupObjectFields("programs", bucket, objectPath), reason: "attachment_delete_failed",
+    }));
+    return false;
+  }
 }
 export async function GET(_: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params; if (!(await getCurrentAdmin())) return json({ ok: false, error: "unauthorized" }, 401);
@@ -45,7 +50,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
   const value = validateProgramMediaRemoveInput(raw); if (!value) return json({ ok: false, error: "validation" }, 400);
   try { const result = await removeAdminProgramAttachment({ id, expectedUpdatedAt: value.expectedUpdatedAt, actor: auth.admin });
     if (!result.ok) return json({ ok: false, error: result.reason }, result.reason === "not_found" ? 404 : result.reason === "invalid_document" ? 503 : 409);
-    if (result.previousAttachment && !(await cleanupAttachment(id, result.previousAttachment.bucket, result.previousAttachment.objectPath, "기존 프로그램 PDF 삭제 실패")))
+    if (result.previousAttachment && !(await cleanupAttachment(id, result.previousAttachment.bucket, result.previousAttachment.objectPath)))
       return json({ ok: false, error: "attachment_cleanup_pending" }, 503);
     return json({ ok: true, redirectTo: `/admin/programs/${id}?mediaUpdated=1` }, 200);
   } catch { return json({ ok: false, error: "unavailable" }, 503); }

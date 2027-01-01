@@ -2,6 +2,7 @@ import "server-only";
 
 import { ObjectId } from "mongodb";
 import { getMongoDatabase } from "@/lib/mongodb";
+import { cleanupObjectFields, writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { validateServerWebp, SERVER_WEBP_MAX_BYTES } from "@/lib/server-webp-validation";
 import { getGalleryPrivateBucketName, getSupabaseAdminClient } from "@/lib/supabase-admin";
 import { NEWS_COLLECTION_NAME } from "./news.mongo-schema";
@@ -88,7 +89,18 @@ async function cleanExpiredImages(domain: BodyImageDomain, post: ImagePost, buck
       if (error) throw new Error("remove_failed");
       await collection.updateOne({ _id: post._id }, { $pull: { bodyImages: { id: asset.id, state: "discarded" } } });
     } catch {
-      console.error("본문 이미지 임시 객체 정리 실패", { domain, postId: post._id.toHexString(), imageId: asset.id });
+      writeCleanupLog(() => {
+        let path: string | undefined;
+        try {
+          path = pathFor(domain, post._id.toHexString(), asset.id);
+        } catch {
+          // 경로를 구성할 수 없으면 도메인만 기록합니다.
+        }
+        const fields = cleanupObjectFields(domain, bucket, path);
+        console.error("본문 이미지 임시 객체 정리 실패", fields.fingerprint
+          ? { ...fields, reason: "body_image_cleanup_failed" }
+          : { domain: fields.domain });
+      });
     }
   }
 }

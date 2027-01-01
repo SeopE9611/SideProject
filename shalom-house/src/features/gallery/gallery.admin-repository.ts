@@ -2,6 +2,7 @@ import "server-only";
 import { MongoErrorLabel, MongoServerError, type ClientSession, type Db, ObjectId, type Filter } from "mongodb";
 import type { AdminPrincipal } from "../admin-auth/admin-auth.types";
 import { getMongoClient, getMongoDatabase } from "@/lib/mongodb";
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import type { ValidatedAdminGalleryDraft } from "./gallery.admin-validation";
 import { createGalleryAuditSnapshot, type GalleryAuditAction } from "./gallery.audit";
 import { insertGalleryAuditEvent } from "./gallery.audit-repository";
@@ -26,9 +27,7 @@ export async function listAdminPublicGalleryCoverOptions() {
     .sort({ activityDate: -1, publishedAt: -1, _id: -1 }).limit(100).toArray();
   return documents.flatMap((document) => {
     if (!isValidStoredGalleryItem(document)) {
-      console.error("대표 이미지 option 활동사진 검증 실패", {
-        galleryItemId: document._id instanceof ObjectId ? document._id.toHexString() : "unknown",
-      });
+      writeCleanupLog(() => console.error("대표 이미지 option 활동사진 검증 실패", { reason: "gallery_cover_document_invalid" }));
 
       return [];
     }

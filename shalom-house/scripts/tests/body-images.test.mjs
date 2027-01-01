@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import ts from "typescript";
+import * as cleanupLog from "../../src/lib/cleanup-log.mjs";
 
 const root = resolve(import.meta.dirname, "../../src");
 const require = createRequire(import.meta.url);
@@ -16,6 +17,7 @@ let uploadSucceeds = false;
 const storedPaths = new Map();
 const mocks = {
   "server-only": {},
+  "@/lib/cleanup-log.mjs": cleanupLog,
   "@/lib/mongodb": { getMongoDatabase: async () => ({
     collection: () => ({
       findOne: async (query) => {
