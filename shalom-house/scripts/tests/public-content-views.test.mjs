@@ -1,3 +1,4 @@
+import * as cleanupLog from "../../src/lib/cleanup-log.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -21,6 +22,7 @@ class Clock extends Date {
   static [Symbol.hasInstance](value) { return value instanceof Date; }
 }
 const mocks = {
+  "@/lib/cleanup-log.mjs": cleanupLog,
   "server-only": {},
   "cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
   "next/link": ({ children, ...props }) => createElement("a", props, children),

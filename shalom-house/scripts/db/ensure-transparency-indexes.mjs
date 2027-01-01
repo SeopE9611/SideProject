@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "../../src/lib/cleanup-log.mjs";
 import { MongoClient } from "mongodb";
 import { INDEX_COLLECTION_GROUPS, toCreateIndexSpecs } from "./index-specs.mjs";
 const uri = process.env.SHALOM_MONGODB_URI;
@@ -14,9 +15,9 @@ if (!uri) {
         database.collection(collectionName).createIndexes(toCreateIndexSpecs(collectionName)),
       ),
     );
-    console.log("자료공개 인덱스를 확인했습니다.", {
-      databaseName, indexNames, auditIndexName: auditIndexNames[0],
-    });
+    writeCleanupLog(() => console.log("자료공개 인덱스를 확인했습니다.", {
+      indexCount: indexNames.length + auditIndexNames.length,
+    }));
   } finally {
     await client.close();
   }

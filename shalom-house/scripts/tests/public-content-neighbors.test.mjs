@@ -1,3 +1,4 @@
+import * as cleanupLog from "../../src/lib/cleanup-log.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -12,6 +13,7 @@ const { createElement } = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 const loaded = new Map();
 const mocks = {
+  "@/lib/cleanup-log.mjs": cleanupLog,
   "server-only": {},
   "cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
   "@/lib/mongodb": { getMongoDatabase: async () => ({ collection: () => collection }) },
@@ -318,3 +320,81 @@ test("실제 상세가 검증된 목록 범위를 전달하고 조회 실패에�
   assert.match(rendered, /href="\/news\/notices\?q=%ED%99%95%EC%9D%B8&amp;page=3"/);
   assert.doesNotMatch(rendered, /이동할 글이 없습니다|관련 소식/);
 });
+
+for (const throws of [false, true]) {
+  test(`공개 문서 및 감사 이력은 고정 로그만 남기며 정상 결과를 보존한다 (콘솔 예외 ${throws})`, async (t) => {
+    const logs = [];
+    const secret = "합성 관리자 fake@example.invalid 010-0000-0000 문의 후원자 후원금 제목 본문 원본.pdf fake-bucket/a/b mongodb://fake.invalid supabase-fake Authorization: fake Cookie: fake https://fake.invalid/?signature=fake";
+    const error = Object.assign(new Error(secret + "\n" + secret), { name: secret, sdk: { data: [secret] } });
+    for (const method of ["log", "warn", "error"]) {
+      t.mock.method(console, method, (...args) => {
+        logs.push([method, ...args]);
+        if (throws) throw error;
+      });
+    }
+    let conversions = 0;
+    const reject = () => { conversions++; throw error; };
+    cleanupLog.writeCleanupLog(reject);
+    assert.equal(conversions, 1);
+    const good = row(2);
+    const hostile = Object.assign(new ObjectId(), { toString: reject, toHexString: reject });
+    const invalid = [row(1)._id, null, 7, hostile, undefined].map((_id) => {
+      const doc = row(1, date, { _id, title: secret, summary: "", body: [secret], error, toJSON: reject });
+      if (_id === undefined) delete doc._id;
+      return doc;
+    });
+    const rich = { version: 1, document: { type: "doc", content: [
+      { type: "paragraph", content: [{ type: "text", text: good.body[0] }] },
+    ] } };
+    const queries = [];
+    let items = [...invalid, good];
+    let details = 0;
+    collection = {
+      findOne() { return { ...good, bodyDocument: ++details === 1 ? rich : { secret, error } }; },
+      find(filter) { queries.push({ filter }); return this; },
+      sort(order) { queries.at(-1).order = order; return this; },
+      limit(limit) { queries.at(-1).limit = limit; return this; },
+      toArray() { return items; },
+    };
+    const repository = new MongoNewsRepository();
+    assert.deepEqual((await repository.findPublishedBySlug(good.slug)).bodyDocument, rich);
+    const fallback = await repository.findPublishedBySlug(good.slug);
+    assert.deepEqual(fallback.body, good.body);
+    assert.equal(fallback.bodyDocument, undefined);
+    assert.equal(details, 2);
+    const expected = [["error", "소식 서식 문서 검증 실패", { reason: "public_news_body_document_invalid" }]];
+    for (const [repo, message, reason] of [
+      [repository, "공개 뉴스 문서 검증에 실패했습니다.", "public_news_document_invalid"],
+      [new MongoProgramRepository(), "공개 프로그램 문서 검증에 실패했습니다.", "public_program_document_invalid"],
+    ]) {
+      const list = await repo.listPublished({ limit: 8 });
+      assert.deepEqual(list.map((item) => item.slug), [good.slug]);
+      assert.equal(queries.at(-1).limit, 8);
+      assert.ok(matches(good, queries.at(-1).filter));
+      for (const publicationStatus of ["draft", "archived"]) {
+        assert.ok(!matches({ ...good, publicationStatus }, queries.at(-1).filter));
+      }
+      invalid.forEach(() => expected.push(["error", message, { reason }]));
+    }
+    const event = {
+      _id: new ObjectId(), galleryItemId: good._id, newsPostId: good._id, programId: good._id,
+      schemaVersion: 1, action: "draft_created", actor: { displayName: secret, id: new ObjectId() },
+      occurredAt: date, fromVersionAt: null, toVersionAt: date, before: null,
+      after: { ...good, deletedAt: null }, changedFields: ["title"],
+    };
+    items = [event, ...invalid.map((doc) => ({
+      ...doc, action: secret, actor: event.actor, changedFields: [secret], before: { secret }, after: { error },
+    }))];
+    for (const [domain, key, field] of [["gallery", "Gallery", "galleryItemId"], ["news", "News", "newsPostId"], ["programs", "Program", "programId"]]) {
+      const audit = load(resolve(root, "features", domain, key.toLowerCase() + ".audit-repository"));
+      const history = await audit["listAdmin" + key + "AuditHistory"]({ contentId: good._id.toHexString(), limit: 150 });
+      assert.deepEqual(history.map((entry) => entry.id), [event._id.toHexString()], domain);
+      assert.equal(history[0].actorDisplayName, secret);
+      assert.deepEqual(queries.at(-1), { filter: { [field]: good._id }, order: { occurredAt: -1, _id: -1 }, limit: 100 });
+      invalid.forEach(() => expected.push(["error", "관리자 감사 이벤트 검증에 실패했습니다.", { domain, reason: "audit_event_invalid" }]));
+    }
+    assert.equal(queries.length, 5);
+    assert.equal(conversions, 1);
+    assert.deepEqual(logs, expected);
+  });
+}

@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { createAdminFacilitySpace } from "@/features/facility-spaces/facility-space.admin-repository";
@@ -50,10 +51,8 @@ export async function POST(request: Request) {
       },
       201,
     );
-  } catch (error) {
-    console.error("생활공간 생성 실패", {
-      errorName: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("생활공간 생성 실패", { reason: "operation_failed" }));
     return response({ ok: false, error: "unavailable" }, 503);
   }
 }

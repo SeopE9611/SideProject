@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { saveAdminSiteContent } from "@/features/site-content/site-content.admin-repository";
@@ -56,11 +57,8 @@ export async function PUT(request: Request, context: Context) {
       return response({ ok: false, error: result.reason }, status);
     }
     return response({ ok: true, redirectTo: `/admin/site-content/${key}?saved=1` }, 200);
-  } catch (error) {
-    console.error("공식 콘텐츠 저장 실패", {
-      siteContentKey: key,
-      errorName: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("공식 콘텐츠 저장 실패", { reason: "operation_failed" }));
     return response({ ok: false, error: "unavailable" }, 503);
   }
 }

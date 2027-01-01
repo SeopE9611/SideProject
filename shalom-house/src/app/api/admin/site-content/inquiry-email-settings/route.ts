@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { saveAdminInquiryEmailSettings } from "@/features/inquiries/inquiry-email-settings.admin-repository";
@@ -38,10 +39,8 @@ export async function PUT(request: Request) {
     const result = await saveAdminInquiryEmailSettings({ ...validation.value, actor: authorization.admin });
     if (result === "edit_conflict") return response({ ok: false, error: result }, 409);
     return response({ ok: true, redirectTo: inquiryEmailSettingsSavedPath }, 200);
-  } catch (error) {
-    console.error("문의 답변 이메일 설정 저장 실패", {
-      errorName: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("문의 답변 이메일 설정 저장 실패", { reason: "operation_failed" }));
     return response({ ok: false, error: "unavailable" }, 503);
   }
 }

@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "../../src/lib/cleanup-log.mjs";
 import { MongoClient } from "mongodb";
 import { INDEX_COLLECTION_GROUPS, toCreateIndexSpecs } from "./index-specs.mjs";
 
@@ -16,11 +17,10 @@ if (!uri) {
         database.collection(collectionName).createIndexes(toCreateIndexSpecs(collectionName)),
       ),
     );
-    console.log("관리자 인증 인덱스를 확인했습니다.", {
-      databaseName,
+    writeCleanupLog(() => console.log("관리자 인증 인덱스를 확인했습니다.", {
       collections: INDEX_COLLECTION_GROUPS.adminAuth,
-      indexNames: indexResults.flat(),
-    });
+      indexCount: indexResults.flat().length,
+    }));
   } finally {
     await client.close();
   }

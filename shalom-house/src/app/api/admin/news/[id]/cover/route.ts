@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { removeAdminNewsCoverImage, setAdminNewsCoverImage, isValidAdminNewsId } from "@/features/news/news.admin-repository";
@@ -21,8 +22,8 @@ async function handle(request: Request, id: string, remove: boolean) {
   try {
     result = removeValue ? await removeAdminNewsCoverImage({ id, expectedUpdatedAt: removeValue.expectedUpdatedAt, actor: auth.admin })
       : await setAdminNewsCoverImage({ id, expectedUpdatedAt: setValue!.expectedUpdatedAt, galleryItemId: setValue!.galleryItemId, actor: auth.admin });
-  } catch (error) {
-    console.error("소식 대표 이미지 저장 실패", { newsId: id, errorName: error instanceof Error ? error.name : "UnknownError" });
+  } catch {
+    writeCleanupLog(() => console.error("소식 대표 이미지 저장 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
   if (!result.ok) return json({ ok: false, error: result.reason }, result.reason === "not_found" ? 404 : result.reason === "invalid_document" ? 503 : 409);

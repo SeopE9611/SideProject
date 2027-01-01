@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { directPublishAdminNewsPost, isValidAdminNewsId } from "@/features/news/news.admin-repository";
@@ -14,13 +15,11 @@ const json = (body: unknown, status: number) => new Response(JSON.stringify(body
 
 export async function POST(request: Request, context: RouteContext) {
   if (!isSameOriginRequest(request)) return json({ ok: false, error: "forbidden" }, 403);
-  let contentId = "unknown";
   try {
     const authorization = await authorizeCurrentAdmin("content.direct_publish");
     if (!authorization.ok)
       return json({ ok: false, error: authorization.reason }, authorization.reason === "unauthorized" ? 401 : 403);
     const { id } = await context.params;
-    contentId = id;
     if (!isValidAdminNewsId(id)) return json({ ok: false, error: "not_found" }, 404);
     const mediaType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
     if (mediaType !== "application/json") return json({ ok: false, error: "unsupported_media_type" }, 415);
@@ -51,11 +50,8 @@ export async function POST(request: Request, context: RouteContext) {
       return json({ ok: false, error: result.reason }, 409);
     }
     return json({ ok: true, redirectTo: `/admin/news/${result.id}?directPublished=1` }, 200);
-  } catch (error) {
-    console.error("관리자 게시물 바로 게시 처리 실패", {
-      contentId,
-      errorName: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 게시물 바로 게시 처리 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

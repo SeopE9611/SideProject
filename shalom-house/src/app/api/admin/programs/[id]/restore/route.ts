@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { restoreAdminProgram, isValidAdminProgramId } from "@/features/programs/program.admin-repository";
@@ -39,10 +40,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     });
     if (!result.ok) return json({ ok: false, error: result.reason }, result.reason === "not_found" ? 404 : 409);
     return json(result, 200);
-  } catch (error) {
-    console.error("관리자 프로그램 restore 실패", {
-      name: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 프로그램 restore 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }
