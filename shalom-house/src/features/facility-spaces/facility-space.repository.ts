@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { ObjectId } from "mongodb";
 import { getVisualAboutFixtures, isVisualFixtureEnabled, visualSpaceFixtures } from "@/content/fixtures/visual.fixture";
 import { getMongoDatabase } from "@/lib/mongodb";
@@ -39,10 +40,7 @@ export async function listPublicFacilitySpaces(): Promise<readonly PublicFacilit
       isValidFacilitySpaceDate(document.publishedAt) && document.publishedAt <= new Date() &&
       document.archivedAt === null;
     if (!valid || !validation.ok) {
-      console.error("공개 생활공간 문서 검증 실패", {
-        facilitySpaceId: document._id instanceof ObjectId ? document._id.toHexString() : "unknown",
-        errorName: "InvalidFacilitySpace",
-      });
+      writeCleanupLog(() => console.error("공개 생활공간 문서 검증 실패", { reason: "public_space_document_invalid" }));
       return [];
     }
     return [

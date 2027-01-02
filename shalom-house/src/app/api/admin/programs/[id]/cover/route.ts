@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { removeAdminProgramCoverImage, setAdminProgramCoverImage, isValidAdminProgramId } from "@/features/programs/program.admin-repository";
@@ -21,8 +22,8 @@ async function handle(request: Request, id: string, remove: boolean) {
   try {
     result = removeValue ? await removeAdminProgramCoverImage({ id, expectedUpdatedAt: removeValue.expectedUpdatedAt, actor: auth.admin })
       : await setAdminProgramCoverImage({ id, expectedUpdatedAt: setValue!.expectedUpdatedAt, galleryItemId: setValue!.galleryItemId, actor: auth.admin });
-  } catch (error) {
-    console.error("프로그램 대표 이미지 저장 실패", { programId: id, errorName: error instanceof Error ? error.name : "UnknownError" });
+  } catch {
+    writeCleanupLog(() => console.error("프로그램 대표 이미지 저장 실패", { reason: "unavailable" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
   if (!result.ok) return json({ ok: false, error: result.reason }, result.reason === "not_found" ? 404 : result.reason === "invalid_document" ? 503 : 409);

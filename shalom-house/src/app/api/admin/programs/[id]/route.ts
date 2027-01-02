@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { isValidAdminProgramId, updateAdminProgramDraft } from "@/features/programs/program.admin-repository";
@@ -173,10 +174,8 @@ export async function PATCH(request: Request, context: RouteContext) {
       },
       200,
     );
-  } catch (error) {
-    console.error("관리자 프로그램 초안 수정 실패", {
-      name: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 프로그램 초안 수정 실패", { reason: "unavailable" }));
     return jsonResponse(
       {
         ok: false,

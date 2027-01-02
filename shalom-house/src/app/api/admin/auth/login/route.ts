@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { NextResponse } from "next/server";
 
 import {
@@ -56,10 +57,8 @@ export async function POST(request: Request) {
       expires: result.expiresAt,
     });
     return response;
-  } catch (error) {
-    console.error("관리자 로그인 처리 실패", {
-      name: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 로그인 처리 실패", { reason: "unavailable" }));
     return redirectTo(request, "/admin/login?error=unavailable");
   }
 }

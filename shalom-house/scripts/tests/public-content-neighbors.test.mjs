@@ -1,3 +1,4 @@
+import * as cleanupLog from "../../src/lib/cleanup-log.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -12,6 +13,7 @@ const { createElement } = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 const loaded = new Map();
 const mocks = {
+  "@/lib/cleanup-log.mjs": cleanupLog,
   "server-only": {},
   "cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
   "@/lib/mongodb": { getMongoDatabase: async () => ({ collection: () => collection }) },

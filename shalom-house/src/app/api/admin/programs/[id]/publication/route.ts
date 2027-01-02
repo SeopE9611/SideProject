@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin, hasAdminPermission } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import {
@@ -144,10 +145,8 @@ export async function POST(request: Request, context: RouteContext) {
       },
       200,
     );
-  } catch (error) {
-    console.error("관리자 프로그램 게시 상태 변경 실패", {
-      name: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 프로그램 게시 상태 변경 실패", { reason: "unavailable" }));
     return jsonResponse(
       {
         ok: false,

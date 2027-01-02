@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { updateAdminUser } from "@/features/admin-users/admin-user.admin-repository";
@@ -35,13 +36,8 @@ export async function PUT(r: Request, { params }: { params: Promise<{ id: string
       { ok: true, redirectTo: `/admin/admin-users/${id}?updated=1`, revokedSessionCount: x.revokedSessionCount },
       200,
     );
-  } catch (e) {
-    console.error("관리자 계정 관리 실패", {
-      targetAdminUserId: id,
-      actorAdminUserId: a.admin.id,
-      operation: "update",
-      errorName: e instanceof Error ? e.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 계정 관리 실패", { operation: "update", reason: "unavailable" }));
     return j({ ok: false, error: "unavailable" }, 503);
   }
 }

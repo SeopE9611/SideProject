@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "../../src/lib/cleanup-log.mjs";
 import { MongoClient } from "mongodb";
 import { INDEX_COLLECTION_GROUPS, toCreateIndexSpecs } from "./index-specs.mjs";
 const uri = process.env.SHALOM_MONGODB_URI,
@@ -14,7 +15,7 @@ if (!uri) {
         database.collection(collectionName).createIndexes(toCreateIndexSpecs(collectionName)),
       ),
     );
-    console.log("활동사진 인덱스를 확인했습니다.", { databaseName, galleryIndexNames, auditIndexNames });
+    writeCleanupLog(() => console.log("활동사진 인덱스를 확인했습니다.", { count: galleryIndexNames.length + auditIndexNames.length }));
   } finally {
     await client.close();
   }

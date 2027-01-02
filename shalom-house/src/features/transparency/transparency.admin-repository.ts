@@ -1,4 +1,5 @@
 import "server-only";
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { MongoServerError, ObjectId, type Filter } from "mongodb";
 import type { AdminPrincipal } from "../admin-auth/admin-auth.types";
 import { getMongoClient, getMongoDatabase } from "@/lib/mongodb";
@@ -119,11 +120,8 @@ export async function createAdminTransparencyDraft(input: {
     if (uploaded)
       try {
         await removePrivateTransparencyDocument(uploaded.bucket, uploaded.objectPath);
-      } catch (cleanup) {
-        console.error("자료공개 PDF 보상 삭제 실패", {
-          documentId: id.toHexString(),
-          errorName: cleanup instanceof Error ? cleanup.name : "UnknownError",
-        });
+      } catch {
+        writeCleanupLog(() => console.error("자료공개 PDF 보상 삭제 실패", { reason: "pdf_compensation_failed" }));
       }
     const reason = conflict(error);
     if (reason) return { ok: false as const, reason };

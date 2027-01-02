@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { ObjectId, type ClientSession, type Db } from "mongodb";
 import { isAdminRole, adminUserStatuses, type AdminUserStatus } from "@/features/admin-auth/admin-auth.types";
 import { validEmail, validName } from "./admin-user.validation";
@@ -78,13 +79,8 @@ export function isValidAdminUserAuditEvent(value: unknown): value is MongoAdminU
     value.changedFields.every((field) => adminUserAuditChangedFields.some((allowed) => allowed === field))
   );
 }
-export function logInvalidAdminUserAuditEvent(value: unknown) {
-  console.error({
-    auditEventId:
-      isPlainObject(value) && value._id instanceof ObjectId ? value._id.toHexString() : "unknown",
-    domain: "admin-users",
-    errorName: "InvalidAuditEvent",
-  });
+export function logInvalidAdminUserAuditEvent() {
+  writeCleanupLog(() => console.error("관리자 감사 이벤트 검증 실패", { domain: "admin-users", reason: "audit_event_invalid" }));
 }
 export async function insertAdminUserAuditEvent(db: Db, event: MongoAdminUserAuditEvent, session: ClientSession) {
   if (!isValidAdminUserAuditEvent(event)) throw new Error("InvalidAdminUserAuditEvent");

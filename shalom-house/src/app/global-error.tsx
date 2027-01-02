@@ -1,5 +1,6 @@
 "use client";
 
+import { writeCleanupLog } from "@/lib/write-cleanup-log.mjs";
 import { useEffect } from "react";
 
 export default function GlobalError({
@@ -11,7 +12,7 @@ export default function GlobalError({
 }) {
   useEffect(() => {
     if (process.env.NODE_ENV === "development") {
-      console.error("[app/global-error.tsx] 처리되지 않은 최상위 오류:", error);
+      writeCleanupLog(() => console.error("[app/global-error.tsx] 처리되지 않은 최상위 오류"));
     }
   }, [error]);
 

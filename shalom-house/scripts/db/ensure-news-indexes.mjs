@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "../../src/lib/cleanup-log.mjs";
 import { MongoClient } from "mongodb";
 import { INDEX_COLLECTION_GROUPS, toCreateIndexSpecs } from "./index-specs.mjs";
 
@@ -11,15 +12,12 @@ if (!uri) {
   const client = new MongoClient(uri);
   try {
     const database = client.db(databaseName);
-    const [newsCollectionName, auditCollectionName] = INDEX_COLLECTION_GROUPS.news;
     const [newsIndexNames, auditIndexNames] = await Promise.all(
       INDEX_COLLECTION_GROUPS.news.map((collectionName) =>
         database.collection(collectionName).createIndexes(toCreateIndexSpecs(collectionName)),
       ),
     );
-    console.log("뉴스 인덱스를 확인했습니다.", {
-      databaseName, newsCollectionName, newsIndexNames, auditCollectionName, auditIndexNames,
-    });
+    writeCleanupLog(() => console.log("뉴스 인덱스를 확인했습니다.", { count: newsIndexNames.length + auditIndexNames.length }));
   } finally {
     await client.close();
   }

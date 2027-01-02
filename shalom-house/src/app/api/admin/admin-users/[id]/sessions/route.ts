@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { NextResponse } from "next/server";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { ADMIN_SESSION_COOKIE_NAME, isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
@@ -47,13 +48,8 @@ export async function DELETE(r: Request, { params }: { params: Promise<{ id: str
         secure: process.env.NODE_ENV === "production",
       });
     return response;
-  } catch (e) {
-    console.error("관리자 계정 관리 실패", {
-      targetAdminUserId: id,
-      actorAdminUserId: a.admin.id,
-      operation: "revoke_sessions",
-      errorName: e instanceof Error ? e.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 계정 관리 실패", { operation: "revoke_sessions", reason: "unavailable" }));
     return j({ ok: false, error: "unavailable" }, 503);
   }
 }

@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { createAdminUser } from "@/features/admin-users/admin-user.admin-repository";
@@ -26,12 +27,8 @@ export async function POST(r: Request) {
     const x = await createAdminUser({ user: v.value, actor: a.admin });
     if (!x.ok) return json({ ok: false, error: x.reason }, 409);
     return json({ ok: true, redirectTo: `/admin/admin-users/${x.id}?created=1` }, 201);
-  } catch (e) {
-    console.error("관리자 계정 관리 실패", {
-      actorAdminUserId: a.admin.id,
-      operation: "create",
-      errorName: e instanceof Error ? e.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 계정 관리 실패", { operation: "create", reason: "unavailable" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

@@ -247,7 +247,7 @@ export async function getAdminUserDetail(
       .toArray();
   const events = rows.filter((event) => {
     const valid = isValidAdminUserAuditEvent(event);
-    if (!valid) logInvalidAdminUserAuditEvent(event);
+    if (!valid) logInvalidAdminUserAuditEvent();
     return valid;
   });
   return {

@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { ObjectId } from "mongodb";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
@@ -59,11 +60,8 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       return response({ ok: false, error: result.reason }, status);
     }
     return response({ ok: true, redirectTo: `/admin/site-content/people/${id}?saved=1` }, 200);
-  } catch (error) {
-    console.error("직원 소개 수정 실패", {
-      staffProfileId: id,
-      errorName: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("직원 소개 수정 실패", { reason: "unavailable" }));
     return response({ ok: false, error: "unavailable" }, 503);
   }
 }

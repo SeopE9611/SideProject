@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { bodyImageReferences } from "@/features/news/news.rich-text";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
@@ -125,10 +126,8 @@ export async function POST(request: Request) {
       },
       201,
     );
-  } catch (error) {
-    console.error("관리자 뉴스 초안 저장 실패", {
-      name: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 뉴스 초안 저장 실패", { reason: "unavailable" }));
     return jsonResponse(
       {
         ok: false,

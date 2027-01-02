@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { archiveAdminGalleryDraft, isValidAdminGalleryItemId } from "@/features/gallery/gallery.admin-repository";
@@ -41,10 +42,8 @@ export async function POST(request: Request, { params }: Context) {
     });
     if (!result.ok) return json({ ok: false, error: result.reason }, result.reason === "not_found" ? 404 : 409);
     return json({ ...result, redirectTo: "/admin/gallery?archived=1" }, 200);
-  } catch (error) {
-    console.error("관리자 활동사진 보관 실패", {
-      name: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 활동사진 보관 실패", { reason: "unavailable" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }
