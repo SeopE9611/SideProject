@@ -2543,7 +2543,7 @@ function mountSearchBox() {
   }
   render();
   return {
-    requests, timers, document, link, input, retry, find, render, panel,
+    requests, timers, document, link, input, retry, find, render, panel, nodes, textOf,
     get anchors() { return anchors; },
     key(key, options = {}) {
       const event = { key, target: document.activeElement, nativeEvent: {}, defaultPrevented: false,
@@ -3000,6 +3000,29 @@ test("검색창은 일반·초성 검색어를 그대로 인코딩하고 상품 
   assert.match(box.text, /판매가 19,000원정가 23,000원/);
   assert.match(box.text, /중고 라켓139,000원/);
   assert.match(box.text, /중고 라켓125,000원/);
+
+  const regular = { ...spinString, _id: "5".repeat(24), name: "일반 스트링", salePrice: undefined };
+  const items = [regular, hulk, spinString, { ...spinRacket, image: "/racket.png" }, clash];
+  box.change("상품명");
+  box.fire().respond(items);
+  await box.settle();
+  const links = box.find("link");
+  assert.equal(links.length, items.length);
+  for (const [i, item] of items.entries()) {
+    const link = links[i];
+    assert.equal(link.href, (item.type === "product" ? "/products/" : "/rackets/") + item._id);
+    assert.ok(Object.hasOwn(link, "data-search-result"));
+    assert.equal(link["aria-label"], undefined);
+    assert.equal(box.textOf(link.children).split(item.name).length - 1, 1);
+    assert.ok(box.textOf(link.children).includes(item.type === "product" ? "스트링" : "중고 라켓"));
+    const images = box.nodes(link.children).filter(node => node.type === "img");
+    assert.equal(images.length, item.image ? 1 : 0);
+    if (item.image) {
+      assert.equal(images[0].props.src, item.image);
+      assert.ok(Object.hasOwn(images[0].props, "alt"));
+      assert.equal(images[0].props.alt, "");
+    }
+  }
 });
 
 function searchGet(db, role) {
