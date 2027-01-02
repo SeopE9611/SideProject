@@ -45,10 +45,10 @@ export function AdminUserEditForm(props: {
   const [formMessage, setFormMessage] = useState("");
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current) return;
+    if (submitting.isActive()) return;
     if (busy) return;
     const form = new FormData(event.currentTarget);
-    submitting.current = true;
+    submitting.begin();
     setBusy(true);
     setFieldErrors({});
     setFormMessage("");
@@ -96,7 +96,7 @@ export function AdminUserEditForm(props: {
     } catch {
       setFormMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
-      submitting.current = false;
+      submitting.end();
       setBusy(false);
     }
   }

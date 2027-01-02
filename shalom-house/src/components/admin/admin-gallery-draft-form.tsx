@@ -104,11 +104,11 @@ export function AdminGalleryDraftForm(props: Props) {
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (submitting.current) return;
+    if (submitting.isActive()) return;
     if (busy) return;
     const fd = new FormData(e.currentTarget),
       metadata = Object.fromEntries(fd.entries());
-    submitting.current = true;
+    submitting.begin();
     setBusy(true);
     setFormError("");
     setFieldErrors({});
@@ -171,7 +171,7 @@ export function AdminGalleryDraftForm(props: Props) {
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
-      submitting.current = false;
+      submitting.end();
       setBusy(false);
     }
   }

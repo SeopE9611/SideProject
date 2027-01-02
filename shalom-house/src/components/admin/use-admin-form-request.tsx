@@ -12,7 +12,16 @@ export function useAdminFormRequest() {
   const editor = useContext(AdminEditor);
   const [originalEditor] = useState(editor);
   const [status, setStatus] = useState<number | null>(null);
-  const submitting = useRef(false);
+  const submittingRef = useRef(false);
+  const submitting = {
+    isActive: () => submittingRef.current,
+    begin() {
+      submittingRef.current = true;
+    },
+    end() {
+      submittingRef.current = false;
+    },
+  };
 
   async function send(url: string, init: RequestInit) {
     if (!originalEditor || !url.startsWith("/api/admin/")) throw new Error("관리자 요청을 확인할 수 없습니다.");

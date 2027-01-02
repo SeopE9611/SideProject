@@ -84,7 +84,7 @@ export function AdminDonationForm({
     );
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (submitting.current) return;
+    if (submitting.isActive()) return;
     if (!confirmed) return setErrors({ saveConfirmed: "저장 확인이 필요합니다." });
     if (uncertain && JSON.stringify(uncertain) !== JSON.stringify(d))
       return setErrors({ form: "이전 요청의 저장 여부를 먼저 확인해 주세요." });
@@ -93,7 +93,7 @@ export function AdminDonationForm({
       else setErrors({ form: "저장 결과를 확인할 수 없습니다. 관리대장을 확인해 주세요." });
     };
     const body = JSON.stringify({ expectedUpdatedAt: expectedUpdatedAt ?? null, saveConfirmed: true, donation: d });
-    submitting.current = true;
+    submitting.begin();
     setBusy(true);
     setErrors({});
     try {
@@ -145,7 +145,7 @@ export function AdminDonationForm({
     } catch {
       unknown();
     } finally {
-      submitting.current = false;
+      submitting.end();
       setBusy(false);
     }
   }

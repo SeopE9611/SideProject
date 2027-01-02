@@ -43,12 +43,12 @@ export function AdminDonorForm({ id, expectedUpdatedAt, initial = empty }: Props
   };
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (submitting.current) return;
+    if (submitting.isActive()) return;
     if (!confirmed) {
       setErrors({ saveConfirmed: "저장 확인이 필요합니다." });
       return;
     }
-    submitting.current = true;
+    submitting.begin();
     setBusy(true);
     setErrors({});
     try {
@@ -90,7 +90,7 @@ export function AdminDonorForm({ id, expectedUpdatedAt, initial = empty }: Props
     } catch {
       setErrors({ form: "네트워크 오류로 저장하지 못했습니다." });
     } finally {
-      submitting.current = false;
+      submitting.end();
       setBusy(false);
     }
   }

@@ -25,10 +25,10 @@ export function AdminUserCreateForm() {
   const resetConfirmation = () => setConfirmed(false);
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current) return;
+    if (submitting.isActive()) return;
     if (busy) return;
     const form = new FormData(event.currentTarget);
-    submitting.current = true;
+    submitting.begin();
     setBusy(true);
     setFieldErrors({});
     setFormMessage("");
@@ -82,7 +82,7 @@ export function AdminUserCreateForm() {
     } catch {
       setFormMessage(networkMessage);
     } finally {
-      submitting.current = false;
+      submitting.end();
       setBusy(false);
     }
   }

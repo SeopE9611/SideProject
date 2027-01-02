@@ -88,7 +88,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (submitting.current) return;
+    if (submitting.isActive()) return;
     if (busy || imageUploading || pdfError || pdfRecovery) return;
     const d = new FormData(e.currentTarget);
     const input = {
@@ -110,7 +110,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
     }
     setErrors({});
     setFormError(null);
-    submitting.current = true;
+    submitting.begin();
     setBusy(true);
     try {
       const response = await request(
@@ -181,7 +181,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
-      submitting.current = false;
+      submitting.end();
       setBusy(false);
     }
   }

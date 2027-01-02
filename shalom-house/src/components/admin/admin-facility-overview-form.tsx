@@ -47,9 +47,9 @@ export function AdminFacilityOverviewForm({ content: initial, updatedAt }: Props
   };
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (submitting.current) return;
+    if (submitting.isActive()) return;
     if (!confirmed) return;
-    submitting.current = true;
+    submitting.begin();
     setBusy(true);
     setErrors({});
     setMessage("");
@@ -90,7 +90,7 @@ export function AdminFacilityOverviewForm({ content: initial, updatedAt }: Props
     } catch {
       setMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
-      submitting.current = false;
+      submitting.end();
       setBusy(false);
     }
   }

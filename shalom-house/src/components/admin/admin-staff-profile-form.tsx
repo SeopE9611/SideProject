@@ -28,7 +28,7 @@ export function AdminStaffProfileForm({ mode, id, expectedUpdatedAt, initialProf
     setProfile((current) => ({ ...current, [key]: value }));
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (submitting.current) return;
+    if (submitting.isActive()) return;
     setMessage("");
     const validation = validateStaffProfileInput(profile);
     if (!validation.ok || !confirmed) {
@@ -40,7 +40,7 @@ export function AdminStaffProfileForm({ mode, id, expectedUpdatedAt, initialProf
       return;
     }
     setErrors({});
-    submitting.current = true;
+    submitting.begin();
     setBusy(true);
     try {
       const response = await request(
@@ -86,7 +86,7 @@ export function AdminStaffProfileForm({ mode, id, expectedUpdatedAt, initialProf
     } catch {
       setMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
-      submitting.current = false;
+      submitting.end();
       setBusy(false);
     }
   }

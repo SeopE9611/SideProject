@@ -55,9 +55,9 @@ export function AdminGreetingForm({
   };
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (submitting.current) return;
+    if (submitting.isActive()) return;
     if (!confirmed) return;
-    submitting.current = true;
+    submitting.begin();
     setBusy(true);
     setErrors({});
     setMessage("");
@@ -97,7 +97,7 @@ export function AdminGreetingForm({
     } catch {
       setMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
-      submitting.current = false;
+      submitting.end();
       setBusy(false);
     }
   }

@@ -129,7 +129,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current) return;
+    if (submitting.isActive()) return;
     if (isSubmitting || imageUploading || pdfError || pdfRecovery) return;
 
     const form = event.currentTarget;
@@ -156,7 +156,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
     }
 
     setFieldErrors({});
-    submitting.current = true;
+    submitting.begin();
     setPendingAction(input.publishImmediately ? "publish" : "save");
     try {
       const response = await request(
@@ -224,7 +224,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
-      submitting.current = false;
+      submitting.end();
       setPendingAction(null);
     }
   }
