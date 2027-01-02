@@ -486,7 +486,7 @@ function quoteHarness(products, rackets = []) {
     assert.deepEqual(writes, []);
     return { input, quote: data.quote };
   };
-  return { get, post, account, calls, writes };
+  return { get, post, account, calls, writes, guarded, catalog };
 }
 
 test("주문서 견적 할인 종료·시작·할인가 인하 및 확인 후 재클릭", async () => {
@@ -625,7 +625,7 @@ test("주문서 견적 이전 성공·실패 및 취소를 무시한 JSON 응답
 });
 
 // 실제 버튼의 이벤트 핸들러를 실행한다. 외부 통신과 SDK는 호출 기록으로 대체한다.
-async function submitHarness(nice, verifyQuote, payableAmount, calls) {
+async function submitHarness(nice, verifyQuote, payableAmount, calls, response, releaseQuote = () => {}) {
   const ts = (await import("typescript")).default;
   const file = nice ? "NiceCheckoutButton" : "CheckoutButton";
   const { outputText } = ts.transpileModule(readFileSync(`app/checkout/${file}.tsx`, "utf8"), {
@@ -654,7 +654,7 @@ async function submitHarness(nice, verifyQuote, payableAmount, calls) {
   const mod = {};
   const fetch = async (path, options) => {
     calls.push([path, JSON.parse(options.body)]);
-    return Response.json(nice ? { success: true, nice: { amount: payableAmount } } : { error: "mock" });
+    return response ?? Response.json(nice ? { success: true, nice: { amount: payableAmount } } : { error: "mock" });
   };
   new Function("require", "exports", "fetch", "window", "sessionStorage", outputText)(
     (key) => { assert.ok(key in stubs, key); return stubs[key]; }, mod, fetch, { AUTHNICE: { requestPay() {} } }, {},
@@ -663,7 +663,7 @@ async function submitHarness(nice, verifyQuote, payableAmount, calls) {
     disabled: false, name: "합성", phone: "01000000000", email: "test@example.org",
     address: "", addressDetail: "", postalCode: "", deliveryRequest: "", deliveryMethod: "방문수령",
     depositor: "합성", selectedBank: "kakao", items: order(1).items, user: {}, payableAmount,
-    verifyQuote, releaseQuote() {}, payload: { totalPrice: payableAmount },
+    verifyQuote, releaseQuote, payload: { totalPrice: payableAmount },
   });
   const button = nice ? view.props.children[0] : view.props.children;
   assert.equal(button.type, "button");
@@ -683,7 +683,7 @@ test("주문서 견적 변경 시 두 버튼 중단·확인 후 재클릭·중�
     let count = 0;
     const verify = async () => {
       count++;
-      return !review.update(latest).changes.length;
+      return review.update(latest).changes.length ? null : { expectedQuote: preview.expectedQuote(latest), current: () => true };
     };
     const click = await submitHarness(nice, verify, initial.quote.payable, calls);
     await Promise.all([click(), click()]);
@@ -698,7 +698,7 @@ test("주문서 견적 변경 시 두 버튼 중단·확인 후 재클릭·중�
     if (nice) assert.equal(calls[1], "SDK");
     else assert.equal(calls[0][1].expectedPayableAmount, 50000);
     const zeroCalls = [];
-    const zero = await submitHarness(nice, async () => true, 0, zeroCalls);
+    const zero = await submitHarness(nice, async () => ({ expectedQuote: { payable: 0 }, current: () => true }), 0, zeroCalls);
     await zero();
     if (nice) assert.deepEqual(zeroCalls, []);
     else assert.equal(zeroCalls[0][1].expectedPayableAmount, 0);
@@ -752,4 +752,292 @@ test("주문서 견적 바로구매와 통합 구매의 저장 단가 변경 및
   const b = await get(input);
   assert.deepEqual([a.quote.payable, b.quote.payable], [144000, 148000]);
   assert.equal(b.quote.lines.find((line) => line.kind === "racket").price, 125000);
+});
+
+// 견적과 Prepare는 같은 합성 상품을 서로 다른 시점에 읽는다. 저장 경계 외 모든 쓰기는 금지한다.
+function prepareHarness(products, rackets = []) {
+  const { get, account, guarded, catalog, writes } = quoteHarness(products, rackets);
+  const { POST } = compileTsModule("app/api/payments/nice/prepare/route.ts", {
+    "next/server": { NextResponse: Response },
+    "next/headers": { cookies: async () => ({ get: () => account.member ? { value: "test" } : undefined }) },
+    "@/lib/auth.utils": { verifyAccessToken: () => ({ sub: oid(99) }) },
+    "@/lib/auth/guest-resource-access.server": {},
+    "@/lib/mongodb": { default: Promise.resolve({ db: () => guarded }) },
+    "@/lib/checkout-preview": preview,
+    "@/lib/products/cart-snapshot": catalog,
+    "@/lib/payments/toss/checkout-quote": quoteLib,
+    "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
+    "@/lib/payments/nice/server": { createNiceOrderId: () => "order", buildNiceOrderName: () => "합성" },
+    "@/lib/getBaseUrl": { getBaseUrl: () => "https://example.invalid" },
+    "@/lib/payments/nice/purchase-intent": { nicePurchaseReceiptCookie: () => "test", canReviewNiceQuote: async () => true },
+    "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => writes.push("indexes") },
+    "@/lib/payments/nice/product-prepare": {
+      ProductUnavailable: class extends Error {},
+      saveNicePreparation: async (_, attempt, payment) => { writes.push({ attempt, payment }); return { revision: "r" }; },
+    },
+  });
+  const request = ({ input, quote }) => ({
+    items: input.items.map(({ id, ...it }) => ({ ...it, productId: id })),
+    shippingInfo: { deliveryMethod: input.deliveryMethod, withStringService: input.withStringService },
+    pointsToUse: input.pointsToUse,
+    stringingApplicationInput: input.withStringService ? { packageOptOut: input.packageOptOut,
+      stringTypes: input.serviceIds, lines: input.serviceIds.map(stringProductId => ({ stringProductId })) } : undefined,
+    expectedQuote: preview.expectedQuote({ input, quote }),
+  });
+  async function check(body, status = 409, code = "CHECKOUT_QUOTE_CHANGED") {
+    const state = () => JSON.stringify({ products, rackets, account });
+    const before = state();
+    const key = process.env.NICEPAY_CLIENT_KEY;
+    process.env.NICEPAY_CLIENT_KEY = "fixture";
+    try {
+      const res = await POST(new Request("https://example.invalid/prepare", { method: "POST", body: JSON.stringify(body) }));
+      const json = await res.json();
+      assert.equal(res.status, status, JSON.stringify(json));
+      assert.equal(state(), before);
+      if (status === 200) {
+        assert.equal(json.nice.amount, body.expectedQuote.payable);
+        assert.equal(writes.length, 2);
+        assert.equal(writes[0], "indexes");
+        assert.ok(!("expectedQuote" in writes[1].attempt.payload));
+        assert.ok(!("expectedQuote" in writes[1].payment.checkoutPayload));
+        writes.length = 0;
+      } else {
+        assert.equal(json.code, code);
+        assert.deepEqual(Object.keys(json).sort(), ["code", "error", "success"]);
+        assert.deepEqual(writes, []);
+      }
+    } finally {
+      if (key === undefined) delete process.env.NICEPAY_CLIENT_KEY;
+      else process.env.NICEPAY_CLIENT_KEY = key;
+    }
+  }
+  return { get, check, request, account };
+}
+
+for (const [title, before, after, change] of [
+  ["할인 종료", 46000, 50000, p => { p.inventory.isSale = false; }],
+  ["할인 시작", 50000, 46000, p => { p.inventory.isSale = 1; }],
+  ["Demo 인하", 71000, 67000, p => { p.inventory.salePrice = "17000"; }],
+  ["배송 상쇄", 46000, 46000, p => { p.inventory.salePrice = 10000; p.shippingFee = 2000; }],
+  ["장착비 인상", 46000, 48000, p => { p.mountingFee = 13000; }],
+  ["무료배송", 46000, 42000, p => { p.shippingFee = 0; }],
+]) test("Prepare 견적 " + title, async () => {
+  const p = string();
+  if (before === 50000) p.inventory.isSale = false;
+  if (before === 71000) {
+    Object.assign(p, { price: 23000, shippingFee: 3000, mountingFee: 15000 });
+    Object.assign(p.inventory, { salePrice: "19000", isSale: "true" });
+  }
+  const { get, check, request } = prepareHarness([p]);
+  const first = await get(order());
+  assert.equal(first.quote.payable, before);
+  change(p);
+  const latest = await get(order());
+  assert.equal(latest.quote.payable, after);
+  await check(request(first));
+  await check(request(latest), 200);
+});
+
+test("Prepare 견적 동일 합계·순서·옵션·수량·누락 및 중복", async () => {
+  const products = [10000, 20000].map((price, i) => ({
+    _id: oid(i), price, shippingFee: 4000, inventory: { stock: 10 }, productRevision: 3,
+  }));
+  const { get, check, request } = prepareHarness(products);
+  const input = { ...order(1), serviceIds: [], withStringService: false,
+    items: products.map(({ _id }) => ({ id: _id, kind: "product", quantity: 1 })) };
+  const body = request(await get(input));
+  assert.equal(body.expectedQuote.payable, 34000);
+  body.expectedQuote.lines.reverse();
+  await check(body, 200);
+  for (const edit of [
+    rows => rows.pop(), rows => rows[0].quantity++, rows => { rows[0].selectedGauge = "g"; },
+    rows => { rows[1].selectedColor = "c"; }, rows => { rows[1].kind = "racket"; },
+  ]) {
+    const copy = structuredClone(body);
+    edit(copy.expectedQuote.lines);
+    await check(copy);
+  }
+  for (const key of ["items", "lines"]) {
+    const copy = structuredClone(body);
+    const rows = key === "items" ? copy.items : copy.expectedQuote.lines;
+    rows.push(rows[0]);
+    await check(copy, 400, "INVALID_CHECKOUT_QUOTE");
+  }
+  products[0].price += 2000;
+  products[1].price -= 2000;
+  assert.equal((await get(input)).quote.payable, 34000);
+  await check(body);
+  products[0].isDeleted = true;
+  await check(body, 409, "PRODUCT_NOT_AVAILABLE");
+});
+
+test("Prepare 견적 누락·비정상 수치·정가만 변경·구매 불가", async () => {
+  const p = string();
+  const { get, check, request } = prepareHarness([p]);
+  const body = request(await get(order()));
+  for (const expectedQuote of [null, undefined, true, [], "46000", ...[false, -1, 1.5, {}, " ", 2 ** 53].map(
+    payable => ({ ...body.expectedQuote, payable }))]) await check({ ...body, expectedQuote }, 400, "INVALID_CHECKOUT_QUOTE");
+  for (const quantity of [null, 0, -1, 1.5, true, [], " "])
+    await check({ ...body, items: [{ ...body.items[0], quantity }] }, 400, "INVALID_CHECKOUT_QUOTE");
+  Object.assign(p, { name: "새 이름", price: "13000" });
+  await check(body, 200);
+  for (const price of [null, undefined, " ", -1, [], {}, true, 0, NaN, Infinity, 2 ** 53]) {
+    p.price = price;
+    await check(body, 400, "INVALID_AMOUNT");
+  }
+  p.price = 11000;
+  p.inventory.stock = 0;
+  await check(body, 409, "PRODUCT_NOT_AVAILABLE");
+});
+
+test("Prepare 견적 패키지·부채·포인트 상한·방문 0원·회원 변경", async () => {
+  const p = string();
+  const { get, check, request, account } = prepareHarness([p]);
+  account.remainingCount = 2;
+  const input = { ...order(), deliveryMethod: "방문수령", pointsToUse: 10000 };
+  const body = request(await get(input));
+  await check(body, 200);
+  account.remainingCount--;
+  await check(body);
+  account.remainingCount++;
+  account.expired = true;
+  await check(body);
+  await check(request(await get({ ...input, packageOptOut: true })), 200);
+  account.expired = false;
+  account.pointsDebt = 50;
+  await check(body);
+  account.pointsDebt = 0;
+  account.pointsBalance = 9000;
+  await check(body);
+  account.pointsBalance = 10000;
+  p.inventory.salePrice = 4500;
+  assert.equal((await get(input)).quote.payable, 0);
+  await check(body);
+  account.member = false;
+  await check(body, 401, "AUTH_CHANGED");
+});
+
+test("Prepare 견적 두 버튼의 확정 변경·일반 충돌·늦은 입력 변경 구분", async () => {
+  for (const nice of [true, false]) {
+    for (const kind of ["changed", "conflict", "stale", "wrong-amount"]) {
+      const calls = [], releases = [];
+      const code = kind === "changed" ? (nice ? "CHECKOUT_QUOTE_CHANGED" : "PAYMENT_AMOUNT_MISMATCH") : "PAYMENT_PROCESSING_FAILED";
+      const response = nice && kind === "wrong-amount" ? Response.json({ success: true, nice: { amount: 50000 } })
+        : Response.json({ success: false, code }, { status: 409 });
+      const verify = async () => ({ expectedQuote: { payable: 46000 }, current: () => kind !== "stale" });
+      const click = await submitHarness(nice, verify, 49000, calls, response, changed => releases.push(!!changed));
+      await Promise.all([click(), click()]);
+      assert.deepEqual(releases, [kind === "changed"]);
+      assert.equal(calls.length, kind === "stale" ? 0 : 1);
+      if (calls.length) assert.equal(nice ? calls[0][1].expectedQuote.payable : calls[0][1].expectedPayableAmount, 46000);
+    }
+  }
+});
+
+test("Prepare 견적 동일 ID 라켓·스트링과 같은 상품 복수 옵션", async () => {
+  const p = string();
+  const racket = { _id: p._id, price: 125000, quantity: 2, shippingFee: 2500 };
+  const { get, check, request } = prepareHarness([p], [racket]);
+  const bundle = order(1);
+  bundle.items.push({ id: p._id, kind: "racket", quantity: 1 });
+  const mixed = request(await get(bundle));
+  mixed.expectedQuote.lines.reverse();
+  await check(mixed, 200);
+  mixed.items[1].quantity++;
+  await check(mixed, 409, "BUNDLE_QTY_MISMATCH");
+  p.gaugeInventories = ["a", "b"].map(value => ({ value, stock: 3 }));
+  p.colorInventories = ["blue", "red"].map(value => ({ value, stock: 3 }));
+  p.variantInventories = [{ gaugeValue: "a", colorValue: "blue", stock: 3 }, { gaugeValue: "b", colorValue: "red", stock: 3 }];
+  const input = order(3);
+  input.items = p.variantInventories.map(({ gaugeValue, colorValue }, i) => ({
+    ...input.items[0], selectedGauge: gaugeValue, selectedColor: colorValue, quantity: i + 1,
+  }));
+  const options = request(await get(input));
+  options.expectedQuote.lines.reverse();
+  await check(options, 200);
+  options.items.reverse();
+  await check(options, 200);
+  options.items[0].selectedColor = "blue";
+  await check(options, 409, "PRODUCT_NOT_AVAILABLE");
+});
+
+test("Prepare 견적 실제 CheckoutQuote 갱신·닫기·명시 확인·재클릭과 입력 복귀", async () => {
+  const product = string();
+  const { get } = quoteHarness([product]);
+  const first = await get(order());
+  product.inventory.isSale = false;
+  const next = await get(order());
+  const ts = (await import("typescript")).default;
+  const { outputText } = ts.transpileModule(readFileSync("app/checkout/_components/CheckoutQuote.tsx", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const hooks = [], timers = new Set();
+  let index, result = first, requests = 0;
+  const useState = initial => {
+    const key = index++;
+    if (!(key in hooks)) hooks[key] = typeof initial === "function" ? initial() : initial;
+    return [hooks[key], value => { hooks[key] = typeof value === "function" ? value(hooks[key]) : value; }];
+  };
+  const jsx = (type, props) => ({ type, props });
+  const stubs = {
+    react: { useState, useRef: current => useState({ current })[0], useMemo: fn => useState(fn)[0],
+      useLayoutEffect(fn, deps) {
+        const key = index++;
+        if (JSON.stringify(deps) === hooks[key]?.deps) return;
+        hooks[key]?.cleanup?.();
+        hooks[key] = { deps: JSON.stringify(deps), cleanup: fn() };
+      } },
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "@/components/ui/button": { Button: "button" },
+    "@/components/ui/dialog": { Dialog: "dialog", DialogContent: "content" },
+    "@/lib/checkout-preview": { ...preview, quoteRequests: () => ({
+      cancel() {}, async run() { requests++; if (!result) throw Error("조회 실패"); return result; },
+    }) },
+  };
+  const mod = {};
+  new Function("require", "exports", "window", outputText)(id => stubs[id], mod, {
+    setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); },
+    addEventListener() {}, removeEventListener() {},
+  });
+  function render(formStamp = "A") {
+    index = 0;
+    return mod.default({ formStamp, memberKey: "member", input: first.input,
+      stored: [{ ...first.input.items[0], name: "합성", price: 9000 }],
+      children: view => view, onBusy() {}, onZero() {} });
+  }
+  async function tick() {
+    assert.equal(timers.size, 1);
+    for (const fn of timers) fn();
+    timers.clear();
+    await Promise.resolve();
+    return render();
+  }
+  render();
+  const view = await tick();
+  const confirmed = await view.verify();
+  assert.equal(confirmed.expectedQuote.payable, 46000);
+  render("B");
+  render();
+  assert.equal(confirmed.current(), false);
+  result = null;
+  view.release(true);
+  render();
+  const failed = await tick();
+  assert.equal(failed.ready, false);
+  result = next;
+  await failed.notice.props.children[1].props.onClick();
+  const pending = render();
+  const dialog = pending.notice.props.children[2];
+  assert.equal(dialog.props.open, true);
+  dialog.props.onOpenChange(false);
+  assert.equal(await render().verify(), null);
+  dialog.props.children[0].props.onClick();
+  const reopened = render().notice.props.children[2];
+  assert.equal(reopened.props.open, true);
+  reopened.props.children[1].props.children.at(-1).props.children.at(-1).props.onClick();
+  assert.equal(requests, 4);
+  const retry = render();
+  assert.equal(retry.ready, true);
+  assert.equal((await retry.verify()).expectedQuote.payable, 50000);
+  assert.equal(requests, 5);
 });

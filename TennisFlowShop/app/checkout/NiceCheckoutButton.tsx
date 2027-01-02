@@ -26,6 +26,7 @@ const PAYMENT_AMOUNT_CHANGED_MESSAGE =
 
 type NicePrepareResponse = {
   success: boolean;
+  code?: string;
   purchaseRevision?: string;
   purchaseScope?: string;
   nice?: {
@@ -55,8 +56,8 @@ export default function NiceCheckoutButton({
   loadingLabel = "결제 요청 중...",
 }: {
   disabled: boolean;
-  verifyQuote: () => Promise<boolean>;
-  releaseQuote: () => void;
+  verifyQuote: () => Promise<import("@/lib/checkout-preview").VerifiedQuote | null>;
+  releaseQuote: (changed?: boolean) => void;
   payload: Record<string, unknown>;
   payableAmount: number;
   checkoutHref: string;
@@ -151,40 +152,57 @@ export default function NiceCheckoutButton({
     }
 
     locked.current = true;
+    // 이전 결제창의 늦은 fnError가 다음 시도의 잠금을 해제하지 않도록 한다.
+    let finished = false;
     let verified = false;
+    let preparing = false;
     try {
-      verified = await verifyQuote();
-      if (!verified) {
+      const confirmed = await verifyQuote();
+      verified = !!confirmed;
+      if (!confirmed) {
         locked.current = false;
         return;
       }
       setLoading(true);
-      saveCheckoutRecoveryContext(sessionStorage, checkoutHref);
+      const proof = await getNicePurchaseBrowserProof();
+      if (!confirmed.current() || !confirmed.expectedQuote.payable) {
+        throw new Error("주문 정보가 변경되었습니다. 다시 확인해주세요.");
+      }
+      preparing = true;
       const prepRes = await fetch("/api/payments/nice/prepare", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Nice-Purchase-Proof": await getNicePurchaseBrowserProof(),
+          "Nice-Purchase-Proof": proof,
           ...getNicePurchaseAttemptHeaders("checkout_order"),
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, expectedQuote: confirmed.expectedQuote }),
       });
 
       const prepJson = (await prepRes.json().catch(() => null)) as NicePrepareResponse | null;
+      if (!prepJson) throw new Error();
+      preparing = false;
+      if (prepRes.status === 409 && prepJson?.success === false && prepJson.code === "CHECKOUT_QUOTE_CHANGED") {
+        locked.current = false;
+        setLoading(false);
+        releaseQuote(true);
+        return;
+      }
       if (!prepRes.ok || !prepJson?.success || !prepJson?.nice) {
         onSuccessNavigationAbort?.();
         throw new Error(prepJson?.error || "카드/간편결제 준비에 실패했습니다.");
       }
 
       rememberNicePurchase("checkout_order", prepJson.purchaseScope, prepJson.purchaseRevision);
+      saveCheckoutRecoveryContext(sessionStorage, checkoutHref);
 
       if (typeof window.AUTHNICE?.requestPay !== "function") {
         onSuccessNavigationAbort?.();
         throw new Error("카드/간편결제창이 준비되지 않았습니다.");
       }
 
-      const prepareAmount = Number(prepJson.nice.amount ?? NaN);
-      const expectedAmount = Math.floor(Number(payableAmount ?? NaN));
+      const prepareAmount = prepJson.nice.amount;
+      const expectedAmount = confirmed.expectedQuote.payable;
       if (
         !Number.isFinite(prepareAmount) ||
         !Number.isFinite(expectedAmount) ||
@@ -198,6 +216,7 @@ export default function NiceCheckoutButton({
         throw new Error(PAYMENT_AMOUNT_CHANGED_MESSAGE);
       }
 
+      if (!confirmed.current()) throw new Error("주문 정보가 변경되었습니다. 다시 확인해주세요.");
       onBeforeSuccessNavigation?.();
 
       requestNicePayWithRootScrollGuard({
@@ -211,6 +230,8 @@ export default function NiceCheckoutButton({
         buyerTel: prepJson.nice.buyerTel,
         buyerEmail: prepJson.nice.buyerEmail,
         fnError: (result: unknown) => {
+          if (finished) return;
+          finished = true;
           const errorResult =
             result && typeof result === "object"
               ? (result as { errorMsg?: unknown; message?: unknown })
@@ -226,9 +247,13 @@ export default function NiceCheckoutButton({
         },
       });
     } catch (error: unknown) {
+      if (finished) return;
+      finished = true;
       locked.current = false;
       if (verified) releaseQuote();
-      setInlineError(error instanceof Error ? error.message : "카드/간편결제 요청에 실패했습니다.");
+      setInlineError(preparing
+        ? "결제 준비 결과를 확인할 수 없습니다. 다시 결제하기 전에 주문 내역을 확인해주세요."
+        : error instanceof Error ? error.message : "카드/간편결제 요청에 실패했습니다.");
       setLoading(false);
     }
   };

@@ -3,7 +3,7 @@ import { verifyAccessToken } from "@/lib/auth.utils";
 import clientPromise from "@/lib/mongodb";
 import { readCartSnapshot } from "@/lib/products/cart-snapshot";
 import { calculateCheckoutPayableAmount } from "@/lib/payments/toss/checkout-quote";
-import { requestSchema, parseQuote, lineKey } from "@/lib/checkout-preview";
+import { checkoutStockIssue, requestSchema, parseQuote, lineKey } from "@/lib/checkout-preview";
 import { ENABLE_RACKET_STANDALONE_ORDER } from "@/lib/orders/racket-standalone-policy";
 import { ENABLE_STRING_STANDALONE_ORDER } from "@/lib/orders/string-standalone-policy";
 
@@ -31,32 +31,8 @@ export async function POST(req: Request) {
     const catalog = await readCartSnapshot(db, items.map(({ id, kind, selectedColor, selectedGauge }) => ({
       id, kind: kind === "racket" ? kind : undefined, selectedColor, selectedGauge,
     })), true);
-    const used = new Map<string, number>();
-    const requested = new Map(items.map((it) => [lineKey(it), it]));
-    for (const row of catalog.items) {
-      if (row.status !== "available") return reply(409, { code: row.status });
-      if (!row.pricing) return reply(422, { code: "INVALID_PRICE" });
-      const item = requested.get(lineKey(row));
-      if (!item) return reply(409, { code: "INVALID_COMPOSITION" });
-      const product = catalog.productById.get(row.id);
-      const key = item.kind + row.id;
-      const constraints: [string, unknown][] = [[key, product?.inventory?.stock ?? row.stock]];
-      for (const [option, rows, value] of [
-        ["g", product?.gaugeInventories, item.selectedGauge],
-        ["c", product?.colorInventories, item.selectedColor],
-      ] as const) {
-        const options = rows as { value: string; stock: number }[] | undefined;
-        if (!value && options?.length) return reply(409, { code: "OPTION_REQUIRED" });
-        if (value && options?.length)
-          constraints.push([key + option + value, options.find((v) => v.value === value)?.stock]);
-      }
-      if (row.stock < item.quantity) return reply(409, { code: "INSUFFICIENT_STOCK" });
-      for (const [bucket, stock] of constraints) {
-        const count = (used.get(bucket) ?? 0) + item.quantity;
-        if (!(Number(stock) >= count)) return reply(409, { code: "INSUFFICIENT_STOCK" });
-        used.set(bucket, count);
-      }
-    }
+    const issue = checkoutStockIssue(catalog, items);
+    if (issue) return reply(issue === "INVALID_PRICE" ? 422 : 409, { code: issue });
 
     let available = 0;
     let debt = 0;

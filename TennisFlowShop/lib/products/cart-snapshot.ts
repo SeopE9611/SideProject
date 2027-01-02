@@ -254,7 +254,7 @@ function priceSnapshot(doc?: ProductStockDocument | Record<string, unknown>, rac
 }
 
 
-export async function readCartSnapshot(db: Db, requestedItems: StockSnapshotRequestItem[], checkout = false) {
+export async function readCartSnapshot(db: Db, requestedItems: StockSnapshotRequestItem[], checkout: boolean | "prepare" = false) {
   const idsFor = (kind?: "racket") =>
     [...new Set(requestedItems.filter((item) => item.kind === kind).map((item) => item.id))]
       .filter((id) => ObjectId.isValid(id))
@@ -281,6 +281,7 @@ export async function readCartSnapshot(db: Db, requestedItems: StockSnapshotRequ
                 _id: 1,
                 price: 1,
                 ...(checkout ? { name: 1, shippingFee: 1, mountingFee: 1 } : {}),
+                ...(checkout === "prepare" ? { productRevision: 1, isVisible: 1 } : {}),
                 inventory: 1,
                 variantInventories: 1,
                 gaugeInventories: 1,

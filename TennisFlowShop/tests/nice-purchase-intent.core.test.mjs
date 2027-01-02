@@ -27,6 +27,13 @@ const intent = compileTsModule("lib/payments/nice/purchase-intent.ts", {
   "@/lib/payments/toss/session": { tossPaymentSessions: (db) => db.collection("toss_payment_sessions") },
 });
 
+const preview = compileTsModule("lib/checkout-preview.ts", {
+  "@/app/store/cartCheckoutSelection": compileTsModule("app/store/cartCheckoutSelection.ts", {
+    "@/app/store/checkoutIntentPersistence": {},
+  }),
+  "@/lib/product-pricing": compileTsModule("lib/product-pricing.ts"),
+});
+
 const preparation = compileTsModule("lib/payments/nice/product-prepare.ts", {
   "./purchase-intent": intent,
   "@/lib/payments/toss/session": { tossPaymentSessions: db => db.collection("toss_payment_sessions") },
@@ -446,7 +453,7 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
   Object.assign(process.env, keys);
   try {
     for (const [path, mode] of [
-      ["", "normal"], ["racket/", "normal"], ["", "guest-tabs"], ["racket/", "guest-tabs"], ["", "decline"], ["", "mismatch"],
+      ["", "auto:amount-change"], ["", "normal"], ["racket/", "normal"], ["", "guest-tabs"], ["racket/", "guest-tabs"], ["", "decline"], ["", "mismatch"],
       ["racket/", "pg-lost"], ["", "completion-before"], ["racket/", "completion-after"],
       ["", "partial-cancel"], ["racket/", "full-refund"], ["", "full-cancel"], ["", "pending-cancel"], ["", "wrong-cancel"],
       ["", "admin-paid-cancel"], ["", "admin-partial-cancel"], ["", "admin-unverified-cancel"],
@@ -531,9 +538,16 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
         "@/lib/mongodb": { __esModule: true, default: Promise.resolve({ db: () => db }) },
         "@/lib/getBaseUrl": { getBaseUrl: () => "https://example.invalid" },
         "@/lib/payments/provider-flags": { isNicePaymentsEnabled: () => true },
+        "@/lib/checkout-preview": preview,
+        "@/lib/products/cart-snapshot": { readCartSnapshot: async (_, items) => ({
+          items: items.map(item => ({ ...item, status: "available", stock: 5, pricing: { regularPrice: 15000, price: 15000 } })),
+          productById: new Map(),
+        }) },
         "@/lib/payments/toss/checkout-quote": { calculateCheckoutPayableAmount: async ({ onProduct }) => {
           onProduct(await db.collection("products").findOne({ _id: new ObjectId(payload.items[0].productId) }));
-          return { payableTotalPrice: 15000, itemsWithSnapshot: [] };
+          return { payableTotalPrice: 15000, originalTotalPrice: 15000, subtotal: 15000, shippingFee: 0,
+            serviceFeeBeforePackage: 0, serviceFee: 0, pointsUsed: 0, packageApplied: false, requiredPassCount: 0,
+            itemsWithSnapshot: [{ kind: "product", quantity: 1, price: 15000 }] };
         } },
         "@/lib/payments/toss/session": { ensureTossPaymentSessionIndexes: async () => {}, tossPaymentSessions: () => col },
         "@/lib/payments/nice/purchase-intent": intent,
@@ -592,6 +606,10 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
         "@/app/features/orders/api/handlers": { createOrder: async (_req, payment) => {
           creates++;
           if (autoMode && creates === 1 && autoMode !== "existing-order") {
+            if (autoMode === "amount-change") {
+              assert.equal((await _req.json()).expectedPayableAmount, 15000);
+              return Response.json({ code: "PAYMENT_AMOUNT_MISMATCH" }, { status: 409 });
+            }
             if (autoMode === "unknown") throw Error("커밋 결과 불명");
             if (autoMode === "invalid-json") return new Response("{", { status: 400 });
             const code = autoMode === "unknown-4xx" ? "ORDER_CREATE_FAILED"
@@ -621,9 +639,13 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
       };
       const { POST } = compileTsModule(`app/api/payments/nice/${path}prepare/route.ts`, stubs);
       const { GET } = compileTsModule(`app/api/payments/nice/${path}return/route.ts`, stubs);
-      const prepare = (headers = {}) => POST(new Request("https://example.invalid/prepare", {
+      const prepare = (headers = {}, price = 15000) => POST(new Request("https://example.invalid/prepare", {
         method: "POST", headers: { "Nice-Purchase-Proof": proof, "Nice-Purchase-Start": "1", ...headers },
-        body: JSON.stringify({ ...payload, racketId: "66b111111111111111111111",
+        body: JSON.stringify({ ...payload, expectedQuote: path ? undefined : {
+          member: !!userId, subtotal: price, payable: price, total: price, required: 0, points: 0,
+          shippingFee: 0, serviceFee: 0, baseServiceFee: 0, packageApplied: false,
+          lines: [{ id: payload.items[0].productId, kind: "product", quantity: 1, price, total: price, mountingFee: 0, mountable: false }],
+        }, racketId: "66b111111111111111111111",
           shippingInfo: { name: "구매자", phone: "01012345678", shippingMethod: "visit" },
           guestInfo: { name: "구매자", email: "guest@example.invalid" } }),
       }));
@@ -633,6 +655,20 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
       const [left, right] = await Promise.all(opened.map((response) => response.json()));
       assert.equal(left.purchaseRevision, right.purchaseRevision);
       assert.notEqual(left.nice.orderId, right.nice.orderId);
+      const checkStale = async (code, headers) => {
+        const state = () => JSON.stringify([[...store.rows.values()], [...sessions.values()], approvals, creates, cancellations]);
+        const before = state();
+        const res = await prepare(headers, 14000);
+        assert.equal(res.status, 409);
+        assert.equal((await res.json()).code, code);
+        assert.equal(state(), before);
+      };
+      if (!path) {
+        assert.ok(!("expectedQuote" in sessions.get(left.nice.orderId).checkoutPayload));
+        await checkStale("CHECKOUT_QUOTE_CHANGED");
+        await checkStale("PAYMENT_PROCESSING_FAILED", { "Nice-Purchase-Revision": "stale" });
+        if (!userId) await checkStale("PAYMENT_PROCESSING_FAILED", { "Nice-Purchase-Proof": "" });
+      }
       const callback = ({ nice }) => GET(new Request(
         "https://example.invalid/return?" + new URLSearchParams({
           authResultCode: "0000", tid: "tid-" + nice.orderId, clientId: keys.NICEPAY_CLIENT_KEY,
@@ -642,15 +678,16 @@ test("일반·라켓 Prepare와 Return의 승인 경합, 주문 복구 및 자�
       if (autoMode) {
         const response = await callback(left);
         const code = new URL(response.headers.get("location")).searchParams.get("code");
-        const released = autoMode === "verified";
+        const released = ["verified", "amount-change"].includes(autoMode);
         const recovered = autoMode === "existing-order";
         const noCancel = ["stage-failure", "stage-response-lost", "existing-order", "unknown",
           "unknown-4xx", "idempotency-conflict", "lookup-failure", "invalid-json"].includes(autoMode);
-        const verified = ["verified", "save-response-lost", "wrong-owner", "release-failure"].includes(autoMode);
+        const verified = ["verified", "amount-change", "save-response-lost", "wrong-owner", "release-failure"].includes(autoMode);
         const expectedStatus = verified ? "approve_succeeded_auto_cancel_succeeded"
           : ["stage-response-lost", "save-failure", "save-no-match"].includes(autoMode) ? "approve_succeeded_order_failed"
           : noCancel ? "processing" : "approve_succeeded_auto_cancel_failed";
         const slot = store.rows.get(left.purchaseScope);
+        if (!path && !released) await checkStale("PAYMENT_PROCESSING_FAILED");
         assert.equal(sessions.get(left.nice.orderId).status, expectedStatus, path + mode);
         assert.equal(code, recovered ? null : released ? "ORDER_CREATION_FAILED_AFTER_PAYMENT_APPROVE" : "NICE_PAYMENT_STATE_CONFLICT");
         assert.equal(slot.state, released ? "ready" : recovered ? "completed" : "claimed");
