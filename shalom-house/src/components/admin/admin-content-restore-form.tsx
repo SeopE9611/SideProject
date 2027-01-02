@@ -22,6 +22,7 @@ export function AdminContentRestoreForm({
       aria-busy={busy}
       onSubmit={async (e) => {
         e.preventDefault();
+        if (busy) return;
         setError("");
         if (!confirmed) {
           setError("확인 항목에 동의해 주세요.");
@@ -63,7 +64,7 @@ export function AdminContentRestoreForm({
     >
       <p id={descriptionId} className="text-small text-muted-foreground">복구하면 게시 상태와 승인 상태가 초기화되며 초안부터 다시 검토해야 합니다.</p>
       <label className="flex items-start gap-3 border-l-4 border-warning bg-warning-soft p-4">
-        <input
+        <input disabled={busy}
           type="checkbox"
           checked={confirmed}
           onChange={(e) => setConfirmed(e.target.checked)}

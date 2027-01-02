@@ -1,119 +1,127 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-type ValidationNotice = {
-  count: number;
-  firstFieldId: string | null;
-  firstFieldLabel: string;
-};
+type ValidationNotice = { count: number; firstFieldLabel: string };
 
-function getFieldLabel(control: HTMLElement): string {
-  const id = control.id;
-  if (id) {
-    const label = document.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(id)}"]`);
-    const text = label?.textContent?.replace(/\s+/g, " ").trim();
-    if (text) return text;
-  }
-
-  return control.getAttribute("aria-label")?.trim() || "입력 항목";
+function shortLabel(text?: string | null) {
+  const name = text?.replace(/\s+/g, " ").trim().replace(/\s*\*$/, "");
+  return name && name.length <= 32 && !/@|\d{3}|[:：]/.test(name) ? name : null;
 }
 
-function getInvalidControls(form: HTMLFormElement): HTMLElement[] {
-  const controls = Array.from(
-    form.querySelectorAll<HTMLElement>('input:not([type="hidden"]), select, textarea, [contenteditable="true"]'),
-  );
+function labelText(label?: HTMLElement | null) {
+  if (!label || label.matches("input, select, textarea, [contenteditable], [role=alert], [role=option]")) return null;
+  // 라벨 자체의 짧은 이름만 읽고 옵션, 오류, 파일명 등 하위 콘텐츠는 제외한다.
+  const text = Array.from(label.childNodes).find((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
+  if (text) return shortLabel(text.textContent);
+  const span = label.firstElementChild;
+  return span?.matches("span:not([role]):not([id])") && !span.childElementCount ? shortLabel(span.textContent) : null;
+}
 
-  return controls.filter((control) => {
-    if (control.getAttribute("aria-invalid") === "true") return true;
-    return control instanceof HTMLInputElement ||
-      control instanceof HTMLSelectElement ||
-      control instanceof HTMLTextAreaElement
-      ? !control.validity.valid
-      : false;
+function getFieldLabel(control: HTMLElement) {
+  const labelledBy = control.getAttribute("aria-labelledby")?.trim().split(/\s+/)[0];
+  const explicit = control.id ? document.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(control.id)}"]`) : null;
+  return (labelledBy && labelText(document.getElementById(labelledBy))) ||
+    shortLabel(control.getAttribute("aria-label")) || labelText(explicit) || labelText(control.closest("label")) || "입력 항목";
+}
+
+function getInvalidControls(form: HTMLFormElement) {
+  const controls = form.querySelectorAll<HTMLElement>(
+    'input:not([type="hidden"]), select, textarea, [contenteditable="true"], [aria-invalid="true"][tabindex], button[aria-invalid="true"]',
+  );
+  return Array.from(controls).filter((control) => {
+    if (control.matches(':disabled, [type="hidden"], [contenteditable="false"]') || control.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]')) return false;
+    const native = control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement;
+    if (control.getAttribute("aria-invalid") !== "true" && !(native && control.willValidate && !control.validity.valid)) return false;
+    return control.getClientRects().length > 0 && getComputedStyle(control).visibility === "visible";
   });
 }
 
+function focusError(control: HTMLElement) {
+  control.focus({ preventScroll: true });
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  control.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "center" });
+}
+
 export function AdminFormFeedback() {
+  const pathname = usePathname();
   const [notice, setNotice] = useState<ValidationNotice | null>(null);
-  const lastSignature = useRef("");
   const activeForm = useRef<HTMLFormElement | null>(null);
+
+  function dismiss() {
+    activeForm.current = null;
+    setNotice(null);
+  }
 
   useEffect(() => {
     const root = document.querySelector<HTMLElement>(".workbench-main");
     if (!root) return;
+    let frame = 0;
+    let focusPending = false;
 
-    let scheduledFrame = 0;
-
-    const reportInvalidForm = (form: HTMLFormElement, moveFocus: boolean) => {
-      const invalidControls = getInvalidControls(form);
-      if (invalidControls.length === 0) return;
-
-      const first = invalidControls[0];
-      const signature = `${form.getAttribute("action") ?? "client"}:${first.id}:${invalidControls.length}`;
-      form.dataset.validationAttempted = "true";
-      setNotice({
-        count: invalidControls.length,
-        firstFieldId: first.id || null,
-        firstFieldLabel: getFieldLabel(first),
+    function schedule() {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        const form = activeForm.current;
+        if (!form) return;
+        if (!root?.contains(form)) return dismiss();
+        if (form.getAttribute("aria-busy") === "true") return;
+        const errors = getInvalidControls(form);
+        if (!errors.length) return dismiss();
+        const count = errors.length;
+        const firstFieldLabel = getFieldLabel(errors[0]);
+        setNotice((prev) => prev?.count === count && prev.firstFieldLabel === firstFieldLabel
+          ? prev : { count, firstFieldLabel });
+        if (focusPending) focusError(errors[0]);
+        focusPending = false;
       });
+    }
 
-      if (moveFocus && signature !== lastSignature.current) {
-        lastSignature.current = signature;
-        first.focus({ preventScroll: true });
-        first.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
-    };
-
-    const scheduleCustomValidationCheck = () => {
-      window.cancelAnimationFrame(scheduledFrame);
-      scheduledFrame = window.requestAnimationFrame(() => {
-        if (activeForm.current) reportInvalidForm(activeForm.current, true);
-      });
-    };
-
-    const handleInvalid = (event: Event) => {
-      const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
-      const form = target.closest("form");
-      if (!(form instanceof HTMLFormElement)) return;
-      activeForm.current = form;
-      window.requestAnimationFrame(() => reportInvalidForm(form, true));
-    };
-
-    const handleSubmit = (event: Event) => {
-      const form = event.target;
-      if (!(form instanceof HTMLFormElement)) return;
+    function attempt(event: Event) {
+      const form = event.target instanceof HTMLElement ? event.target.closest("form") : null;
+      if (!form) return;
       activeForm.current = form;
       form.dataset.validationAttempted = "true";
-      lastSignature.current = "";
-      setNotice(null);
-      window.requestAnimationFrame(() => reportInvalidForm(form, false));
-    };
+      focusPending = true;
+      schedule();
+    }
 
-    const observer = new MutationObserver(scheduleCustomValidationCheck);
-    observer.observe(root, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ["aria-invalid"],
+    function edit(event: Event) {
+      if (!(event.target instanceof Node) || !activeForm.current?.contains(event.target)) return;
+      focusPending = false;
+      schedule();
+    }
+
+    const observer = new MutationObserver((records) => {
+      const form = activeForm.current;
+      if (form && (!root.contains(form) || records.some(({ target }) => form.contains(target)))) schedule();
     });
-    root.addEventListener("invalid", handleInvalid, true);
-    root.addEventListener("submit", handleSubmit, true);
-
+    observer.observe(root, {
+      subtree: true, childList: true, attributes: true,
+      attributeFilter: ["aria-invalid", "aria-busy", "disabled", "hidden", "aria-disabled", "aria-hidden", "inert", "contenteditable"],
+    });
+    root.addEventListener("invalid", attempt, true);
+    root.addEventListener("submit", attempt, true);
+    root.addEventListener("input", edit, true);
+    root.addEventListener("change", edit, true);
     return () => {
-      window.cancelAnimationFrame(scheduledFrame);
+      window.cancelAnimationFrame(frame);
       observer.disconnect();
-      root.removeEventListener("invalid", handleInvalid, true);
-      root.removeEventListener("submit", handleSubmit, true);
+      root.removeEventListener("invalid", attempt, true);
+      root.removeEventListener("submit", attempt, true);
+      root.removeEventListener("input", edit, true);
+      root.removeEventListener("change", edit, true);
+      dismiss();
     };
-  }, []);
+  }, [pathname]);
 
   function focusFirstInvalidField() {
-    if (!notice?.firstFieldId) return;
-    const control = document.getElementById(notice.firstFieldId);
-    control?.focus({ preventScroll: true });
-    control?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const form = activeForm.current;
+    const first = form?.isConnected && getInvalidControls(form)[0];
+    if (first) focusError(first);
+    else dismiss();
   }
 
   if (!notice) return null;
@@ -127,18 +135,16 @@ export function AdminFormFeedback() {
         확인할 입력 항목이 {notice.count}개 있습니다. 첫 항목은 ‘{notice.firstFieldLabel}’입니다.
       </p>
       <div className="flex shrink-0 gap-2">
-        {notice.firstFieldId ? (
-          <button
-            type="button"
-            onClick={focusFirstInvalidField}
-            className="min-h-10 border border-danger/40 bg-surface px-3 text-sm font-bold text-danger"
-          >
-            첫 오류로 이동
-          </button>
-        ) : null}
         <button
           type="button"
-          onClick={() => setNotice(null)}
+          onClick={focusFirstInvalidField}
+          className="min-h-10 border border-danger/40 bg-surface px-3 text-sm font-bold text-danger"
+        >
+          첫 오류로 이동
+        </button>
+        <button
+          type="button"
+          onClick={dismiss}
           className="min-h-10 px-3 text-sm font-bold underline underline-offset-4"
         >
           닫기

@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminFormRequest } from "./use-admin-form-request";
+
 import { Node, NodeViewWrapper, ReactNodeViewRenderer, type Editor, type NodeViewProps } from "@tiptap/react";
 import { Selection } from "@tiptap/pm/state";
 import { useEffect, useRef, useState } from "react";
@@ -88,6 +90,7 @@ export function AdminBodyImagePicker({ editor, target, cursor, uploading, onUplo
   fieldId: string;
   hasSavedPost: boolean;
 }) {
+  const { request, notice } = useAdminFormRequest();
   const [selection, setSelection] = useState<{ file: File; preview: string }>();
   const file = selection?.file;
   const preview = selection?.preview;
@@ -113,7 +116,7 @@ export function AdminBodyImagePicker({ editor, target, cursor, uploading, onUplo
     onUploading(true);
     try {
       const { blob } = await convertImageToWebp(file);
-      const response = await fetch(`/api/admin/body-images/${target.domain}/${target.postId}`, {
+      const response = await request(`/api/admin/body-images/${target.domain}/${target.postId}`, {
         method: "POST", credentials: "same-origin", body: blob,
         headers: {
           "Content-Type": "image/webp",
@@ -121,6 +124,7 @@ export function AdminBodyImagePicker({ editor, target, cursor, uploading, onUplo
           "X-Non-Identifiable-Image": "true",
         },
       });
+      if (!response) return;
       const data: { id?: unknown; error?: unknown } | null = await response.json().catch(() => null);
       if (!response.ok || !isBodyImageId(data?.id)) {
         const code = typeof data?.error === "string" && uploadErrorCodes.has(data.error) ? data.error : "unknown";
@@ -147,6 +151,7 @@ export function AdminBodyImagePicker({ editor, target, cursor, uploading, onUplo
     data-unsaved-ignore aria-busy={uploading} onKeyDown={(event) => {
       if (event.key === "Escape" && !uploading) { event.preventDefault(); onClose(); }
     }}>
+    {notice}
     {target ? <>
       <label className="grid gap-1 text-small font-semibold">
         이미지 파일

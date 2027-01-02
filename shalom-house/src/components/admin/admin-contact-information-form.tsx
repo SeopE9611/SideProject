@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { useAdminFormDirtyGuard } from "@/lib/use-admin-unsaved-changes-guard";
@@ -20,6 +22,7 @@ const fields: { key: TextKey; label: string; multiline?: boolean }[] = [
   { key: "instagramUrl", label: "인스타그램 URL" },
 ];
 export function AdminContactInformationForm({ initialContent, expectedUpdatedAt }: AdminContactInformationFormProps) {
+  const { request, notice, submitting } = useAdminFormRequest();
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
   const [content, setContent] = useState(initialContent),
     [confirmed, setConfirmed] = useState(false);
@@ -32,16 +35,19 @@ export function AdminContactInformationForm({ initialContent, expectedUpdatedAt 
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (submitting.isActive()) return;
     if (!confirmed || busy) return;
+    submitting.begin();
     setBusy(true);
     setErrors({});
     setMessage("");
     try {
-      const response = await fetch("/api/admin/site-content/contact-information", {
+      const response = await request("/api/admin/site-content/contact-information", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ expectedUpdatedAt, saveConfirmed: confirmed, content }),
       });
+      if (!response) return;
       let data: ResponseBody;
       try {
         data = await response.json();
@@ -72,11 +78,14 @@ export function AdminContactInformationForm({ initialContent, expectedUpdatedAt 
     } catch {
       setMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
+      submitting.end();
       setBusy(false);
     }
   }
   return (
     <form onChangeCapture={markDirty} onSubmit={submit} aria-busy={busy} className="max-w-4xl space-y-6">
+      {notice}
+      <fieldset disabled={busy} className="min-w-0 space-y-6">
       {fields.map(({ key, label, multiline }) => {
         const id = `contact-${key}`,
           error = errors[key],
@@ -131,6 +140,7 @@ export function AdminContactInformationForm({ initialContent, expectedUpdatedAt 
         <button type="submit" disabled={busy} className="min-h-12 rounded-control bg-primary px-6 font-bold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60">{busy ? "저장 중…" : "연락처 정보 저장"}</button>
         <Link href="/admin/site-content" className="inline-flex min-h-12 items-center rounded-control border border-border-strong px-6 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring">취소</Link>
       </div>
+      </fieldset>
     </form>
   );
 }

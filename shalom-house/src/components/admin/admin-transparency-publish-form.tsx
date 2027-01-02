@@ -10,10 +10,10 @@ export function AdminTransparencyPublishForm({ id, expectedUpdatedAt }: { id: st
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isBusy) return;
+    const confirmed = new FormData(event.currentTarget).get("publishConfirmed") === "on";
     setIsBusy(true);
     setError("");
     try {
-      const confirmed = new FormData(event.currentTarget).get("publishConfirmed") === "on";
       const response = await fetch(`/api/admin/transparency/${encodeURIComponent(id)}/publish`, {
         method: "POST",
         headers: {
@@ -55,7 +55,7 @@ export function AdminTransparencyPublishForm({ id, expectedUpdatedAt }: { id: st
     <AdminWorkflowPanel title="게시" description="게시하면 자료공개 페이지에서 PDF를 열 수 있습니다.">
     <form onSubmit={submit} aria-busy={isBusy} className="mt-5 max-w-3xl space-y-5">
       <label htmlFor="transparency-publish-confirmed" className="flex items-start gap-3 font-semibold">
-        <input id="transparency-publish-confirmed" name="publishConfirmed" type="checkbox" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
+        <input disabled={isBusy} id="transparency-publish-confirmed" name="publishConfirmed" type="checkbox" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
         <span>게시 확인</span>
       </label>
       {error ? (

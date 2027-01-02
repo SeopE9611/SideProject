@@ -4,8 +4,9 @@ export async function uploadAdminPdf(
   expectedUpdatedAt: string,
   label: string,
   contentSafetyConfirmed: boolean,
+  request: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ): Promise<Response> {
-  const send = (body: object) => fetch(endpoint, {
+  const send = (body: object) => request(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

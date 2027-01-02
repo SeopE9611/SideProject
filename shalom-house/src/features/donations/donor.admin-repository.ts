@@ -2,6 +2,25 @@ import{randomBytes}from"node:crypto";import{MongoServerError,ObjectId}from"mongo
 const oid=(v:string)=>{if(!/^[0-9a-fA-F]{24}$/.test(v))return null;const x=new ObjectId(v);return x.toHexString()===v.toLowerCase()?x:null};const validDate=(v:unknown):v is Date=>v instanceof Date&&!Number.isNaN(v.getTime());const forbidden=/<[^>]*>|[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;export function isValidStoredDonor(v:unknown):v is DonorDocument{if(!v||typeof v!=="object")return false;const d=v as DonorDocument;const name=typeof d.displayName==="string"?d.displayName:"",phone=typeof d.phone==="string"?d.phone:"",email=typeof d.email==="string"?d.email:"",note=typeof d.internalNote==="string"?d.internalNote:"";if(!(d._id instanceof ObjectId)||!isDonorReference(d.reference)||!isDonorType(d.type)||!isDonorStatus(d.status)||name!==name.trim()||name.length<1||name.length>100||forbidden.test(name)||/[\r\n\t]/.test(name)||phone!==phone.trim()||(phone&&(phone.length<8||phone.length>30||!/^\+?[0-9 ()-]+$/.test(phone)||(phone.match(/\d/g)?.length??0)<8))||email!==email.trim()||email!==email.toLowerCase()||(email&&(email.length>254||forbidden.test(email)||/[\r\n\t]/.test(email)||!/^([^\s@]+)@([^\s@]+)\.([^\s@]+)$/.test(email)))||note!==note.trim()||note.length>2000||forbidden.test(note)||/[\r\t]/.test(note)||!validDate(d.createdAt)||!validDate(d.updatedAt)||d.updatedAt<d.createdAt)return false;return d.status==="active"?d.archivedAt===null:validDate(d.archivedAt)&&d.archivedAt>=d.createdAt}const ref=()=>`DNR-${randomBytes(12).toString("base64url").replace(/[-_]/g,"A").toUpperCase().slice(0,12)}`;
 export async function listAdminDonors(input:{status?:DonorStatus;type?:DonorType;page:number;pageSize:number}){const db=await getMongoDatabase();const docs=(await db.collection<DonorDocument>("donors").find({...input.status&&{status:input.status},...input.type&&{type:input.type}}).sort({status:1,displayName:1,_id:1}).toArray()).filter(isValidStoredDonor);const totalPages=Math.max(1,Math.ceil(docs.length/input.pageSize));const page=Math.min(input.page,totalPages);return{total:docs.length,page,items:docs.slice((page-1)*input.pageSize,page*input.pageSize).map(d=>({id:d._id.toHexString(),reference:d.reference,type:d.type,status:d.status,displayName:d.displayName,contactChannels:d.phone&&d.email?"전화·이메일":d.phone?"전화":d.email?"이메일":"없음",updatedAt:d.updatedAt.toISOString()}))};}
 export async function listActiveDonorOptions(){const db=await getMongoDatabase();return(await db.collection<DonorDocument>("donors").find({status:"active"}).sort({displayName:1,_id:1}).toArray()).filter(isValidStoredDonor).map(d=>({id:d._id.toHexString(),reference:d.reference,displayName:d.displayName,type:d.type}));}
+export async function getDonationEditOptions(id: string | null, snapshot: string) {
+  const donors = await listActiveDonorOptions().catch(() => null);
+  const options = { donors: donors ?? [], listUnavailable: donors === null };
+  if (!id || donors?.some((item) => item.id === id)) return options;
+  const fallback = { ...options, currentLabel: snapshot + " (등록 당시 정보 · 현재 상태 확인 불가)" };
+  const _id = oid(id);
+  if (!_id || !donors) return fallback;
+  try {
+    const db = await getMongoDatabase();
+    const donor = await db.collection<DonorDocument>("donors").findOne({ _id });
+    if (isValidStoredDonor(donor) && donor.status === "archived") {
+      return { ...options, currentLabel: donor.displayName + " (보관된 후원자)" };
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
+
 export async function getAdminDonor(id:string){const _id=oid(id);if(!_id)return null;const db=await getMongoDatabase();const d=await db.collection<DonorDocument>("donors").findOne({_id});if(!isValidStoredDonor(d))return null;return{...d,_id:undefined,id,createdAt:d.createdAt.toISOString(),updatedAt:d.updatedAt.toISOString(),archivedAt:d.archivedAt?.toISOString()??null,audit:await listDonorAuditEvents(db,_id)};}
 export async function getAdminDonorCounts(){const db=await getMongoDatabase();const ds=(await db.collection<DonorDocument>("donors").find().toArray()).filter(isValidStoredDonor);return{active:ds.filter(d=>d.status==="active").length,archived:ds.filter(d=>d.status==="archived").length,total:ds.length};}
 type Data={type:DonorType;status:DonorStatus;displayName:string;phone:string;email:string;internalNote:string};export type CreateAdminDonorResult={ok:true;id:string};export type UpdateAdminDonorResult={ok:true;id:string}|{ok:false;reason:"not_found"|"edit_conflict"|"invalid_document"};const actor=(a:AdminPrincipal)=>({adminId:new ObjectId(a.id),displayName:a.displayName,role:a.role});

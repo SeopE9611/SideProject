@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
+import { AdminEditor } from "@/components/admin/use-admin-form-request";
 import { AdminFormFeedback } from "@/components/admin/admin-form-feedback";
 import { AdminSuccessToast } from "@/components/admin/admin-success-toast";
 import { AdminWorkbench } from "@/components/admin/admin-workbench";
@@ -34,7 +35,7 @@ export default async function ProtectedAdminLayout({ children }: Readonly<{ chil
           canManageAdminUsers: hasAdminPermission(admin, "admin_users.manage"),
         }}
       >
-        {children}
+        <AdminEditor value={admin.id}>{children}</AdminEditor>
       </AdminWorkbench>
       <AdminFormFeedback />
       <AdminSuccessToast />

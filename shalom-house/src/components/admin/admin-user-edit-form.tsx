@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import { useState } from "react";
 import {
   adminRoleLabels,
@@ -36,19 +38,22 @@ export function AdminUserEditForm(props: {
   expectedUpdatedAt: string;
   isCurrentUser: boolean;
 }) {
+  const { request, notice, submitting } = useAdminFormRequest();
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formMessage, setFormMessage] = useState("");
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting.isActive()) return;
     if (busy) return;
+    const form = new FormData(event.currentTarget);
+    submitting.begin();
     setBusy(true);
     setFieldErrors({});
     setFormMessage("");
-    const form = new FormData(event.currentTarget);
     try {
-      const response = await fetch(`/api/admin/admin-users/${props.userId}`, {
+      const response = await request(`/api/admin/admin-users/${props.userId}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -61,6 +66,7 @@ export function AdminUserEditForm(props: {
           updateConfirmed: confirmed,
         }),
       });
+      if (!response) return;
       const text = await response.text();
       let body: unknown;
       try {
@@ -90,6 +96,7 @@ export function AdminUserEditForm(props: {
     } catch {
       setFormMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
+      submitting.end();
       setBusy(false);
     }
   }
@@ -103,6 +110,8 @@ export function AdminUserEditForm(props: {
     );
   return (
     <form onSubmit={submit} aria-busy={busy} className="max-w-4xl space-y-6">
+      {notice}
+      <fieldset disabled={busy} className="min-w-0 space-y-6">
       <div className="grid gap-2 border-b border-border pb-6">
         <p className="font-semibold">이메일</p>
         <p id="edit-email" className="flex min-h-11 items-center break-all text-foreground">{props.email}</p>
@@ -145,6 +154,7 @@ export function AdminUserEditForm(props: {
       <button type="submit" disabled={busy} className="min-h-12 rounded-control bg-primary px-5 py-2 font-semibold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring">
         저장
       </button>
+      </fieldset>
     </form>
   );
 }

@@ -5,7 +5,7 @@ import { AdminFormGuidance } from "@/components/admin/admin-form-guidance";
 import { AdminFormPageHeader } from "@/components/admin/admin-form-page-header";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { getAdminDonation } from "@/features/donations/donation.admin-repository";
-import { listActiveDonorOptions } from "@/features/donations/donor.admin-repository";
+import { getDonationEditOptions } from "@/features/donations/donor.admin-repository";
 
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
   const a = await authorizeCurrentAdmin("donations.manage");
@@ -30,7 +30,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         <AdminDonationForm
           id={d.id}
           expectedUpdatedAt={d.updatedAt}
-          donors={await listActiveDonorOptions()}
+          {...await getDonationEditOptions(d.donorId, d.donorNameSnapshot)}
           initial={{ donorId: d.donorId, anonymous: d.anonymous, donatedOn: d.donatedOn, amountWon: d.amountWon, method: d.method, purpose: d.purpose, purposeDescription: d.purposeDescription, receiptStatus: d.receiptStatus, receiptIssuedOn: d.receiptIssuedOn, status: d.status, voidReason: d.voidReason, internalNote: d.internalNote }}
         />
       </section>

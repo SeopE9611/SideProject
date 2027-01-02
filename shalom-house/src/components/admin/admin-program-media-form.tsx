@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminFormRequest } from "./use-admin-form-request";
+
 import { withProgramReturn } from "@/components/admin/program-return";
 import { FormEvent, useState } from "react";
 import { uploadAdminPdf } from "@/lib/client-pdf-transfer";
@@ -62,6 +64,7 @@ export function AdminProgramMediaForm(props: AdminProgramMediaFormProps) {
 }
 
 function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
+  const { request, notice, send, checkStatus } = useAdminFormRequest();
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
   const expectedRedirect = `/admin/programs/${props.programId}?mediaUpdated=1`;
   const [coverId, setCoverId] = useState(props.currentCover?.id ?? "");
@@ -99,7 +102,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
   }
   async function saveCover(event: FormEvent) {
     event.preventDefault();
-    if (coverBusy) return;
+    if (coverBusy || attachmentBusy) return;
     const errors: Record<string, string> = {};
     if (!coverId) errors.coverGalleryItemId = "대표 활동사진을 선택해 주세요.";
     if (!coverConfirmed) errors.mediaConfirmed = "공개 상태와 개인정보·동의 정보를 확인해 주세요.";
@@ -110,7 +113,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
     setCoverBusy(true);
     setCoverErrors({});
     try {
-      const response = await fetch(`/api/admin/programs/${props.programId}/cover`, {
+      const response = await request(`/api/admin/programs/${props.programId}/cover`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -119,6 +122,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
           mediaConfirmed: true,
         }),
       });
+      if (!response) return;
       acceptResponse(response, await responseJson(response), setCoverErrors);
     } catch {
       setCoverErrors({ form: "네트워크 연결을 확인한 뒤 다시 시도해 주세요." });
@@ -127,18 +131,18 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
     }
   }
   async function remove(kind: "cover" | "attachment") {
-    const busy = kind === "cover" ? coverBusy : attachmentBusy;
-    if (busy) return;
+    if (coverBusy || attachmentBusy) return;
     const setBusy = kind === "cover" ? setCoverBusy : setAttachmentBusy;
     const setError = kind === "cover" ? setCoverErrors : setAttachmentErrors;
     setBusy(true);
     setError({});
     try {
-      const response = await fetch(`/api/admin/programs/${props.programId}/${kind}`, {
+      const response = await request(`/api/admin/programs/${props.programId}/${kind}`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ expectedUpdatedAt: props.expectedUpdatedAt, removeConfirmed: true }),
       });
+      if (!response) return;
       acceptResponse(response, await responseJson(response), setError);
     } catch {
       setError({ form: "네트워크 연결을 확인한 뒤 다시 시도해 주세요." });
@@ -148,7 +152,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
   }
   async function saveAttachment(event: FormEvent) {
     event.preventDefault();
-    if (attachmentBusy) return;
+    if (coverBusy || attachmentBusy) return;
     const errors: Record<string, string> = {};
     if (!file) errors.file = "PDF 파일을 선택해 주세요.";
     if (!label.trim()) errors.label = "공개 링크 문구를 입력해 주세요.";
@@ -161,9 +165,9 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
     setAttachmentErrors({});
     try {
       const response = await uploadAdminPdf(
-        `/api/admin/programs/${props.programId}/attachment`, file!, props.expectedUpdatedAt, label.trim(), safe,
+        `/api/admin/programs/${props.programId}/attachment`, file!, props.expectedUpdatedAt, label.trim(), safe, send,
       );
-      acceptResponse(response, await responseJson(response), setAttachmentErrors);
+      if (checkStatus(response)) acceptResponse(response, await responseJson(response), setAttachmentErrors);
     } catch {
       setAttachmentErrors({ form: "첨부 저장 결과를 확인할 수 없습니다. 새로고침하여 현재 첨부를 확인해 주세요." });
     } finally {
@@ -175,6 +179,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
       <h2 id="program-media-heading" className="text-heading font-bold">
         대표 이미지·첨부파일
       </h2>
+      {notice}
       <form onChangeCapture={markDirty} onSubmit={saveCover} aria-busy={coverBusy} className="space-y-4">
         <h3 className="font-bold">대표 활동사진</h3>
         {props.currentCover && !props.currentCover.publiclyAvailable ? (
@@ -188,7 +193,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
         </label>
         <select
           id="program-cover-gallery-item"
-          disabled={!props.editable}
+          disabled={!props.editable || coverBusy || attachmentBusy}
           value={coverId}
           aria-invalid={coverErrors.coverGalleryItemId ? true : undefined}
           aria-describedby={coverErrors.coverGalleryItemId ? "program-cover-gallery-item-error" : undefined}
@@ -227,7 +232,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
           <input
             id="program-cover-confirmed"
             type="checkbox"
-            disabled={!props.editable}
+            disabled={!props.editable || coverBusy || attachmentBusy}
             checked={coverConfirmed}
             data-unsaved-ignore
             aria-invalid={coverErrors.mediaConfirmed ? true : undefined}
@@ -252,7 +257,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
         <div className="flex gap-3">
           <button
             type="submit"
-            disabled={!props.editable || coverBusy}
+            disabled={!props.editable || coverBusy || attachmentBusy}
             className="min-h-11 bg-primary px-4 text-primary-foreground"
           >
             대표 사진 저장
@@ -261,7 +266,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
             <button
               type="button"
               onClick={() => remove("cover")}
-              disabled={!props.editable || coverBusy}
+              disabled={!props.editable || coverBusy || attachmentBusy}
               className="min-h-11 border px-4"
             >
               연결 제거
@@ -289,7 +294,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
           id="program-pdf-file"
           type="file"
           accept="application/pdf,.pdf"
-          disabled={!props.editable}
+          disabled={!props.editable || coverBusy || attachmentBusy}
           aria-invalid={attachmentErrors.file ? true : undefined}
           aria-describedby={attachmentErrors.file ? "program-pdf-file-error" : undefined}
           onChange={(e) => {
@@ -310,7 +315,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
           id="program-pdf-label"
           value={label}
           maxLength={100}
-          disabled={!props.editable}
+          disabled={!props.editable || coverBusy || attachmentBusy}
           aria-invalid={attachmentErrors.label ? true : undefined}
           aria-describedby={attachmentErrors.label ? "program-pdf-label-error" : undefined}
           onChange={(e) => {
@@ -329,7 +334,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
           <input
             id="program-pdf-confirmed"
             type="checkbox"
-            disabled={!props.editable}
+            disabled={!props.editable || coverBusy || attachmentBusy}
             checked={safe}
             data-unsaved-ignore
             aria-invalid={attachmentErrors.contentSafetyConfirmed ? true : undefined}
@@ -354,7 +359,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
         <div className="flex gap-3">
           <button
             type="submit"
-            disabled={!props.editable || attachmentBusy}
+            disabled={!props.editable || coverBusy || attachmentBusy}
             className="min-h-11 bg-primary px-4 text-primary-foreground"
           >
             PDF 저장
@@ -363,7 +368,7 @@ function EditableAdminProgramMediaForm(props: AdminProgramMediaFormProps) {
             <button
               type="button"
               onClick={() => remove("attachment")}
-              disabled={!props.editable || attachmentBusy}
+              disabled={!props.editable || coverBusy || attachmentBusy}
               className="min-h-11 border px-4"
             >
               PDF 제거

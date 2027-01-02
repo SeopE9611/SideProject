@@ -206,6 +206,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
         if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) clearFieldError(field.name);
       }}
       onBlur={(event) => {
+        if (submitting.current) return;
         const field = event.target;
         if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
         const name = field.name;
@@ -227,6 +228,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
       aria-busy={busy}
       className="@container mt-3 space-y-6"
     >
+      <fieldset className="min-w-0 space-y-6" disabled={busy}>
       <p className="text-safe-wrap text-small text-muted-foreground">
         필수 항목을 입력해 주세요. <span className="font-bold text-foreground">(필수)</span>로 표시된 항목은 반드시
         입력해야 합니다.
@@ -237,11 +239,12 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
             문의 종류
           </label>
           <Select<InquiryKind>
+            disabled={busy}
             name="kind"
             value={kind}
             items={inquiryKindLabels}
             onValueChange={(value) => {
-              if (isInquiryKind(value)) {
+              if (!submitting.current && isInquiryKind(value)) {
                 setKind(value);
                 clearFieldError("kind");
               }
@@ -434,6 +437,7 @@ export function PublicInquiryForm({ initialKind, phoneFallback }: { initialKind:
         </label>
         {error("privacyConsent", "inquiry-privacy-consent-error")}
       </div>
+      </fieldset>
       <div>
         <div className="flex flex-col gap-2 @lg:flex-row @lg:items-center @lg:justify-end @lg:gap-4">
           {!consent ? (

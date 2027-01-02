@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { MongoServerError, ObjectId, type ClientSession, type Db } from "mongodb";
 import { getMongoClient, getMongoDatabase } from "@/lib/mongodb";
 import type { AdminPrincipal } from "@/features/admin-auth/admin-auth.types";
@@ -170,7 +170,7 @@ export async function getAdminDonation(id: string) {
   const _id = oid(id);
   if (!_id) return null;
   const db = await getMongoDatabase(),
-    d = await db.collection<DonationDocument>("donations").findOne({ _id });
+    d = await db.collection<DonationDocument>("donations").findOne({ _id }, { projection: { creationFingerprint: 0 } });
   if (!isValidStoredDonation(d)) return null;
   return {
     ...d,
@@ -199,6 +199,7 @@ type Data = {
   internalNote: string;
 };
 type Reason =
+  | "request_conflict"
   | "not_found"
   | "edit_conflict"
   | "invalid_document"
@@ -254,24 +255,50 @@ async function donor(db: Db, data: Data, session: ClientSession) {
   if (d.status === "archived") return { ok: false as const, reason: "donor_archived" as const };
   return { ok: true as const, id, reference: d.reference, name: d.displayName, type: d.type };
 }
+export function isDonationRequestId(value: string | null): value is string {
+  return !!value && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+
 export async function createAdminDonation(input: {
+  requestId: string;
   donation: Data;
   actor: AdminPrincipal;
   now?: Date;
 }): Promise<Result> {
+  if (!isDonationRequestId(input.requestId)) throw new Error("invalid donation request");
+  // 기본 _id 고유 인덱스로 동시 생성을 차단하고 전체 키·작성자·최초 검증값을 함께 대조한다.
+  const key = createHash("sha256").update("donation:v1:" + input.requestId).digest("hex");
+  const _id = new ObjectId(key.slice(0, 24));
+  const normalized = { ...input.donation, donorId: input.donation.donorId?.toLowerCase() ?? null };
+  const creationFingerprint = createHash("sha256")
+    .update(JSON.stringify([key, input.actor.id, normalized]))
+    .digest("hex");
+  const db = await getMongoDatabase();
+  const donations = db.collection<DonationDocument>("donations");
+  async function replay(session?: ClientSession): Promise<Result | null> {
+    const existing = await donations.findOne({ _id }, {
+      projection: { creationFingerprint: 1 }, session, readPreference: "primary",
+      ...(!session ? { readConcern: { level: "majority" } } : {}),
+    });
+    if (!existing) return null;
+    return existing.creationFingerprint === creationFingerprint
+      ? { ok: true, id: _id.toHexString() }
+      : { ok: false, reason: "request_conflict" };
+  }
   for (let a = 0; a < 3; a++) {
     const client = await getMongoClient(),
-      db = await getMongoDatabase(),
       session = client.startSession(),
-      _id = new ObjectId(),
       at = input.now ?? new Date();
     try {
       return await session.withTransaction(
         async () => {
+          const previous = await replay(session);
+          if (previous) return previous;
           const dr = await donor(db, input.donation, session);
           if (!dr.ok) return dr;
           const d: DonationDocument = {
             _id,
+            creationFingerprint,
             reference: ref(),
             ...input.donation,
             donorId: dr.id,
@@ -305,7 +332,12 @@ export async function createAdminDonation(input: {
         { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" } },
       );
     } catch (e) {
-      if (!(e instanceof MongoServerError && e.code === 11000) || a === 2) throw e;
+      if (!(e instanceof MongoServerError && e.code === 11000)) throw e;
+      if (e.keyPattern?._id) {
+        const previous = await replay();
+        if (previous) return previous;
+      }
+      if (!e.keyPattern?.reference || a === 2) throw e;
     } finally {
       await session.endSession();
     }

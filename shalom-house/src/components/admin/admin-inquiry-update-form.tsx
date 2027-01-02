@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { inquiryStatusLabels, type InquiryStatus } from "@/features/inquiries/inquiry.types";
@@ -36,6 +38,7 @@ export function AdminInquiryUpdateForm({
     archived: ["archived", "in_review"],
   };
   const options = transitions[initialStatus];
+  const { request, notice } = useAdminFormRequest();
   const [status, setStatus] = useState(initialStatus);
   const [note, setNote] = useState(initialInternalNote);
   const [confirmed, setConfirmed] = useState(false);
@@ -54,11 +57,12 @@ export function AdminInquiryUpdateForm({
     setErrors({});
     setMessage("");
     try {
-      const response = await fetch(`/api/admin/inquiries/${id}`, {
+      const response = await request(`/api/admin/inquiries/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ expectedUpdatedAt, updateConfirmed: confirmed, status, internalNote: note }),
       });
+      if (!response) return;
       const body: ResponseBody | null = await response.json().catch(() => null);
       const redirectTo = body?.redirectTo;
       if (response.ok && redirectTo === `/admin/inquiries/${id}?updated=1`) {
@@ -85,6 +89,7 @@ export function AdminInquiryUpdateForm({
   }
   return (
     <form onSubmit={submit} aria-busy={busy} className="space-y-5">
+      {notice}
       {(errors.expectedUpdatedAt || errors.form) && (
         <div id="inquiry-update-form-error" role="alert" className="space-y-1 border-l-4 border-danger bg-danger-soft p-4 text-small font-semibold text-danger">
           {errors.expectedUpdatedAt && <p>{errors.expectedUpdatedAt}</p>}

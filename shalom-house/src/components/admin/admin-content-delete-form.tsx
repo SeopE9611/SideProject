@@ -21,6 +21,7 @@ export function AdminContentDeleteForm({ id, title, endpoint, expectedUpdatedAt 
       className="mt-4 space-y-4"
       onSubmit={async (event) => {
         event.preventDefault();
+        if (busy) return;
         setError("");
         if (!confirmed) {
           setError("확인 항목에 동의해 주세요.");
@@ -65,7 +66,7 @@ export function AdminContentDeleteForm({ id, title, endpoint, expectedUpdatedAt 
         원본 이미지와 PDF는 삭제하지 않습니다.
       </p>
       <label className="flex gap-3">
-        <input
+        <input disabled={busy}
           type="checkbox"
           checked={confirmed}
           onChange={(event) => setConfirmed(event.target.checked)}

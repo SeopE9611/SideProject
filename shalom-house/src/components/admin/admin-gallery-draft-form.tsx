@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import { formatAdminFileSize } from "@/lib/admin-file-size";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -60,6 +62,7 @@ const fields: [keyof Values, string, string][] = [
   ["displayEndOn", "게시 종료일", "date"],
 ];
 export function AdminGalleryDraftForm(props: Props) {
+  const { request, notice, submitting } = useAdminFormRequest();
   const router = useRouter(),
     previewRef = useRef<string | null>(null);
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
@@ -101,9 +104,11 @@ export function AdminGalleryDraftForm(props: Props) {
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (submitting.isActive()) return;
     if (busy) return;
     const fd = new FormData(e.currentTarget),
       metadata = Object.fromEntries(fd.entries());
+    submitting.begin();
     setBusy(true);
     setFormError("");
     setFieldErrors({});
@@ -124,13 +129,13 @@ export function AdminGalleryDraftForm(props: Props) {
             contentSafetyConfirmed: fd.get("contentSafetyConfirmed") === "on",
           }),
         );
-        response = await fetch("/api/admin/gallery", {
+        response = await request("/api/admin/gallery", {
           method: "POST",
           body,
           credentials: "same-origin",
         });
-      } else
-        response = await fetch(`/api/admin/gallery/${props.galleryItemId}`, {
+      } else {
+        response = await request(`/api/admin/gallery/${props.galleryItemId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
@@ -140,6 +145,8 @@ export function AdminGalleryDraftForm(props: Props) {
             expectedUpdatedAt: props.expectedUpdatedAt,
           }),
         });
+      }
+      if (!response) return;
       const result = (await response.json().catch(() => null)) as GalleryFormResponse | null;
       const redirectTo = result?.redirectTo;
       if (response.ok && redirectTo) {
@@ -164,6 +171,7 @@ export function AdminGalleryDraftForm(props: Props) {
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
+      submitting.end();
       setBusy(false);
     }
   }
@@ -171,6 +179,8 @@ export function AdminGalleryDraftForm(props: Props) {
     "w-full min-w-0 rounded-control border border-border-strong bg-background px-3 py-2 text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
   return (
     <form onChangeCapture={markDirty} onSubmit={submit} className="max-w-4xl space-y-6" aria-busy={busy || undefined}>
+      {notice}
+      <fieldset disabled={busy} className="min-w-0 space-y-6">
       {formError ? (
         <p role="alert" className="border-l-4 border-danger bg-danger-soft p-4 font-semibold text-danger">
           {formError}
@@ -375,6 +385,7 @@ export function AdminGalleryDraftForm(props: Props) {
           </p>
         ) : null}
       </div>
+      </fieldset>
       <AdminStickyFormActions cancelHref={props.mode === "create" ? "/admin/gallery" : `/admin/gallery/${props.galleryItemId}`}>
         <Button type="submit" disabled={busy}>
           {busy ? "저장 중…" : props.mode === "create" ? "초안 저장" : "변경 사항 저장"}

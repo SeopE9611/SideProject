@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { AdminWorkflowPanel } from "./admin-workflow-panel";
@@ -10,18 +12,19 @@ export function AdminTransparencyReviewDecisionForm({
   id: string;
   expectedUpdatedAt: string;
 }) {
+  const { request, notice } = useAdminFormRequest();
   const router = useRouter();
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState("");
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isBusy) return;
+    const form = new FormData(event.currentTarget);
     setIsBusy(true);
     setError("");
     try {
-      const form = new FormData(event.currentTarget);
       const decision = form.get("decision");
-      const response = await fetch(`/api/admin/transparency/${encodeURIComponent(id)}/decision`, {
+      const response = await request(`/api/admin/transparency/${encodeURIComponent(id)}/decision`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -30,6 +33,7 @@ export function AdminTransparencyReviewDecisionForm({
         credentials: "same-origin",
         body: JSON.stringify({ expectedUpdatedAt, decision }),
       });
+      if (!response) return;
       const result =
         response.headers.get("content-type")?.split(";", 1)[0] === "application/json"
           ? ((await response.json().catch(() => null)) as ResponseBody | null)
@@ -37,10 +41,6 @@ export function AdminTransparencyReviewDecisionForm({
       if (response.ok && result?.redirectTo) {
         router.push(result.redirectTo);
         router.refresh();
-        return;
-      }
-      if (response.status === 401) {
-        router.replace("/admin/login");
         return;
       }
       setError(
@@ -57,19 +57,20 @@ export function AdminTransparencyReviewDecisionForm({
   return (
     <AdminWorkflowPanel title="승인·반려" description="검토 결과를 확인하고 승인 또는 반려합니다.">
     <form onSubmit={submit} aria-busy={isBusy} className="mt-5 max-w-3xl space-y-5">
+      {notice}
       <fieldset className="space-y-3">
         <legend className="font-semibold">검토 결정</legend>
         <label className="flex items-start gap-3">
-          <input type="radio" name="decision" value="approve" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
+          <input disabled={isBusy} type="radio" name="decision" value="approve" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
           <span><span className="font-semibold">승인</span><span className="block text-small text-muted-foreground">검토 완료 상태를 기록하고 게시 준비를 계속합니다.</span></span>
         </label>
         <label className="flex items-start gap-3">
-          <input type="radio" name="decision" value="reject" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
+          <input disabled={isBusy} type="radio" name="decision" value="reject" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
           <span><span className="font-semibold">반려</span><span className="block text-small text-muted-foreground">수정할 수 있는 초안 상태로 되돌립니다.</span></span>
         </label>
       </fieldset>
       <label htmlFor="transparency-decision-confirmed" className="flex items-start gap-3 font-semibold">
-        <input id="transparency-decision-confirmed" type="checkbox" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
+        <input disabled={isBusy} id="transparency-decision-confirmed" type="checkbox" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
         <span>선택한 검토 결과를 확인했습니다.</span>
       </label>
       {error ? (

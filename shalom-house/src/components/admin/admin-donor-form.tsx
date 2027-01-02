@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import type { DonorStatus, DonorType } from "@/features/donations/donor.types";
@@ -27,6 +29,7 @@ const fieldClass =
   "w-full min-w-0 min-h-11 rounded-control border border-border-strong bg-background px-3 py-2 text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
 const fieldGroupClass = "grid gap-2 border-b border-border pb-6 font-semibold";
 export function AdminDonorForm({ id, expectedUpdatedAt, initial = empty }: Props) {
+  const { request, notice, submitting } = useAdminFormRequest();
   const [d, setD] = useState(initial),
     [confirmed, setConfirmed] = useState(false),
     [busy, setBusy] = useState(false),
@@ -40,18 +43,21 @@ export function AdminDonorForm({ id, expectedUpdatedAt, initial = empty }: Props
   };
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (submitting.isActive()) return;
     if (!confirmed) {
       setErrors({ saveConfirmed: "저장 확인이 필요합니다." });
       return;
     }
+    submitting.begin();
     setBusy(true);
     setErrors({});
     try {
-      const r = await fetch(id ? `/api/admin/donors/${id}` : "/api/admin/donors", {
+      const r = await request(id ? `/api/admin/donors/${id}` : "/api/admin/donors", {
         method: id ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ expectedUpdatedAt: expectedUpdatedAt ?? null, saveConfirmed: true, donor: d }),
       });
+      if (!r) return;
       let body: unknown;
       try {
         body = await r.json();
@@ -84,6 +90,7 @@ export function AdminDonorForm({ id, expectedUpdatedAt, initial = empty }: Props
     } catch {
       setErrors({ form: "네트워크 오류로 저장하지 못했습니다." });
     } finally {
+      submitting.end();
       setBusy(false);
     }
   }
@@ -98,6 +105,8 @@ export function AdminDonorForm({ id, expectedUpdatedAt, initial = empty }: Props
     );
   return (
     <form onSubmit={submit} aria-busy={busy} className="max-w-4xl space-y-6">
+      {notice}
+      <fieldset disabled={busy} className="min-w-0 space-y-6">
       {errors.form && (
         <p role="alert" className="border-l-4 border-danger bg-danger-soft p-4 font-semibold text-danger">
           {errors.form}
@@ -226,6 +235,7 @@ export function AdminDonorForm({ id, expectedUpdatedAt, initial = empty }: Props
           취소
         </Link>
       </div>
+      </fieldset>
     </form>
   );
 }

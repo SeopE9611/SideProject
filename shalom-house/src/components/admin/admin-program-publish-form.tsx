@@ -131,7 +131,7 @@ export function AdminProgramPublishForm(props: AdminProgramPublishFormProps) {
       ) : null}
       <div className="grid gap-2">
         <div className="flex items-start gap-3">
-          <input
+          <input disabled={isSubmitting}
             id={checkboxId}
             name="publicationConfirmed"
             type="checkbox"

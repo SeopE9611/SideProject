@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminFormRequest } from "./use-admin-form-request";
+
 import { withProgramReturn } from "@/components/admin/program-return";
 
 import { useRouter } from "next/navigation";
@@ -36,6 +38,7 @@ async function readJsonResponse(response: Response): Promise<unknown | null> {
 
 export function AdminProgramPublicationStateForm(props: AdminProgramPublicationStateFormProps) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const { request, notice } = useAdminFormRequest();
   const router = useRouter();
   const [fieldErrors, setFieldErrors] = useState<AdminProgramPublicationStateFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -62,7 +65,7 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
     setFieldErrors({});
     setIsSubmitting(true);
     try {
-      const response = await fetch(`/api/admin/programs/${encodeURIComponent(props.postId)}/publication`, {
+      const response = await request(`/api/admin/programs/${encodeURIComponent(props.postId)}/publication`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -71,6 +74,7 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
         credentials: "same-origin",
         body: JSON.stringify(input),
       });
+      if (!response) return;
       const body = await readJsonResponse(response);
       if (
         response.status === 200 &&
@@ -90,10 +94,6 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
         const fallback = `/admin/programs/${props.postId}?publication=${body.action === "unpublish" ? "unpublished" : "archived"}`;
         router.push(withProgramReturn(body.redirectTo.startsWith("/admin/programs/") ? body.redirectTo : fallback, props.returnTo));
         router.refresh();
-        return;
-      }
-      if (response.status === 401) {
-        router.replace("/admin/login");
         return;
       }
       const error = isRecord(body) && typeof body.error === "string" ? body.error : null;
@@ -134,6 +134,7 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
           onCancel={(event) => { if (isSubmitting) event.preventDefault(); }}
           className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-control bg-surface p-5 text-foreground backdrop:bg-black/40">
           <form onSubmit={handleSubmit} aria-busy={isSubmitting} className="space-y-4">
+            {notice}
             <h3 id="revision-title" className="font-bold">수정용 초안으로 전환하시겠습니까?</h3>
             <p id="revision-description">현재 프로그램의 기존 승인이 초기화됩니다. 작성한 내용과 첨부파일은 유지되며, 수정 후 다시 검토와 승인을 받아야 홈페이지에 게시할 수 있습니다.</p>
             <input type="hidden" name="action" value="revise" />
@@ -151,6 +152,7 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
 
   return (
     <form onSubmit={handleSubmit} aria-busy={isSubmitting ? true : undefined} className="mt-5 max-w-3xl space-y-5">
+      {notice}
       {formError ? (
         <div role="alert" className="rounded-control border border-border-strong bg-background p-4 text-danger">
           {formError}
@@ -162,7 +164,7 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
       >
         <legend className="font-bold">변경할 상태 선택</legend>
         <div className="flex items-start gap-3">
-          <input
+          <input disabled={isSubmitting}
             id="admin-program-publication-action-unpublish"
             name="action"
             value="unpublish"
@@ -177,7 +179,7 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
           </label>
         </div>
         <div className="flex items-start gap-3">
-          <input
+          <input disabled={isSubmitting}
             id="admin-program-publication-action-archive"
             name="action"
             value="archive"
@@ -199,7 +201,7 @@ export function AdminProgramPublicationStateForm(props: AdminProgramPublicationS
       </fieldset>
       <div className="space-y-2">
         <div className="flex items-start gap-3">
-          <input
+          <input disabled={isSubmitting}
             id="admin-program-publication-transition-confirmed"
             name="transitionConfirmed"
             type="checkbox"

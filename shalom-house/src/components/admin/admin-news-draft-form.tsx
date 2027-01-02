@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminFormRequest, AdminLoginLink } from "./use-admin-form-request";
+
 import { withListReturn } from "@/components/admin/with-list-return";
 
 import { AdminDraftPdf, draftPdfRecoveryMessage, saveDraftPdf, type DraftPdf, type DraftPdfChange } from "./admin-draft-pdf";
@@ -108,6 +110,7 @@ function getSafeRedirect(value: unknown): string | null {
 
 export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
   const returnTo = props.mode === "edit" ? props.returnTo : undefined;
+  const { request, notice, submitting, send } = useAdminFormRequest();
   const router = useRouter();
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
   const [fieldErrors, setFieldErrors] = useState<AdminNewsDraftFieldErrors>({});
@@ -126,6 +129,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting.isActive()) return;
     if (isSubmitting || imageUploading || pdfError || pdfRecovery) return;
 
     const form = event.currentTarget;
@@ -152,9 +156,10 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
     }
 
     setFieldErrors({});
+    submitting.begin();
     setPendingAction(input.publishImmediately ? "publish" : "save");
     try {
-      const response = await fetch(
+      const response = await request(
         props.mode === "create" ? "/api/admin/news" : `/api/admin/news/${encodeURIComponent(props.postId)}`,
         {
           method: props.mode === "create" ? "POST" : "PATCH",
@@ -166,12 +171,13 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
           body: JSON.stringify(input),
         },
       );
+      if (!response) return;
       const responseBody = await readJsonResponse(response);
       const expectedSuccessStatus = props.mode === "create" ? 201 : 200;
       if (response.status === expectedSuccessStatus && isRecord(responseBody) && responseBody.ok === true) {
         if (pdfChange) {
           const error = await saveDraftPdf("news", { id: responseBody.id, updatedAt: responseBody.updatedAt },
-            pdfChange, attachment?.label ?? "첨부 PDF", formData.get("draftPdfSafetyConfirmed") === "on");
+            pdfChange, attachment?.label ?? "첨부 PDF", formData.get("draftPdfSafetyConfirmed") === "on", send);
           const id = responseBody.id;
           const mediaHref = typeof id === "string" && /^[a-f0-9]{24}$/.test(id)
             ? withListReturn(`/admin/news/${id}#news-media-heading`, returnTo)
@@ -191,10 +197,6 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
           router.push(withListReturn(getSafeRedirect(responseBody) ?? fallback, returnTo));
           router.refresh();
         });
-        return;
-      }
-      if (response.status === 401) {
-        router.replace("/admin/login");
         return;
       }
 
@@ -222,6 +224,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
+      submitting.end();
       setPendingAction(null);
     }
   }
@@ -233,7 +236,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
     return (
       <div className="space-y-3">
         <p role="alert" className="font-semibold text-danger">
-          {draftPdfRecoveryMessage(pdfRecovery.error)} 미디어 관리에서 현재 첨부를 확인한 뒤 필요한 경우 다시 시도해 주세요.
+          {draftPdfRecoveryMessage(pdfRecovery.error)} {pdfRecovery.error === "unauthorized" && <AdminLoginLink />} 미디어 관리에서 현재 첨부를 확인한 뒤 필요한 경우 다시 시도해 주세요.
         </p>
         <button type="button" className="min-h-11 font-semibold text-primary underline focus-visible:outline-2 focus-visible:outline-focus-ring"
           onClick={() => navigateAfterSave(() => { router.push(pdfRecovery.href); router.refresh(); })}>
@@ -245,6 +248,7 @@ export function AdminNewsDraftForm(props: AdminNewsDraftFormProps) {
 
   return (
     <form onChangeCapture={markDirty} onSubmit={handleSubmit} aria-busy={isSubmitting ? true : undefined} className="max-w-4xl space-y-6">
+      {notice}
       <fieldset disabled={isSubmitting} className="min-w-0 space-y-6">
       {formError ? (
         <div role="alert" className="border-l-4 border-danger bg-danger-soft p-4 font-semibold text-danger">
