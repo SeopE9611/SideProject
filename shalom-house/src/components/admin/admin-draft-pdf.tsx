@@ -14,6 +14,7 @@ export async function saveDraftPdf(
   change: NonNullable<DraftPdfChange>,
   label: string,
   confirmed: boolean,
+  request: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ): Promise<string | null> {
   if (typeof saved.id !== "string" || !/^[a-f0-9]{24}$/.test(saved.id) ||
       typeof saved.updatedAt !== "string") return "attachment_outcome_unknown";
@@ -21,14 +22,16 @@ export async function saveDraftPdf(
   try {
     let response: Response;
     if ("file" in change) {
-      response = await uploadAdminPdf(endpoint, change.file, saved.updatedAt, label, confirmed);
+      response = await uploadAdminPdf(endpoint, change.file, saved.updatedAt, label, confirmed, request);
     } else {
-      response = await fetch(endpoint, {
+      response = await request(endpoint, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ expectedUpdatedAt: saved.updatedAt, removeConfirmed: true }),
       });
     }
+    if (response.status === 401) return "unauthorized";
+    if (response.status === 403) return "forbidden";
     const result = await response.json();
     if (response.ok && result?.ok === true) return null;
     return typeof result?.error === "string" ? result.error : "attachment_outcome_unknown";
@@ -39,6 +42,10 @@ export async function saveDraftPdf(
 
 export function draftPdfRecoveryMessage(error: string): string {
   switch (error) {
+    case "unauthorized":
+      return "본문은 저장했습니다. 로그인 만료로 PDF 변경을 완료하지 못했습니다. 같은 계정으로 다시 로그인해 주세요.";
+    case "forbidden":
+      return "본문은 저장했습니다. PDF 변경 권한과 계정을 확인해 주세요.";
     case "attachment_cleanup_pending":
       return "본문과 첨부 변경은 저장했습니다. 이전 파일 또는 임시 파일 정리에 실패했습니다.";
     case "upload_failed":

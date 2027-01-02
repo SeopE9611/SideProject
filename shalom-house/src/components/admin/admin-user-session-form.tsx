@@ -85,7 +85,7 @@ export function AdminUserSessionForm(props: {
     <form onSubmit={submit} aria-busy={busy} className="mt-5 space-y-4">
       {props.isCurrentUser && <p className="border-l-4 border-danger bg-danger-soft p-4 font-semibold text-danger">현재 사용 중인 이 세션도 종료되며 로그인 화면으로 이동합니다.</p>}
       <label className="flex gap-3 rounded-control border border-danger bg-danger-soft p-4 font-semibold" htmlFor="session-confirmed">
-        <input
+        <input disabled={busy}
           id="session-confirmed"
           type="checkbox"
           checked={confirmed}

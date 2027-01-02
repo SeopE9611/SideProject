@@ -29,10 +29,11 @@ export function AdminGalleryTransitionForm({
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
+    const form = new FormData(e.currentTarget);
     setBusy(true);
     setError(null);
 
-    const form = new FormData(e.currentTarget);
 
     try {
       const response = await fetch(`/api/admin/gallery/${encodeURIComponent(id)}/${endpoint}`, {
@@ -70,7 +71,7 @@ export function AdminGalleryTransitionForm({
     <AdminWorkflowPanel title={label} description={description} tone={danger ? "danger" : "default"}>
       <form onSubmit={submit} aria-busy={busy} className="mt-5 max-w-3xl space-y-5">
         <label className="flex items-start gap-3 font-semibold">
-          <input
+          <input disabled={busy}
             name="confirmed"
             type="checkbox"
             required

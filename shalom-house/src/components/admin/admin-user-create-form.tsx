@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import { useState } from "react";
 import { adminRoleLabels } from "@/features/admin-auth/admin-auth.types";
 
@@ -15,6 +17,7 @@ function errors(value: unknown) {
 }
 
 export function AdminUserCreateForm() {
+  const { request, notice, submitting } = useAdminFormRequest();
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -22,13 +25,15 @@ export function AdminUserCreateForm() {
   const resetConfirmation = () => setConfirmed(false);
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting.current) return;
     if (busy) return;
+    const form = new FormData(event.currentTarget);
+    submitting.current = true;
     setBusy(true);
     setFieldErrors({});
     setFormMessage("");
-    const form = new FormData(event.currentTarget);
     try {
-      const response = await fetch("/api/admin/admin-users", {
+      const response = await request("/api/admin/admin-users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -42,6 +47,7 @@ export function AdminUserCreateForm() {
           createConfirmed: confirmed,
         }),
       });
+      if (!response) return;
       const text = await response.text();
       let body: unknown;
       try {
@@ -76,6 +82,7 @@ export function AdminUserCreateForm() {
     } catch {
       setFormMessage(networkMessage);
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -90,6 +97,8 @@ export function AdminUserCreateForm() {
     );
   return (
     <form onSubmit={submit} aria-busy={busy} className="max-w-4xl space-y-6">
+      {notice}
+      <fieldset disabled={busy} className="min-w-0 space-y-6">
       <Field
         id="create-email"
         name="email"
@@ -171,6 +180,7 @@ export function AdminUserCreateForm() {
       >
         계정 생성
       </button>
+      </fieldset>
     </form>
   );
 }

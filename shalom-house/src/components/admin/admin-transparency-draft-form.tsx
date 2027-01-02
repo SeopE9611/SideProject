@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import { formatAdminFileSize } from "@/lib/admin-file-size";
 import { Button } from "@/components/ui/button";
 import { AdminStickyFormActions } from "./admin-sticky-form-actions";
@@ -32,6 +34,7 @@ const fields = [
   ["documentDate", "문서일"],
 ] as const;
 export function AdminTransparencyDraftForm({ mode, id, initial }: Props) {
+  const { request, notice, submitting } = useAdminFormRequest();
   const router = useRouter();
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -40,20 +43,23 @@ export function AdminTransparencyDraftForm({ mode, id, initial }: Props) {
   const [file, setFile] = useState<File | null>(null);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting.current) return;
+    const form = new FormData(event.currentTarget);
+    submitting.current = true;
     setBusy(true);
     setErrors({});
     setFormError("");
     try {
-      const form = new FormData(event.currentTarget);
-      let response: Response;
+      let response: Response | null;
       if (mode === "create") {
-        response = await fetch("/api/admin/transparency", {
+        response = await request("/api/admin/transparency", {
           method: "POST",
           body: form,
         });
+        if (!response) return;
       } else {
         const body = Object.fromEntries(form.entries());
-        response = await fetch(`/api/admin/transparency/${id}`, {
+        response = await request(`/api/admin/transparency/${id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -61,6 +67,7 @@ export function AdminTransparencyDraftForm({ mode, id, initial }: Props) {
             expectedUpdatedAt: initial?.updatedAt,
           }),
         });
+        if (!response) return;
       }
       const result = (await response.json().catch(() => null)) as TransparencyFormResponse | null;
       const redirectTo = result?.redirectTo;
@@ -89,6 +96,7 @@ export function AdminTransparencyDraftForm({ mode, id, initial }: Props) {
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -97,6 +105,8 @@ export function AdminTransparencyDraftForm({ mode, id, initial }: Props) {
     "w-full min-w-0 rounded-control border border-border-strong bg-background px-3 py-2 text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
   return (
     <form onChangeCapture={markDirty} onSubmit={submit} aria-busy={busy} className="min-w-0 max-w-4xl space-y-6">
+      {notice}
+      <fieldset disabled={busy} className="min-w-0 space-y-6">
       {formError ? (
         <p role="alert" className="border-l-4 border-danger bg-danger-soft p-4 font-semibold text-danger">
           {formError}
@@ -259,6 +269,7 @@ export function AdminTransparencyDraftForm({ mode, id, initial }: Props) {
           </p>
         ) : null}
       </div>
+      </fieldset>
       <AdminStickyFormActions cancelHref={mode === "create" ? "/admin/transparency" : `/admin/transparency/${id}`}>
         <Button type="submit" disabled={busy}>
           {busy ? "저장 중…" : mode === "create" ? "초안 저장" : "변경 사항 저장"}

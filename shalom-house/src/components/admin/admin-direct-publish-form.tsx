@@ -93,7 +93,7 @@ export function AdminDirectPublishForm(props: AdminDirectPublishFormProps) {
         </p>
       ) : null}
       <div className="flex items-start gap-3">
-        <input
+        <input disabled={busy}
           id={checkboxId}
           type="checkbox"
           checked={confirmed}

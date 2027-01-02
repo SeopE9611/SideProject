@@ -1,6 +1,8 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useAdminUnsavedChangesGuard } from "@/lib/use-admin-unsaved-changes-guard";
 import type {
   DonationMethod,
@@ -45,12 +47,19 @@ export function AdminDonationForm({
   expectedUpdatedAt,
   initial = empty,
   donors,
+  currentLabel,
+  listUnavailable,
 }: {
   id?: string;
   expectedUpdatedAt?: string;
   initial?: Data;
   donors: Option[];
+  currentLabel?: string;
+  listUnavailable?: boolean;
 }) {
+  const { request, notice, submitting } = useAdminFormRequest();
+  const requestId = useRef<string | null>(null);
+  const [uncertain, setUncertain] = useState<Data | null>(null);
   const [d, setD] = useState(initial),
     [confirmed, setConfirmed] = useState(false),
     [busy, setBusy] = useState(false),
@@ -75,25 +84,41 @@ export function AdminDonationForm({
     );
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (submitting.current) return;
     if (!confirmed) return setErrors({ saveConfirmed: "저장 확인이 필요합니다." });
+    if (uncertain && JSON.stringify(uncertain) !== JSON.stringify(d))
+      return setErrors({ form: "이전 요청의 저장 여부를 먼저 확인해 주세요." });
+    const unknown = () => {
+      if (!id) setUncertain(d);
+      else setErrors({ form: "저장 결과를 확인할 수 없습니다. 관리대장을 확인해 주세요." });
+    };
+    const body = JSON.stringify({ expectedUpdatedAt: expectedUpdatedAt ?? null, saveConfirmed: true, donation: d });
+    submitting.current = true;
     setBusy(true);
     setErrors({});
     try {
-      const r = await fetch(id ? `/api/admin/donations/${id}` : "/api/admin/donations", {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (!id) {
+        requestId.current ??= crypto.randomUUID();
+        headers["Idempotency-Key"] = requestId.current;
+      }
+      const r = await request(id ? `/api/admin/donations/${id}` : "/api/admin/donations", {
         method: id ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ expectedUpdatedAt: expectedUpdatedAt ?? null, saveConfirmed: true, donation: d }),
+        headers, body,
       });
+      if (!r) return;
+      if (r.status >= 500) return unknown();
       let b: unknown;
       try {
         b = await r.json();
       } catch {
-        return setErrors({ form: "서버 응답을 확인할 수 없습니다." });
+        return unknown();
       }
       if (typeof b !== "object" || b === null || Array.isArray(b))
-        return setErrors({ form: "서버 응답을 확인할 수 없습니다." });
+        return unknown();
       const responseBody = b as Record<string, unknown>;
-      if (!r.ok)
+      if (!r.ok) {
+        if (r.status === 400 || responseBody.error === "donor_archived") setUncertain(null);
         return setErrors(
           (typeof responseBody.fieldErrors === "object" && responseBody.fieldErrors !== null
             ? (responseBody.fieldErrors as Record<string, string>)
@@ -101,6 +126,7 @@ export function AdminDonationForm({
             form:
               (
                 {
+                  request_conflict: "기존 요청과 일치하지 않습니다. 관리대장에서 등록 결과를 확인해 주세요.",
                   edit_conflict: "다른 관리자가 먼저 수정했습니다. 새로고침 후 다시 확인해 주세요.",
                   invalid_transition: "현재 기록 상태에서는 선택한 상태로 변경할 수 없습니다.",
                   immutable_fields: "확정되거나 무효 처리된 기록의 보호 필드는 수정할 수 없습니다.",
@@ -111,18 +137,35 @@ export function AdminDonationForm({
               )[typeof responseBody.error === "string" ? responseBody.error : ""] ?? "저장하지 못했습니다.",
           },
         );
+      }
       const redirectTo = responseBody.redirectTo;
       if (typeof redirectTo === "string" && redirectTo.startsWith("/admin/donations/"))
         navigateAfterSave(() => location.assign(redirectTo));
-      else setErrors({ form: "이동 경로가 올바르지 않습니다." });
+      else unknown();
     } catch {
-      setErrors({ form: "네트워크 오류로 저장하지 못했습니다." });
+      unknown();
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
   return (
     <form onSubmit={submit} aria-busy={busy} className="max-w-4xl space-y-6">
+      {notice}
+      <fieldset disabled={busy} className="min-w-0 space-y-6">
+      {uncertain && (
+        <div role="alert" className="border-l-4 border-danger bg-danger-soft p-4 font-semibold text-danger">
+          등록 결과를 확인할 수 없습니다. 관리대장을 확인하거나 같은 내용으로 다시 저장해 주세요.
+          {JSON.stringify(uncertain) !== JSON.stringify(d) && (
+            <button type="button" className="block min-h-11 underline" onClick={() => {
+              setD(uncertain);
+              setConfirmed(false);
+              setErrors({});
+            }}>이전 요청 내용으로 되돌리기</button>
+          )}
+        </div>
+      )}
+      {listUnavailable && <p role="alert">후원자 목록을 불러오지 못해 기존 연결을 유지합니다.</p>}
       {errors.form && (
         <p role="alert" className="border-l-4 border-danger bg-danger-soft p-4 font-semibold text-danger">
           {errors.form}
@@ -134,7 +177,7 @@ export function AdminDonationForm({
           {...aria("anonymous")}
           type="checkbox"
           className="size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed"
-          disabled={locked || voided}
+          disabled={locked || voided || listUnavailable}
           checked={d.anonymous}
           onChange={(e) => {
             set("anonymous", e.target.checked);
@@ -150,12 +193,15 @@ export function AdminDonationForm({
           id="donation-donorId"
           {...aria("donorId")}
           className={fieldClass}
-          disabled={d.anonymous || locked || voided}
+          disabled={d.anonymous || locked || voided || listUnavailable}
           required={!d.anonymous}
           value={d.donorId ?? ""}
           onChange={(e) => set("donorId", e.target.value || null)}
         >
           <option value="">선택</option>
+          {currentLabel && initial.donorId && d.donorId === initial.donorId && (
+            <option value={initial.donorId} disabled>{currentLabel}</option>
+          )}
           {donors.map((x) => (
             <option key={x.id} value={x.id}>
               {x.displayName} ({x.reference})
@@ -386,6 +432,7 @@ export function AdminDonationForm({
           취소
         </Link>
       </div>
+      </fieldset>
     </form>
   );
 }

@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { AdminWorkflowPanel } from "./admin-workflow-panel";
@@ -10,17 +12,18 @@ export function AdminTransparencyPublicationStateForm({
   id: string;
   expectedUpdatedAt: string;
 }) {
+  const { request, notice } = useAdminFormRequest();
   const router = useRouter();
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState("");
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isBusy) return;
+    const confirmed = new FormData(event.currentTarget).get("transitionConfirmed") === "on";
     setIsBusy(true);
     setError("");
     try {
-      const confirmed = new FormData(event.currentTarget).get("transitionConfirmed") === "on";
-      const response = await fetch(`/api/admin/transparency/${encodeURIComponent(id)}/publication`, {
+      const response = await request(`/api/admin/transparency/${encodeURIComponent(id)}/publication`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -33,16 +36,13 @@ export function AdminTransparencyPublicationStateForm({
           transitionConfirmed: confirmed,
         }),
       });
+      if (!response) return;
       const mediaType = response.headers.get("content-type")?.split(";", 1)[0];
       const result =
         mediaType === "application/json" ? ((await response.json().catch(() => null)) as ResponseBody | null) : null;
       if (response.ok && result?.redirectTo) {
         router.push(result.redirectTo);
         router.refresh();
-        return;
-      }
-      if (response.status === 401) {
-        router.replace("/admin/login");
         return;
       }
       setError(
@@ -61,8 +61,9 @@ export function AdminTransparencyPublicationStateForm({
   return (
     <AdminWorkflowPanel title="게시 중단" description="게시를 중단하면 홈페이지의 목록과 PDF 다운로드가 즉시 비공개로 전환됩니다. 원본 PDF 파일은 삭제되지 않습니다.">
     <form onSubmit={submit} aria-busy={isBusy} className="mt-5 max-w-3xl space-y-5">
+      {notice}
       <label htmlFor="transparency-publication-state-confirmed" className="flex items-start gap-3 font-semibold">
-        <input id="transparency-publication-state-confirmed" name="transitionConfirmed" type="checkbox" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
+        <input disabled={isBusy} id="transparency-publication-state-confirmed" name="transitionConfirmed" type="checkbox" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
         <span>게시 중단 확인</span>
       </label>
       {error ? (

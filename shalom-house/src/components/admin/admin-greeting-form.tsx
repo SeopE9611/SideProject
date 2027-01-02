@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import type { GreetingContent } from "@/features/site-content/site-content.types";
@@ -12,6 +14,7 @@ export function AdminGreetingForm({
 }) {
   const confirmationErrorId = "greeting-save-error";
   const signerDisclosureDescriptionId = "greeting-signer-disclosure-description";
+  const { request, notice, submitting } = useAdminFormRequest();
   const [content, setContent] = useState(() => structuredClone(initial));
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -52,12 +55,14 @@ export function AdminGreetingForm({
   };
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (submitting.current) return;
     if (!confirmed) return;
+    submitting.current = true;
     setBusy(true);
     setErrors({});
     setMessage("");
     try {
-      const res = await fetch("/api/admin/site-content/greeting", {
+      const res = await request("/api/admin/site-content/greeting", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -66,6 +71,7 @@ export function AdminGreetingForm({
           content,
         }),
       });
+      if (!res) return;
       const body: unknown = await res.json().catch(() => null);
       if (!body || typeof body !== "object") {
         setMessage("공식 콘텐츠를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
@@ -91,11 +97,14 @@ export function AdminGreetingForm({
     } catch {
       setMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
   return (
     <form onSubmit={submit} aria-busy={busy} className="max-w-4xl space-y-6">
+      {notice}
+      <fieldset disabled={busy} className="min-w-0 space-y-6">
       {field("페이지 설명", "pageDescription", true)}
       {field("공개 안내", "notice", true)}
       {field("상태 문구", "statusLabel")}
@@ -192,6 +201,7 @@ export function AdminGreetingForm({
         <button type="submit" disabled={busy} className="min-h-12 rounded-control bg-primary px-6 font-bold text-primary-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60">{busy ? "저장 중…" : "공식 콘텐츠 저장"}</button>
         <Link href="/admin/site-content" className="inline-flex min-h-12 items-center rounded-control border border-border-strong px-6 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring">취소</Link>
       </div>
+      </fieldset>
     </form>
   );
 }

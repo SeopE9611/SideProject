@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminFormRequest } from "./use-admin-form-request";
+
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { useAdminFormDirtyGuard } from "@/lib/use-admin-unsaved-changes-guard";
@@ -9,6 +11,7 @@ type Props = { content: FacilityOverviewContent; updatedAt: string | null };
 type Errors = Record<string, string>;
 
 export function AdminFacilityOverviewForm({ content: initial, updatedAt }: Props) {
+  const { request, notice, submitting } = useAdminFormRequest();
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
   const confirmationErrorId = "facility-overview-save-error";
   const [content, setContent] = useState(() => structuredClone(initial));
@@ -44,12 +47,14 @@ export function AdminFacilityOverviewForm({ content: initial, updatedAt }: Props
   };
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (submitting.current) return;
     if (!confirmed) return;
+    submitting.current = true;
     setBusy(true);
     setErrors({});
     setMessage("");
     try {
-      const result = await fetch("/api/admin/site-content/facility-overview", {
+      const result = await request("/api/admin/site-content/facility-overview", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -58,6 +63,7 @@ export function AdminFacilityOverviewForm({ content: initial, updatedAt }: Props
           content,
         }),
       });
+      if (!result) return;
       const body: unknown = await result.json().catch(() => null);
       if (!body || typeof body !== "object") {
         setMessage("공식 콘텐츠를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
@@ -84,6 +90,7 @@ export function AdminFacilityOverviewForm({ content: initial, updatedAt }: Props
     } catch {
       setMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -91,6 +98,8 @@ export function AdminFacilityOverviewForm({ content: initial, updatedAt }: Props
     setContent((current) => ({ ...current, [key]: value }));
   return (
     <form onChangeCapture={markDirty} onSubmit={submit} aria-busy={busy} className="max-w-4xl space-y-8">
+      {notice}
+      <fieldset disabled={busy} className="min-w-0 space-y-6">
       {field("페이지 설명", "pageDescription", content.pageDescription, (v) => set("pageDescription", v), true)}
       <fieldset className="space-y-5">
         <legend className="text-heading font-bold">시설 기본 정보 3개</legend>
@@ -250,6 +259,7 @@ export function AdminFacilityOverviewForm({ content: initial, updatedAt }: Props
         </button>
         <Link href="/admin/site-content" className="inline-flex min-h-12 items-center rounded-control border border-border-strong px-6 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring">취소</Link>
       </div>
+      </fieldset>
     </form>
   );
 }

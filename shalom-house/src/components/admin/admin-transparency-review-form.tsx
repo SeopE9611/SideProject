@@ -10,10 +10,10 @@ export function AdminTransparencyReviewForm({ id, expectedUpdatedAt }: { id: str
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isBusy) return;
+    const confirmed = new FormData(event.currentTarget).get("reviewConfirmed") === "on";
     setIsBusy(true);
     setError("");
     try {
-      const confirmed = new FormData(event.currentTarget).get("reviewConfirmed") === "on";
       const response = await fetch(`/api/admin/transparency/${encodeURIComponent(id)}/review`, {
         method: "POST",
         headers: {
@@ -55,7 +55,7 @@ export function AdminTransparencyReviewForm({ id, expectedUpdatedAt }: { id: str
     <AdminWorkflowPanel title="검토 요청" description="개인정보 검토 완료와 최종본 여부를 확인한 뒤 검토를 요청합니다.">
     <form onSubmit={submit} aria-busy={isBusy} className="mt-5 max-w-3xl space-y-5">
       <label htmlFor="transparency-review-confirmed" className="flex items-start gap-3 font-semibold">
-        <input id="transparency-review-confirmed" name="reviewConfirmed" type="checkbox" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
+        <input disabled={isBusy} id="transparency-review-confirmed" name="reviewConfirmed" type="checkbox" required className="mt-1 size-5 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring" />
         <span>검토 요청 확인</span>
       </label>
       {error ? (

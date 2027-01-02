@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminFormRequest, AdminLoginLink } from "./use-admin-form-request";
+
 import { withProgramReturn } from "@/components/admin/program-return";
 import { AdminNewsRichEditor } from "./admin-news-rich-editor";
 import { newsBodyToDocument, type NewsBodyDocument } from "@/features/news/news.rich-text";
@@ -57,6 +59,7 @@ const fields = [
 ] as const;
 export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
   const returnTo = props.mode === "edit" ? props.returnTo : undefined;
+  const { request, notice, submitting, send } = useAdminFormRequest();
   const router = useRouter();
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
   const [errors, setErrors] = useState<AdminProgramDraftFieldErrors>({});
@@ -85,6 +88,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (submitting.current) return;
     if (busy || imageUploading || pdfError || pdfRecovery) return;
     const d = new FormData(e.currentTarget);
     const input = {
@@ -106,9 +110,10 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
     }
     setErrors({});
     setFormError(null);
+    submitting.current = true;
     setBusy(true);
     try {
-      const response = await fetch(
+      const response = await request(
         props.mode === "create" ? "/api/admin/programs" : `/api/admin/programs/${encodeURIComponent(props.programId)}`,
         {
           method: props.mode === "create" ? "POST" : "PATCH",
@@ -120,6 +125,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
           body: JSON.stringify(input),
         },
       );
+      if (!response) return;
       const body = (await response.json().catch(() => null)) as {
         ok?: boolean;
         error?: string;
@@ -131,7 +137,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
       if (response.ok && body?.ok) {
         if (pdfChange) {
           const error = await saveDraftPdf("programs", { id: body.id, updatedAt: body.updatedAt },
-            pdfChange, attachment?.label ?? "첨부 PDF", d.get("draftPdfSafetyConfirmed") === "on");
+            pdfChange, attachment?.label ?? "첨부 PDF", d.get("draftPdfSafetyConfirmed") === "on", send);
           const id = body.id;
           const mediaHref = typeof id === "string" && /^[a-f0-9]{24}$/.test(id)
             ? withProgramReturn(`/admin/programs/${id}#program-media-heading`, returnTo)
@@ -175,6 +181,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
     } catch {
       setFormError("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -182,7 +189,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
     return (
       <div className="space-y-3">
         <p role="alert" className="font-semibold text-danger">
-          {draftPdfRecoveryMessage(pdfRecovery.error)} 미디어 관리에서 현재 첨부를 확인한 뒤 필요한 경우 다시 시도해 주세요.
+          {draftPdfRecoveryMessage(pdfRecovery.error)} {pdfRecovery.error === "unauthorized" && <AdminLoginLink />} 미디어 관리에서 현재 첨부를 확인한 뒤 필요한 경우 다시 시도해 주세요.
         </p>
         <button type="button" className="min-h-11 font-semibold text-primary underline focus-visible:outline-2 focus-visible:outline-focus-ring"
           onClick={() => navigateAfterSave(() => { router.push(pdfRecovery.href); router.refresh(); })}>
@@ -194,6 +201,7 @@ export function AdminProgramDraftForm(props: AdminProgramDraftFormProps) {
 
   return (
     <form onChangeCapture={markDirty} onSubmit={submit} aria-busy={busy || undefined} className="max-w-4xl space-y-6">
+      {notice}
       <fieldset disabled={busy} className="min-w-0 space-y-6">
       {formError ? (
         <p role="alert" className="border-l-4 border-danger bg-danger-soft p-4 font-semibold text-danger">

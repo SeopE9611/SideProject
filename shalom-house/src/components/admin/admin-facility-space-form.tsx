@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import { formatAdminFileSize } from "@/lib/admin-file-size";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -76,6 +78,7 @@ export function AdminFacilitySpaceForm({
   initialSpace,
   initialMedia,
 }: AdminFacilitySpaceFormProps) {
+  const { request, notice } = useAdminFormRequest();
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const selection = useRef(0);
@@ -184,7 +187,8 @@ export function AdminFacilitySpaceForm({
     body.set("kind", kind);
     body.set("publishConfirmed", String(publishConfirmed));
     body.set("contentSafetyConfirmed", "true");
-    const response = await fetch(`/api/admin/site-content/spaces/${spaceId}/media`, { method: "PUT", body });
+    const response = await request(`/api/admin/site-content/spaces/${spaceId}/media`, { method: "PUT", body });
+    if (!response) return null;
     const result = (await response.json().catch(() => null)) as MediaResponse | null;
     if (!response.ok || !result?.updatedAt) {
       setMediaError(mediaErrorMessage(result?.error));
@@ -231,11 +235,12 @@ export function AdminFacilitySpaceForm({
     setMediaError("");
     setMediaBusy(true);
     try {
-      const response = await fetch(`/api/admin/site-content/spaces/${id}/media`, {
+      const response = await request(`/api/admin/site-content/spaces/${id}/media`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ expectedUpdatedAt: version, removeConfirmed: true }),
       });
+      if (!response) return;
       const result = (await response.json().catch(() => null)) as MediaResponse | null;
       if (!response.ok || !result?.updatedAt) {
         setMediaError(mediaErrorMessage(result?.error));
@@ -290,7 +295,7 @@ export function AdminFacilitySpaceForm({
     setErrors({});
     setBusy(true);
     try {
-      const response = await fetch(
+      const response = await request(
         mode === "create" ? "/api/admin/site-content/spaces" : `/api/admin/site-content/spaces/${id}`,
         {
           method: mode === "create" ? "POST" : "PUT",
@@ -299,6 +304,7 @@ export function AdminFacilitySpaceForm({
             ...(reviewingPhoto ? { photo: { kind: storedKind, contentSafetyConfirmed: storedChecked, publishConfirmed: publishChecked } } : {}) }),
         },
       );
+      if (!response) return;
       const body = (await response.json().catch(() => null)) as SaveResponse | null;
       if (!response.ok || !body?.redirectTo) {
         if (body?.error === "photo_confirmation") {
@@ -343,6 +349,7 @@ export function AdminFacilitySpaceForm({
   const controlClass = "min-h-11 w-full min-w-0 rounded-control border border-border-strong bg-background px-3 py-2 text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
   return (
     <form className="max-w-4xl space-y-6" onSubmit={submit} aria-busy={busy || mediaBusy}>
+      {notice}
       <fieldset disabled={locked} className="min-w-0 space-y-6">
       <div className="grid gap-2 border-b border-border pb-6">
         <label className="font-semibold" htmlFor="title">공간명 <span className="text-danger">*</span></label>

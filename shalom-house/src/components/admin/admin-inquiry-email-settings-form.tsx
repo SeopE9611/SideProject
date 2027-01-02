@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminFormRequest } from "./use-admin-form-request";
+
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,6 +25,7 @@ export function AdminInquiryEmailSettingsForm({ initialContent, expectedUpdatedA
   expectedUpdatedAt: string | null;
   preview?: boolean;
 }) {
+  const { request, notice } = useAdminFormRequest();
   const [content, setContent] = useState(initialContent);
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -52,11 +55,12 @@ export function AdminInquiryEmailSettingsForm({ initialContent, expectedUpdatedA
     setErrors({});
     setMessage("");
     try {
-      const response = await fetch("/api" + inquiryEmailSettingsPath, {
+      const response = await request("/api" + inquiryEmailSettingsPath, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      if (!response) return;
       const body: SaveResponse | null = await response.json().catch(() => null);
       if (response.ok && body?.ok === true && body.redirectTo === inquiryEmailSettingsSavedPath) {
         navigateAfterSave(() => location.assign(inquiryEmailSettingsSavedPath));
@@ -79,6 +83,7 @@ export function AdminInquiryEmailSettingsForm({ initialContent, expectedUpdatedA
 
   return (
     <form onSubmit={submit} noValidate aria-busy={busy} className="max-w-4xl space-y-5">
+      {notice}
       <fieldset disabled={busy} className="min-w-0 space-y-5">
         <legend className="sr-only">문의 답변 이메일 설정</legend>
         {textFields.map((key) => {

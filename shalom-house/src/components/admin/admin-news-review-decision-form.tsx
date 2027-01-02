@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminFormRequest } from "./use-admin-form-request";
+
 import { withListReturn } from "@/components/admin/with-list-return";
 
 import { useRouter } from "next/navigation";
@@ -49,6 +51,7 @@ function getFieldErrors(value: unknown): AdminNewsReviewDecisionFieldErrors | nu
 }
 
 export function AdminNewsReviewDecisionForm(props: AdminNewsReviewDecisionFormProps) {
+  const { request, notice } = useAdminFormRequest();
   const router = useRouter();
   const [fieldErrors, setFieldErrors] = useState<AdminNewsReviewDecisionFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -76,7 +79,7 @@ export function AdminNewsReviewDecisionForm(props: AdminNewsReviewDecisionFormPr
     setFieldErrors({});
     setIsSubmitting(true);
     try {
-      const response = await fetch(`/api/admin/news/${encodeURIComponent(props.postId)}/decision`, {
+      const response = await request(`/api/admin/news/${encodeURIComponent(props.postId)}/decision`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -85,6 +88,7 @@ export function AdminNewsReviewDecisionForm(props: AdminNewsReviewDecisionFormPr
         credentials: "same-origin",
         body: JSON.stringify(input),
       });
+      if (!response) return;
       const responseBody = await readJsonResponse(response);
       if (
         response.status === 200 &&
@@ -100,10 +104,6 @@ export function AdminNewsReviewDecisionForm(props: AdminNewsReviewDecisionFormPr
         const redirectTo = responseBody.redirectTo.startsWith("/admin/news/") ? responseBody.redirectTo : fallback;
         router.push(withListReturn(redirectTo, props.returnTo));
         router.refresh();
-        return;
-      }
-      if (response.status === 401) {
-        router.replace("/admin/login");
         return;
       }
 
@@ -132,6 +132,7 @@ export function AdminNewsReviewDecisionForm(props: AdminNewsReviewDecisionFormPr
 
   return (
     <form onSubmit={handleSubmit} aria-busy={isSubmitting ? true : undefined} className="mt-5 max-w-3xl space-y-5">
+      {notice}
       {formError ? (
         <div role="alert" className="rounded-control border border-border-strong bg-background p-4 text-danger">
           {formError}
@@ -140,7 +141,7 @@ export function AdminNewsReviewDecisionForm(props: AdminNewsReviewDecisionFormPr
       <fieldset aria-describedby={fieldErrors.decision ? decisionErrorId : undefined} className="space-y-3">
         <legend className="font-semibold">검토 결과 선택</legend>
         <div className="flex items-start gap-3">
-          <input
+          <input disabled={isSubmitting}
             id="admin-news-review-decision-approve"
             name="decision"
             value="approve"
@@ -155,7 +156,7 @@ export function AdminNewsReviewDecisionForm(props: AdminNewsReviewDecisionFormPr
           </label>
         </div>
         <div className="flex items-start gap-3">
-          <input
+          <input disabled={isSubmitting}
             id="admin-news-review-decision-reject"
             name="decision"
             value="reject"
@@ -177,7 +178,7 @@ export function AdminNewsReviewDecisionForm(props: AdminNewsReviewDecisionFormPr
       </fieldset>
       <div className="grid gap-2">
         <div className="flex items-start gap-3">
-          <input
+          <input disabled={isSubmitting}
             id="admin-news-review-decision-confirmed"
             name="decisionConfirmed"
             type="checkbox"

@@ -1,4 +1,6 @@
 "use client";
+
+import { useAdminFormRequest } from "./use-admin-form-request";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { useAdminFormDirtyGuard } from "@/lib/use-admin-unsaved-changes-guard";
@@ -15,6 +17,7 @@ function joinDescriptionIds(...ids: Array<string | false | null | undefined>): s
   return value || undefined;
 }
 export function AdminStaffProfileForm({ mode, id, expectedUpdatedAt, initialProfile }: AdminStaffProfileFormProps) {
+  const { request, notice, submitting } = useAdminFormRequest();
   const { markDirty, navigateAfterSave } = useAdminFormDirtyGuard();
   const [profile, setProfile] = useState(initialProfile);
   const [confirmed, setConfirmed] = useState(false);
@@ -25,6 +28,7 @@ export function AdminStaffProfileForm({ mode, id, expectedUpdatedAt, initialProf
     setProfile((current) => ({ ...current, [key]: value }));
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (submitting.current) return;
     setMessage("");
     const validation = validateStaffProfileInput(profile);
     if (!validation.ok || !confirmed) {
@@ -36,9 +40,10 @@ export function AdminStaffProfileForm({ mode, id, expectedUpdatedAt, initialProf
       return;
     }
     setErrors({});
+    submitting.current = true;
     setBusy(true);
     try {
-      const response = await fetch(
+      const response = await request(
         mode === "create" ? "/api/admin/site-content/staff" : `/api/admin/site-content/staff/${id}`,
         {
           method: mode === "create" ? "POST" : "PUT",
@@ -50,6 +55,7 @@ export function AdminStaffProfileForm({ mode, id, expectedUpdatedAt, initialProf
           }),
         },
       );
+      if (!response) return;
       let body: {
         error?: string;
         redirectTo?: string;
@@ -80,6 +86,7 @@ export function AdminStaffProfileForm({ mode, id, expectedUpdatedAt, initialProf
     } catch {
       setMessage("네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -138,6 +145,8 @@ export function AdminStaffProfileForm({ mode, id, expectedUpdatedAt, initialProf
   );
   return (
     <form className="max-w-4xl space-y-6" onChangeCapture={markDirty} onSubmit={submit} aria-busy={busy}>
+      {notice}
+      <fieldset disabled={busy} className="min-w-0 space-y-6">
       {textField("role", "직책·역할")}
       <div className="grid gap-2 border-b border-border pb-6">
         <label className="font-semibold" htmlFor="responsibility">
@@ -284,6 +293,7 @@ export function AdminStaffProfileForm({ mode, id, expectedUpdatedAt, initialProf
         </button>
         <Link href={mode === "create" ? "/admin/site-content/people" : `/admin/site-content/people/${id}`} className="inline-flex min-h-12 items-center rounded-control border border-border-strong px-6 py-2 font-bold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring">취소</Link>
       </div>
+      </fieldset>
     </form>
   );
 }

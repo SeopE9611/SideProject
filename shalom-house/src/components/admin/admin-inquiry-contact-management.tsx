@@ -1,5 +1,7 @@
 "use client";
 
+import { useAdminFormRequest } from "./use-admin-form-request";
+
 import { useRef, useState, type FormEvent } from "react";
 import { AdminInquiryUpdateForm } from "@/components/admin/admin-inquiry-update-form";
 import { AdminWorkflowPanel } from "@/components/admin/admin-workflow-panel";
@@ -67,6 +69,7 @@ export function AdminInquiryContactManagement({
   history: AdminInquiryContactRecord[];
   historyInvalid: boolean;
 }) {
+  const { request, notice } = useAdminFormRequest();
   const [method, setMethod] = useState<InquiryContactMethod | "">("");
   const [result, setResult] = useState<InquiryContactResult | "">("");
   const [note, setNote] = useState("");
@@ -122,11 +125,12 @@ export function AdminInquiryContactManagement({
     const fallback = "연락 기록을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.";
     try {
       requestId.current ??= crypto.randomUUID();
-      const response = await fetch(`/api/admin/inquiries/${id}/contacts`, {
+      const response = await request(`/api/admin/inquiries/${id}/contacts`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ requestId: requestId.current, expectedUpdatedAt: updatedAt, method, result, note, confirmed }),
       });
+      if (!response) return;
       const body: { ok?: boolean; error?: string; fieldErrors?: Record<string, string> } | null =
         await response.json().catch(() => null);
       if (response.ok && body?.ok === true) {
@@ -148,6 +152,7 @@ export function AdminInquiryContactManagement({
         description="연락 기록은 관리자 업무용이며 문의자에게 자동으로 전달되지 않습니다."
       >
         <form onSubmit={submitContact} aria-busy={saving === "contact"} className="mt-5">
+      {notice}
           <fieldset disabled={Boolean(unavailableReason || saving)} className="min-w-0 space-y-5">
             <legend className="sr-only">연락 기록 작성</legend>
             <div className="grid gap-5 sm:grid-cols-2">
