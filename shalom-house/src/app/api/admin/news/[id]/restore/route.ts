@@ -41,7 +41,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (!result.ok) return json({ ok: false, error: result.reason }, result.reason === "not_found" ? 404 : 409);
     return json(result, 200);
   } catch {
-    writeCleanupLog(() => console.error("관리자 뉴스 restore 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 뉴스 restore 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

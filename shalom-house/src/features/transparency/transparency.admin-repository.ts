@@ -121,7 +121,7 @@ export async function createAdminTransparencyDraft(input: {
       try {
         await removePrivateTransparencyDocument(uploaded.bucket, uploaded.objectPath);
       } catch {
-        writeCleanupLog(() => console.error("자료공개 PDF 보상 삭제 실패", { reason: "pdf_compensation_failed" }));
+        writeCleanupLog(() => console.error("자료공개 PDF 보상 삭제 실패", { reason: "compensation_failed" }));
       }
     const reason = conflict(error);
     if (reason) return { ok: false as const, reason };

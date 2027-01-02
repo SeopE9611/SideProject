@@ -40,7 +40,7 @@ export async function PUT(request: Request) {
     if (result === "edit_conflict") return response({ ok: false, error: result }, 409);
     return response({ ok: true, redirectTo: inquiryEmailSettingsSavedPath }, 200);
   } catch {
-    writeCleanupLog(() => console.error("문의 답변 이메일 설정 저장 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("문의 답변 이메일 설정 저장 실패", { reason: "operation_failed" }));
     return response({ ok: false, error: "unavailable" }, 503);
   }
 }

@@ -15,7 +15,9 @@ if (!uri) {
         database.collection(collectionName).createIndexes(toCreateIndexSpecs(collectionName)),
       ),
     );
-    writeCleanupLog(() => console.log("자료공개 인덱스를 확인했습니다.", { count: indexNames.length + auditIndexNames.length }));
+    writeCleanupLog(() => console.log("자료공개 인덱스를 확인했습니다.", {
+      indexCount: indexNames.length + auditIndexNames.length,
+    }));
   } finally {
     await client.close();
   }

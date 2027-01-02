@@ -40,7 +40,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       );
     return json({ ok: true, redirectTo: `/admin/inquiries/${id}?updated=1` }, 200);
   } catch {
-    writeCleanupLog(() => console.error("문의 수정 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("문의 수정 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

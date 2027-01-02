@@ -58,7 +58,7 @@ export async function PUT(request: Request, context: Context) {
     }
     return response({ ok: true, redirectTo: `/admin/site-content/${key}?saved=1` }, 200);
   } catch {
-    writeCleanupLog(() => console.error("공식 콘텐츠 저장 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("공식 콘텐츠 저장 실패", { reason: "operation_failed" }));
     return response({ ok: false, error: "unavailable" }, 503);
   }
 }

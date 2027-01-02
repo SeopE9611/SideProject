@@ -143,7 +143,7 @@ export async function POST(request: Request, context: RouteContext) {
       200,
     );
   } catch {
-    writeCleanupLog(() => console.error("관리자 뉴스 게시 상태 변경 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 뉴스 게시 상태 변경 실패", { reason: "operation_failed" }));
     return jsonResponse(
       {
         ok: false,

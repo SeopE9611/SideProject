@@ -61,7 +61,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     }
     return response({ ok: true, redirectTo: `/admin/site-content/people/${id}?saved=1` }, 200);
   } catch {
-    writeCleanupLog(() => console.error("직원 소개 수정 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("직원 소개 수정 실패", { reason: "operation_failed" }));
     return response({ ok: false, error: "unavailable" }, 503);
   }
 }

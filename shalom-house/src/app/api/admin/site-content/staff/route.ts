@@ -50,7 +50,7 @@ export async function POST(request: Request) {
       201,
     );
   } catch {
-    writeCleanupLog(() => console.error("직원 소개 생성 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("직원 소개 생성 실패", { reason: "operation_failed" }));
     return response({ ok: false, error: "unavailable" }, 503);
   }
 }

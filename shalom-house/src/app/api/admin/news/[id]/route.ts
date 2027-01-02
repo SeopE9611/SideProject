@@ -177,7 +177,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       200,
     );
   } catch {
-    writeCleanupLog(() => console.error("관리자 뉴스 초안 수정 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 뉴스 초안 수정 실패", { reason: "operation_failed" }));
     return jsonResponse(
       {
         ok: false,

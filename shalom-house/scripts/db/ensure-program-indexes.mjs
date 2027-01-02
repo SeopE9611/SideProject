@@ -10,12 +10,15 @@ if (!uri) {
   const client = new MongoClient(uri);
   try {
     const database = client.db(databaseName);
+    const [programCollectionName, auditCollectionName] = INDEX_COLLECTION_GROUPS.program;
     const [programIndexNames, auditIndexNames] = await Promise.all(
       INDEX_COLLECTION_GROUPS.program.map((collectionName) =>
         database.collection(collectionName).createIndexes(toCreateIndexSpecs(collectionName)),
       ),
     );
-    writeCleanupLog(() => console.log("프로그램 인덱스를 확인했습니다.", { count: programIndexNames.length + auditIndexNames.length }));
+    writeCleanupLog(() => console.log("프로그램 인덱스를 확인했습니다.", {
+      programCollectionName, auditCollectionName, indexCount: programIndexNames.length + auditIndexNames.length,
+    }));
   } finally {
     await client.close();
   }

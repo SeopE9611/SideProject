@@ -54,7 +54,7 @@ export async function PATCH(request: Request, { params }: Context) {
     if (!result.ok) return json({ ok: false, error: result.reason }, result.reason === "not_found" ? 404 : 409);
     return json({ ...result, redirectTo: `/admin/gallery/${id}?updated=1` }, 200);
   } catch {
-    writeCleanupLog(() => console.error("관리자 활동사진 초안 수정 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 활동사진 초안 수정 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

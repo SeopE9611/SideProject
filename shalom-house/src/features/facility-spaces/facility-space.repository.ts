@@ -40,7 +40,7 @@ export async function listPublicFacilitySpaces(): Promise<readonly PublicFacilit
       isValidFacilitySpaceDate(document.publishedAt) && document.publishedAt <= new Date() &&
       document.archivedAt === null;
     if (!valid || !validation.ok) {
-      writeCleanupLog(() => console.error("공개 생활공간 문서 검증 실패", { reason: "public_space_document_invalid" }));
+      writeCleanupLog(() => console.error("공개 생활공간 문서 검증 실패", { reason: "public_facility_space_invalid" }));
       return [];
     }
     return [

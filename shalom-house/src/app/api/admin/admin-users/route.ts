@@ -28,7 +28,7 @@ export async function POST(r: Request) {
     if (!x.ok) return json({ ok: false, error: x.reason }, 409);
     return json({ ok: true, redirectTo: `/admin/admin-users/${x.id}?created=1` }, 201);
   } catch {
-    writeCleanupLog(() => console.error("관리자 계정 관리 실패", { operation: "create", reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 계정 관리 실패", { operation: "create", reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

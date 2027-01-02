@@ -17,7 +17,10 @@ if (!uri) {
         database.collection(collectionName).createIndexes(toCreateIndexSpecs(collectionName)),
       ),
     );
-    writeCleanupLog(() => console.log("관리자 인증 인덱스를 확인했습니다.", { count: indexResults.flat().length }));
+    writeCleanupLog(() => console.log("관리자 인증 인덱스를 확인했습니다.", {
+      collections: INDEX_COLLECTION_GROUPS.adminAuth,
+      indexCount: indexResults.flat().length,
+    }));
   } finally {
     await client.close();
   }

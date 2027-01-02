@@ -49,7 +49,7 @@ export async function POST(request: Request, { params }: Context) {
     if (!result.ok) return json({ ok: false, error: result.reason }, result.reason === "not_found" ? 404 : 409);
     return json({ ok: true, redirectTo: `/admin/transparency/${id}?decided=1` }, 200);
   } catch {
-    writeCleanupLog(() => console.error("관리자 자료공개 상태 전이 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 자료공개 상태 전이 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

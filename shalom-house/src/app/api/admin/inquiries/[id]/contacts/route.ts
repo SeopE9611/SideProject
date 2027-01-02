@@ -56,7 +56,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     }
     return json({ ok: true }, 200);
   } catch {
-    writeCleanupLog(() => console.error("문의 연락 기록 저장 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("문의 연락 기록 저장 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

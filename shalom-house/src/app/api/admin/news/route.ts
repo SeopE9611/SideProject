@@ -127,7 +127,7 @@ export async function POST(request: Request) {
       201,
     );
   } catch {
-    writeCleanupLog(() => console.error("관리자 뉴스 초안 저장 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 뉴스 초안 저장 실패", { reason: "operation_failed" }));
     return jsonResponse(
       {
         ok: false,

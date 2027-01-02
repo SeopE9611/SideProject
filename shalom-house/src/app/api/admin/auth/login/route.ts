@@ -58,7 +58,7 @@ export async function POST(request: Request) {
     });
     return response;
   } catch {
-    writeCleanupLog(() => console.error("관리자 로그인 처리 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 로그인 처리 실패", { reason: "operation_failed" }));
     return redirectTo(request, "/admin/login?error=unavailable");
   }
 }

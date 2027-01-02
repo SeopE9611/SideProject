@@ -16,7 +16,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const settled = await Promise.allSettled(requests);
   const entries: MetadataRoute.Sitemap = publicSeoRoutes.map(({ path }) => ({ url: createAbsolutePublicUrl(path) }));
   settled.forEach((result, index) => {
-    if (result.status === "rejected") { writeCleanupLog(() => console.error("sitemap 조회에 실패했습니다.", { domain: domains[index], reason: "unavailable" })); return; }
+    if (result.status === "rejected") { writeCleanupLog(() => console.error("sitemap 조회에 실패했습니다.", { domain: domains[index], reason: "lookup_failed" })); return; }
     result.value.forEach((item) => entries.push({ url: createAbsolutePublicUrl(`${prefixes[index]}${encodeURIComponent(item.slug)}`), ...("lastModified" in item ? { lastModified: item.lastModified } : {}) }));
   });
   return [...new Map(entries.map((entry) => [entry.url, entry])).values()].sort((a, b) => a.url.localeCompare(b.url)).slice(0, 50_000);

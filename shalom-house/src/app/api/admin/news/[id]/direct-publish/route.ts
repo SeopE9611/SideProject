@@ -51,7 +51,7 @@ export async function POST(request: Request, context: RouteContext) {
     }
     return json({ ok: true, redirectTo: `/admin/news/${result.id}?directPublished=1` }, 200);
   } catch {
-    writeCleanupLog(() => console.error("관리자 게시물 바로 게시 처리 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 게시물 바로 게시 처리 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

@@ -85,7 +85,7 @@ export async function POST(request: Request, { params }: Context) {
       200,
     );
   } catch {
-    writeCleanupLog(() => console.error("관리자 활동사진 상태 변경 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 활동사진 상태 변경 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

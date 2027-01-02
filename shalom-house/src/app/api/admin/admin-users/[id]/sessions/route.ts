@@ -49,7 +49,7 @@ export async function DELETE(r: Request, { params }: { params: Promise<{ id: str
       });
     return response;
   } catch {
-    writeCleanupLog(() => console.error("관리자 계정 관리 실패", { operation: "revoke_sessions", reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 계정 관리 실패", { operation: "revoke_sessions", reason: "operation_failed" }));
     return j({ ok: false, error: "unavailable" }, 503);
   }
 }

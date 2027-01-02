@@ -116,7 +116,7 @@ if (!uri) {
     console.log(`[check-runtime-indexes] summary OK=${counts.OK} MISSING=${counts.MISSING} MISMATCH=${counts.MISMATCH} NAME_MISMATCH=${counts.NAME_MISMATCH} EXTRA=${counts.EXTRA}`);
     if (counts.MISSING > 0 || counts.MISMATCH > 0) process.exitCode = 2;
   } catch {
-    writeCleanupLog(() => console.error("[check-runtime-indexes] 인덱스 검사에 실패했습니다.", { reason: "index_check_failed" }));
+    writeCleanupLog(() => console.error("[check-runtime-indexes] 인덱스 검사에 실패했습니다."));
     process.exitCode = 1;
   } finally {
     await client.close();

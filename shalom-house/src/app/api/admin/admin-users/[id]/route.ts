@@ -37,7 +37,7 @@ export async function PUT(r: Request, { params }: { params: Promise<{ id: string
       200,
     );
   } catch {
-    writeCleanupLog(() => console.error("관리자 계정 관리 실패", { operation: "update", reason: "unavailable" }));
+    writeCleanupLog(() => console.error("관리자 계정 관리 실패", { operation: "update", reason: "operation_failed" }));
     return j({ ok: false, error: "unavailable" }, 503);
   }
 }

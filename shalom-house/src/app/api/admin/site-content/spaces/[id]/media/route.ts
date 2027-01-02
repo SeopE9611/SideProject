@@ -33,7 +33,7 @@ async function cleanup(id: string, bucket: string, objectPath: string, message: 
     await removePrivateFacilitySpaceImage(id, bucket, objectPath);
     return true;
   } catch {
-    writeCleanupLog(() => console.error(message, { reason: "unavailable" }));
+    writeCleanupLog(() => console.error(message, { reason: "operation_failed" }));
     return false;
   }
 }
@@ -110,7 +110,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       !await cleanup(id, result.previousMedia.bucket, result.previousMedia.objectPath, "생활공간 이전 사진 삭제 실패");
     return json({ ok: true, cleanupPending, updatedAt: result.updatedAt, mediaUrl: `/api/admin/site-content/spaces/${id}/media` }, 200);
   } catch {
-    writeCleanupLog(() => console.error("생활공간 사진 저장 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("생활공간 사진 저장 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }
@@ -140,7 +140,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
       !await cleanup(id, result.previousMedia.bucket, result.previousMedia.objectPath, "생활공간 이전 사진 삭제 실패");
     return json({ ok: true, cleanupPending, updatedAt: result.updatedAt }, 200);
   } catch {
-    writeCleanupLog(() => console.error("생활공간 사진 삭제 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("생활공간 사진 삭제 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

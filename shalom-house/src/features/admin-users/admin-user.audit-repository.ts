@@ -80,7 +80,7 @@ export function isValidAdminUserAuditEvent(value: unknown): value is MongoAdminU
   );
 }
 export function logInvalidAdminUserAuditEvent() {
-  writeCleanupLog(() => console.error("관리자 감사 이벤트 검증 실패", { domain: "admin-users", reason: "audit_event_invalid" }));
+  writeCleanupLog(() => console.error("관리자 감사 이벤트 검증에 실패했습니다.", { domain: "admin-users", reason: "audit_event_invalid" }));
 }
 export async function insertAdminUserAuditEvent(db: Db, event: MongoAdminUserAuditEvent, session: ClientSession) {
   if (!isValidAdminUserAuditEvent(event)) throw new Error("InvalidAdminUserAuditEvent");

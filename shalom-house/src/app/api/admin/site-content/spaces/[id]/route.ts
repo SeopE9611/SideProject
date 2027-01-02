@@ -64,7 +64,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     }
     return response({ ok: true, updatedAt: result.updatedAt, redirectTo: `/admin/site-content/spaces/${id}?saved=1` }, 200);
   } catch {
-    writeCleanupLog(() => console.error("생활공간 수정 실패", { reason: "unavailable" }));
+    writeCleanupLog(() => console.error("생활공간 수정 실패", { reason: "operation_failed" }));
     return response({ ok: false, error: "unavailable" }, 503);
   }
 }

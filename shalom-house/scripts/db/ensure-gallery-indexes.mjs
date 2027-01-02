@@ -15,7 +15,7 @@ if (!uri) {
         database.collection(collectionName).createIndexes(toCreateIndexSpecs(collectionName)),
       ),
     );
-    writeCleanupLog(() => console.log("활동사진 인덱스를 확인했습니다.", { count: galleryIndexNames.length + auditIndexNames.length }));
+    writeCleanupLog(() => console.log("활동사진 인덱스를 확인했습니다.", { indexCount: galleryIndexNames.length + auditIndexNames.length }));
   } finally {
     await client.close();
   }
