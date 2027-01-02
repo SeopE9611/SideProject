@@ -1,3 +1,4 @@
+import { racketList } from "./list";
 import { revalidateTag } from "next/cache";
 import { NextResponse } from "next/server";
 import clientPromise from "@/lib/mongodb";
@@ -22,77 +23,22 @@ function normalizeRacketMarketing(value: any) {
   };
 }
 
-// 숫자 쿼리 파싱 NaN 방지 + 범위 보정(skip/limit 런타임 에러 예방)
-function parseIntParam(v: string | null, opts: { defaultValue: number; min: number; max: number }) {
-  const n = Number(v);
-  const base = Number.isFinite(n) ? n : opts.defaultValue;
-  return Math.min(opts.max, Math.max(opts.min, Math.trunc(base)));
-}
-
 export async function GET(req: Request) {
   const guard = await requireAdmin(req);
   if (!guard.ok) return guard.res;
-  const db = (await clientPromise).db();
-  const { searchParams } = new URL(req.url);
-  const brand = searchParams.get("brand")?.trim();
-  const qtext = searchParams.get("q")?.trim();
-  const status = searchParams.get("status")?.trim();
-  const exposure = searchParams.get("exposure")?.trim();
-  const page = parseIntParam(searchParams.get("page"), {
-    defaultValue: 1,
-    min: 1,
-    max: 100000,
-  });
-  const pageSize = parseIntParam(searchParams.get("pageSize"), {
-    defaultValue: 20,
-    min: 1,
-    max: 100,
-  });
-
-  const q: any = {};
-  if (brand) q.brand = { $regex: new RegExp(`^${brand}$`, "i") };
-  if (status) q.status = status;
-  if (exposure === "featured") q["marketing.isFeatured"] = true;
-  if (exposure === "new") q["marketing.isNew"] = true;
-  if (exposure === "sale") q["marketing.isSale"] = true;
-  if (qtext)
-    q.$or = [
-      { brand: { $regex: qtext, $options: "i" } },
-      { model: { $regex: qtext, $options: "i" } },
-    ];
-
-  const cursor = db
-    .collection("used_rackets")
-    .find(q)
-    .sort({ createdAt: -1 })
-    .skip((page - 1) * pageSize)
-    .limit(pageSize);
-
-  const [items, total] = await Promise.all([
-    cursor
-      .project({
-        brand: 1,
-        model: 1,
-        price: 1,
-        condition: 1,
-        status: 1,
-        rental: 1,
-        images: 1,
-        quantity: 1,
-        marketing: 1,
-        isVisible: 1,
-      })
-      .toArray(),
-    db.collection("used_rackets").countDocuments(q),
-  ]);
-
-  const mapped = items.map((r: any) => ({
-    ...r,
-    marketing: normalizeRacketMarketing(r.marketing),
-    id: r._id.toString(),
-    _id: undefined,
-  }));
-  return NextResponse.json({ items: mapped, total, page, pageSize });
+  try {
+    const db = (await clientPromise).db();
+    const { pipeline, page, pageSize } = racketList(new URL(req.url).searchParams);
+    const [result] = await db.collection("used_rackets").aggregate(pipeline).toArray();
+    const items = result.items.map(({ _id, ...row }: import("mongodb").Document) => ({
+      ...row, id: String(_id), marketing: normalizeRacketMarketing(row.marketing),
+    }));
+    const counts = result.counts[0] ?? { all: 0, sellable: 0, active: 0, sold: 0, hidden: 0 };
+    return NextResponse.json({ items, total: result.total[0]?.value ?? 0, page, pageSize, counts },
+      { headers: { "Cache-Control": "private, no-store" } });
+  } catch {
+    return NextResponse.json({ message: "라켓과 대여 현황을 확인하지 못했습니다." }, { status: 500 });
+  }
 }
 
 export async function POST(req: Request) {
