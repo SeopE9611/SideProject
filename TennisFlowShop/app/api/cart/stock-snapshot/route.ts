@@ -4,13 +4,16 @@ import {
   normalizeGaugeRows,
   normalizeVariantRows,
 } from "@/lib/products/string-stock";
-import { productVisibilityFilterFor } from "@/lib/public-visibility";
+import { getEffectiveProductPrice, getProductPriceDisplayMeta, buildPriceDisplayMeta } from "@/lib/product-pricing";
+import { getEffectiveRacketPrice } from "@/lib/racket-pricing";
+import { productVisibilityFilterFor, racketVisibilityFilterFor, isPublicRacketStatus } from "@/lib/public-visibility";
 import { getVisibilityViewerFromCookies } from "@/lib/public-visibility-viewer";
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
 
 type StockSnapshotRequestItem = {
   id: string;
+  kind?: "racket";
   selectedGauge?: string;
   selectedColor?: string;
 };
@@ -24,7 +27,9 @@ type StockSnapshotRow = StockSnapshotRequestItem & {
 
 type ProductStockDocument = {
   _id: ObjectId;
+  price?: unknown;
   inventory?: {
+    salePrice?: unknown;
     stock?: unknown;
     status?: unknown;
   };
@@ -234,6 +239,20 @@ function resolveStockSnapshot(
   };
 }
 
+// 공통 함수가 잘못된 원본을 0 또는 숫자로 강제 변환하기 전에 검사한다.
+function priceSnapshot(doc?: ProductStockDocument | Record<string, unknown>, racket = false) {
+  const numeric = (value: unknown) =>
+    (typeof value === "number" || (typeof value === "string" && value.trim() !== "")) &&
+    Number.isFinite(Number(value));
+  if (!doc || !numeric(doc.price) || Number(doc.price) <= 0) return null;
+  const source = racket ? (doc as Record<string, unknown>).marketing : doc.inventory;
+  if (isRecord(source) && typeof source.salePrice === "object" && source.salePrice !== null) return null;
+  const price = racket ? getEffectiveRacketPrice(doc) : getEffectiveProductPrice(doc);
+  const meta = racket ? buildPriceDisplayMeta(doc.price, price) : getProductPriceDisplayMeta(doc);
+  if (meta.salePrice !== undefined && (!isRecord(source) || !numeric(source.salePrice))) return null;
+  return { price, regularPrice: Number(doc.price), salePrice: meta.salePrice };
+}
+
 export async function POST(req: Request) {
   let requestedItems: StockSnapshotRequestItem[] = [];
 
@@ -261,6 +280,7 @@ export async function POST(req: Request) {
 
         return {
           id: normalizeText(item.id),
+          kind: item.kind === "racket" ? ("racket" as const) : undefined,
           selectedGauge: normalizeText(item.selectedGauge) || undefined,
           selectedColor: normalizeText(item.selectedColor) || undefined,
         };
@@ -292,11 +312,12 @@ export async function POST(req: Request) {
     );
   }
 
-  const validIds = Array.from(
-    new Set(requestedItems.map((item) => item.id).filter((id) => ObjectId.isValid(id))),
-  );
-
-  const objectIds = validIds.map((id) => new ObjectId(id));
+  const idsFor = (kind?: "racket") =>
+    [...new Set(requestedItems.filter((item) => item.kind === kind).map((item) => item.id))]
+      .filter((id) => ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
+  const objectIds = idsFor();
+  const racketIds = idsFor("racket");
 
   const db = await getDb();
   const viewer = await getVisibilityViewerFromCookies();
@@ -315,6 +336,7 @@ export async function POST(req: Request) {
             {
               projection: {
                 _id: 1,
+                price: 1,
                 inventory: 1,
                 variantInventories: 1,
                 gaugeInventories: 1,
@@ -329,7 +351,38 @@ export async function POST(req: Request) {
     products.map((product) => [String(product._id), product as unknown as ProductStockDocument]),
   );
 
-  const items = requestedItems.map((item) => resolveStockSnapshot(item, productById.get(item.id)));
+  const rackets = racketIds.length
+    ? await db.collection("used_rackets").find(
+        { _id: { $in: racketIds }, ...racketVisibilityFilterFor(viewer) },
+        { projection: { price: 1, "marketing.isSale": 1, "marketing.salePrice": 1, quantity: 1, status: 1 } },
+      ).toArray()
+    : [];
+  const racketById = new Map(rackets.map((row) => [String(row._id), row]));
+  // 주문 생성과 동일하게 대여 중인 수량을 제외하되 라켓별 조회는 하지 않는다.
+  const rentals = rackets.length
+    ? await db.collection("rental_orders").aggregate([
+        { $match: { racketId: { $in: rackets.map((row) => row._id) }, status: { $in: ["paid", "out"] } } },
+        { $group: { _id: "$racketId", count: { $sum: 1 } } },
+      ]).toArray()
+    : [];
+  const reserved = new Map(rentals.map((row) => [String(row._id), Number(row.count)]));
+  const items = requestedItems.map((item) => {
+    if (item.kind === "racket") {
+      const racket = racketById.get(item.id);
+      const quantity = Number.isFinite(racket?.quantity)
+        ? Math.trunc(racket?.quantity)
+        : racket?.status === "available" ? 1 : 0;
+      const stock = isPublicRacketStatus(racket?.status)
+        ? Math.max(0, quantity - (reserved.get(item.id) ?? 0))
+        : 0;
+      return {
+        ...item, stock, pricing: priceSnapshot(racket, true),
+        status: !racket ? "unavailable" : stock ? "available" : "sold_out",
+      };
+    }
+    const product = productById.get(item.id);
+    return { ...resolveStockSnapshot(item, product), pricing: priceSnapshot(product) };
+  });
 
   return NextResponse.json(
     {

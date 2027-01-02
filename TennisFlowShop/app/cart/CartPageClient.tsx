@@ -3,10 +3,20 @@
 import CartOptionChangeOverlay from "@/app/cart/_components/CartOptionChangeOverlay";
 import WishlistSidebar from "@/app/cart/_components/WishlistSidebar";
 import { useAuthStore, type User } from "@/app/store/authStore";
-import { useCartStore, type CartItem } from "@/app/store/cartStore";
+import {
+  useCartStore,
+  validSnapshot,
+  validPricing,
+  checkSelectedSnapshot,
+  cartAmounts,
+  type priceChange,
+  type CartStockSnapshot,
+  type CartItem,
+} from "@/app/store/cartStore";
 import {
   createCartCheckoutSelection,
   getCartLineKey,
+  getCartSignature,
   saveCartCheckoutSelection,
 } from "@/app/store/cartCheckoutSelection";
 import { SemanticBadge as Badge } from "@/components/badges/SemanticBadge";
@@ -42,7 +52,7 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 
 // 통화 포맷 유틸 (일관성)
@@ -52,22 +62,20 @@ const formatKRW = (n: number) => n.toLocaleString("ko-KR");
 const getMaxStock = (stock?: number) =>
   typeof stock === "number" && Number.isFinite(stock) ? stock : Number.POSITIVE_INFINITY;
 
-type CartStockSnapshotStatus = "available" | "sold_out" | "option_missing" | "unavailable";
+type SnapshotResult = { items: CartStockSnapshot[]; request: number };
+type SnapshotKey = readonly [string, string, number, string, () => number] | null;
 
-type CartStockSnapshotRow = {
-  id: string;
-  selectedGauge?: string;
-  selectedColor?: string;
-  stock: number;
-  status: CartStockSnapshotStatus;
-};
-
-type CartStockSnapshotResponse = {
-  ok: boolean;
-  items: CartStockSnapshotRow[];
-};
-
-type CartStockSnapshotKey = readonly [url: string, body: string] | null;
+function changeMessage({ before, after }: NonNullable<ReturnType<typeof priceChange>>) {
+  if (before.price === after.price) {
+    return before.regularPrice !== after.regularPrice
+      ? `정가가 ${formatKRW(before.regularPrice)}원에서 ${formatKRW(after.regularPrice)}원으로 변경되었습니다. 판매가는 동일합니다.`
+      : "할인 정보가 변경되었습니다. 판매가는 동일합니다.";
+  }
+  const reason = before.salePrice
+    ? after.salePrice ? "할인 가격이 변경되었습니다." : "할인이 종료되었습니다."
+    : after.salePrice ? "새로운 할인이 적용되었습니다." : "상품 가격이 변경되었습니다.";
+  return `${reason} 단가 ${before.price < after.price ? "인상" : "인하"} · 이전 ${formatKRW(before.price)}원 → 현재 ${formatKRW(after.price)}원`;
+}
 
 type PendingDelete = {
   kind: "selected" | "single" | "bundle" | "all";
@@ -75,13 +83,15 @@ type PendingDelete = {
 };
 
 export default function CartPageClient() {
-  const { logout } = useAuthStore(); // 사용 여부와 관계없이 훅 순서 안정
+  const { user: authUser } = useAuthStore(); // 사용 여부와 관계없이 훅 순서 안정
   const {
     items: cartItems,
     addItem,
     removeItem,
     updateQuantity,
-    syncStockSnapshots,
+    revision,
+    changes,
+    beginSnapshot,
     clearCart,
   } = useCartStore();
 
@@ -151,24 +161,10 @@ export default function CartPageClient() {
   const selectedLineKeySet = useMemo(() => new Set(selectedLineKeys), [selectedLineKeys]);
   const hasSelectedItems = selectedCartItems.length > 0;
 
-  const subtotal = useMemo(
-    () => selectedCartItems.reduce((sum, item) => sum + item.price * item.quantity, 0),
+  const { subtotal, regularSubtotal, productDiscount } = useMemo(
+    () => cartAmounts(selectedCartItems),
     [selectedCartItems],
   );
-  const regularSubtotal = useMemo(
-    () =>
-      selectedCartItems.reduce((sum, item) => {
-        const regularPrice =
-          typeof item.regularPrice === "number" &&
-          Number.isFinite(item.regularPrice) &&
-          item.regularPrice > item.price
-            ? item.regularPrice
-            : item.price;
-        return sum + regularPrice * item.quantity;
-      }, 0),
-    [selectedCartItems],
-  );
-  const productDiscount = regularSubtotal - subtotal;
 
   const productIds = useMemo(
     () =>
@@ -180,146 +176,102 @@ export default function CartPageClient() {
     [cartItems],
   );
 
-  const shippingFeeIdsToResolve = useMemo(
-    () => Array.from(new Set(cartItems.map((it) => String(it.id)))),
-    [cartItems],
-  );
-
+  // 가격과 재고만 바뀔 때 배송비·장착비 조회를 다시 시작하지 않는다.
+  const idsKey = JSON.stringify([...new Set(cartItems.map((item) => String(item.id)))]);
+  const shippingFeeIdsToResolve = useMemo<string[]>(() => JSON.parse(idsKey), [idsKey]);
   const productIdsKey = useMemo(() => [...productIds].sort().join("|"), [productIds]);
 
-  // SWR 로직
-  const cartProductStockRequestItems = useMemo(
-    () =>
-      cartItems
-        .filter((item) => (item.kind ?? "product") === "product")
-        .map((item) => ({
-          id: String(item.id),
-          selectedGauge: item.selectedGauge,
-          selectedColor: item.selectedColor,
-        })),
-    [cartItems],
-  );
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => {
+    const persist = useCartStore.persist;
+    if (!persist) return;
+    const start = persist.onHydrate(() => setHydrated(false));
+    const finish = persist.onFinishHydration(() => setHydrated(true));
+    setHydrated(persist.hasHydrated());
+    return () => { start(); finish(); };
+  }, []);
 
-  const cartStockRequestBody = useMemo(
-    () =>
-      JSON.stringify({
-        items: cartProductStockRequestItems,
-      }),
-    [cartProductStockRequestItems],
-  );
+  const body = JSON.stringify({
+    items: cartItems.map(({ id, kind, selectedGauge, selectedColor }) => ({
+      id: String(id), kind, selectedGauge, selectedColor,
+    })),
+  });
+  const viewer = JSON.stringify([user?.id, authUser?.id, authUser?.role]);
+  const requestId = useRef(0);
+  const checkoutLock = useRef(false);
+  // 이전 방문의 SWR 캐시와 같은 행을 삭제 후 다시 담은 요청을 분리한다.
+  const [visit] = useState(() => () => requestId.current);
+  const scope = useRef("");
+  const currentScope = JSON.stringify([viewer, revision, hydrated]);
+  useLayoutEffect(() => {
+    scope.current = currentScope;
+    return () => { scope.current = ""; };
+  }, [currentScope]);
 
-  const cartStockSnapshotKey: CartStockSnapshotKey =
-    cartProductStockRequestItems.length > 0
-      ? ["/api/cart/stock-snapshot", cartStockRequestBody]
-      : null;
-
+  const key: SnapshotKey = hydrated && !loading && cartItems.length
+    ? ["/api/cart/stock-snapshot", body, revision, viewer, visit]
+    : null;
   const {
     data: cartStockSnapshot,
     error: cartStockSnapshotError,
-    isLoading: isCartStockLoading,
     isValidating: isCartStockValidating,
     mutate: mutateCartStockSnapshot,
-  } = useSWR<CartStockSnapshotResponse, Error, CartStockSnapshotKey>(
-    cartStockSnapshotKey,
-    async ([url, body]) => {
+  } = useSWR<SnapshotResult, Error, SnapshotKey>(
+    key,
+    async ([url, payload, version, owner]) => {
+      if (version !== useCartStore.getState().revision || owner !== viewer || scope.current !== currentScope)
+        throw new Error("장바구니가 변경되었습니다.");
+      const request = ++requestId.current;
+      const apply = beginSnapshot();
       const response = await fetch(url, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         cache: "no-store",
-        body,
-      });
+        body: payload,
+      }).catch(() => { throw new Error("네트워크 연결을 확인해주세요."); });
+      if (!response.ok) throw new Error("서버에서 가격과 재고를 확인하지 못했습니다.");
+      const json = await response.json().catch(() => null);
+      if (json?.ok !== true || !Array.isArray(json.items))
+        throw new Error("가격과 재고 응답이 올바르지 않습니다.");
 
-      if (!response.ok) {
-        throw new Error("cart stock snapshot request failed");
+      const rows = new Map<string, CartStockSnapshot>();
+      const duplicates = new Set<string>();
+      for (const row of json.items) {
+        if (typeof row?.id !== "string") continue;
+        const line = getCartLineKey(row);
+        if (rows.has(line)) duplicates.add(line);
+        rows.set(line, row);
       }
-
-      const json = (await response.json()) as CartStockSnapshotResponse;
-
-      if (!json?.ok || !Array.isArray(json.items)) {
-        throw new Error("invalid cart stock snapshot response");
-      }
-
-      return json;
+      duplicates.forEach((line) => rows.delete(line));
+      const items = [...rows.values()].filter(validSnapshot);
+      if (scope.current !== currentScope || !apply(items)) throw new Error("장바구니가 변경되었습니다.");
+      return { items, request };
     },
     {
       revalidateOnMount: true,
       revalidateOnFocus: true,
       revalidateOnReconnect: true,
-
-      // polling은 하지 않습니다.
       refreshInterval: 0,
-
-      // 동일 요청의 과도한 중복 방지
       dedupingInterval: 1000,
     },
   );
 
-  useEffect(() => {
-    if (!cartStockSnapshot?.items) {
-      return;
-    }
-
-    syncStockSnapshots(
-      cartStockSnapshot.items.map((item) => ({
-        id: item.id,
-        kind: "product" as const,
-        selectedGauge: item.selectedGauge,
-        selectedColor: item.selectedColor,
-        stock: item.stock,
-      })),
-    );
-  }, [cartStockSnapshot, syncStockSnapshots]);
-
   const cartStockSnapshotByLineKey = useMemo(
-    () =>
-      new Map<string, CartStockSnapshotRow>(
-        (cartStockSnapshot?.items ?? []).map((item) => [getCartLineKey(item), item] as const),
-      ),
+    () => new Map(cartStockSnapshot?.items.map((row) => [getCartLineKey(row), row])),
     [cartStockSnapshot],
   );
-
-  const hasProductStockLines = cartProductStockRequestItems.length > 0;
-
-  const isCartStockReady = !hasProductStockLines || Boolean(cartStockSnapshot);
-
-  const isCartStockRefreshPending =
-    hasProductStockLines && (isCartStockLoading || isCartStockValidating);
-
-  const hasCartStockError = hasProductStockLines && Boolean(cartStockSnapshotError);
-
-  const hasSelectedProductStockLines = useMemo(
-    () => selectedCartItems.some((item) => (item.kind ?? "product") === "product"),
-    [selectedCartItems],
-  );
-
-  const isSelectedCartStockReady = !hasSelectedProductStockLines || Boolean(cartStockSnapshot);
-
-  const isSelectedCartStockRefreshPending =
-    hasSelectedProductStockLines && (isCartStockLoading || isCartStockValidating);
-
-  const hasSelectedCartStockError = hasSelectedProductStockLines && Boolean(cartStockSnapshotError);
-
-  const hasSelectedStockIssue = useMemo(() => {
-    if (!cartStockSnapshot) {
-      return false;
-    }
-
-    return selectedCartItems.some((item) => {
-      if ((item.kind ?? "product") !== "product") {
-        return false;
-      }
-
-      const snapshot = cartStockSnapshotByLineKey.get(getCartLineKey(item));
-
-      if (!snapshot || snapshot.status !== "available") {
-        return true;
-      }
-
-      return snapshot.stock < item.quantity;
-    });
-  }, [cartStockSnapshot, cartStockSnapshotByLineKey, selectedCartItems]);
+  const hasCartStockError = Boolean(cartStockSnapshotError);
+  const isSelectedCartStockReady = !hasSelectedItems || Boolean(key && cartStockSnapshot);
+  const isSelectedCartStockRefreshPending = hasSelectedItems && isCartStockValidating;
+  const missingPrice = (item: CartItem) => !validPricing(cartStockSnapshotByLineKey.get(getCartLineKey(item)));
+  const hasSelectedCartStockError = hasSelectedItems &&
+    (hasCartStockError || Boolean(cartStockSnapshot && selectedCartItems.some(missingPrice)));
+  const hasSelectedStockIssue = selectedCartItems.some((item) => {
+    const row = cartStockSnapshotByLineKey.get(getCartLineKey(item));
+    return row && (row.status !== "available" || row.stock < item.quantity);
+  });
+  const pricesConfirmed = isSelectedCartStockReady && !hasSelectedCartStockError;
+  const pricePending = hasSelectedCartStockError ? "확인 필요" : "확인 중";
 
   const isShippingFeeReady = useMemo(() => {
     if (shippingFeeIdsToResolve.length === 0) return true;
@@ -337,7 +289,8 @@ export default function CartPageClient() {
     );
   }, [productIds, mountingFeeByProductId, mountableStringByProductId]);
 
-  const isCartPriceReady = isShippingFeeReady && isServiceMetaReady;
+  const feesReady = isShippingFeeReady && isServiceMetaReady;
+  const isCartPriceReady = feesReady && pricesConfirmed;
 
   const shippingFee = useMemo(() => {
     if (!isShippingFeeReady) return 0;
@@ -677,6 +630,7 @@ export default function CartPageClient() {
   const priceSummaryRows = useMemo<PriceSummaryRow[]>(() => {
     const rows: PriceSummaryRow[] = [];
 
+    if (!pricesConfirmed) return [{ id: "subtotal", label: "선택 상품 금액", value: pricePending }];
     if (productDiscount > 0) {
       rows.push(
         {
@@ -737,6 +691,8 @@ export default function CartPageClient() {
   }, [
     hasSelectedItems,
     isCartPriceReady,
+    pricesConfirmed,
+    pricePending,
     productDiscount,
     regularSubtotal,
     serviceFee,
@@ -874,103 +830,29 @@ export default function CartPageClient() {
     setCleanupRemoveLineKeys([]);
   };
 
-  const validateLatestStockBeforeCheckout = async () => {
-    const cartProductItems = selectedCartItems.filter(
-      (item) => (item.kind ?? "product") === "product",
-    );
-
-    if (cartProductItems.length === 0) {
-      return true;
-    }
-
-    setIsCheckingCheckoutStock(true);
-
-    try {
-      /*
-       * SWR 캐시를 단순히 읽지 않고
-       * 서버에 다시 요청합니다.
-       */
-      const latest = await mutateCartStockSnapshot();
-
-      if (!latest?.ok || !Array.isArray(latest.items)) {
-        showErrorToast("최신 재고 정보를 확인하지 못했어요. 잠시 후 다시 시도해주세요.");
-        return false;
-      }
-
-      /*
-       * 결제 직전 받은 최신값도
-       * 장바구니 상태에 즉시 반영합니다.
-       */
-      syncStockSnapshots(
-        latest.items.map((item) => ({
-          id: item.id,
-          kind: "product" as const,
-          selectedGauge: item.selectedGauge,
-          selectedColor: item.selectedColor,
-          stock: item.stock,
-        })),
-      );
-
-      const latestByLineKey = new Map<string, CartStockSnapshotRow>(
-        latest.items.map((item) => [getCartLineKey(item), item] as const),
-      );
-
-      for (const item of cartProductItems) {
-        const snapshot = latestByLineKey.get(getCartLineKey(item));
-
-        if (!snapshot || snapshot.status === "unavailable") {
-          showErrorToast(
-            `${item.name} 상품을 현재 구매할 수 없습니다. 상품 상태를 다시 확인해주세요.`,
-          );
-
-          return false;
-        }
-
-        if (snapshot.status === "option_missing") {
-          showErrorToast(
-            `${item.name}의 선택 옵션이 변경되었습니다. 장바구니에서 옵션을 다시 선택해주세요.`,
-          );
-
-          return false;
-        }
-
-        if (snapshot.status === "sold_out" || snapshot.stock <= 0) {
-          showErrorToast(`${item.name}의 선택 옵션이 품절되었습니다.`);
-
-          return false;
-        }
-
-        if (item.quantity > snapshot.stock) {
-          showErrorToast(
-            `${item.name}의 재고가 ${snapshot.stock}개로 변경되었습니다. 수량을 다시 확인해주세요.`,
-          );
-
-          return false;
-        }
-      }
-
-      return true;
-    } catch {
-      showErrorToast("재고 확인 중 문제가 발생했어요. 잠시 후 다시 시도해주세요.");
-
-      return false;
-    } finally {
-      setIsCheckingCheckoutStock(false);
-    }
-  };
+  const intent = useMemo(
+    () => ({ selectedLineKeys, checkoutHref, shippingFee, serviceFee }),
+    [selectedLineKeys, checkoutHref, shippingFee, serviceFee],
+  );
+  const checkoutContext = useRef<typeof intent | null>(null);
+  useLayoutEffect(() => {
+    checkoutContext.current = !blockServiceCheckout && feesReady && !loading ? intent : null;
+    return () => { checkoutContext.current = null; };
+  }, [intent, blockServiceCheckout, feesReady, loading]);
 
   const handleCheckoutClick = async () => {
+    if (checkoutLock.current || loading || !hydrated) return;
     if (!hasSelectedItems) {
       showErrorToast("주문할 상품을 선택해주세요.");
       return;
     }
-    if (!isSelectedCartStockReady || isSelectedCartStockRefreshPending) {
-      showErrorToast("최신 재고를 확인 중입니다. 잠시 후 다시 시도해주세요.");
+    if ((!isSelectedCartStockReady && !hasSelectedCartStockError) || isSelectedCartStockRefreshPending) {
+      showErrorToast("최신 가격과 재고를 확인 중입니다. 잠시 후 다시 시도해주세요.");
       return;
     }
 
     if (hasSelectedCartStockError) {
-      showErrorToast("최신 재고를 확인하지 못했어요. 다시 확인해주세요.");
+      showErrorToast("최신 가격과 재고를 확인하지 못했어요. 다시 확인해주세요.");
       return;
     }
 
@@ -987,19 +869,56 @@ export default function CartPageClient() {
       return;
     }
 
-    const isValid = await validateLatestStockBeforeCheckout();
+    checkoutLock.current = true;
+    setIsCheckingCheckoutStock(true);
+    let moving = false;
+    try {
+      // SWR은 재검증 실패 시 이전 data를 반환할 수 있어 이번 요청 번호도 확인한다.
+      const expected = requestId.current + 1;
+      const latest = await mutateCartStockSnapshot();
+      const state = useCartStore.getState();
+      if (scope.current !== currentScope || state.revision !== revision ||
+          checkoutContext.current !== intent) return;
+      if (latest?.request !== expected || requestId.current !== expected) {
+        showErrorToast("최신 가격과 재고를 확인하지 못했습니다. 다시 확인해주세요.");
+        return;
+      }
+      const selected = state.items.filter((item) => selectedLineKeySet.has(getCartLineKey(item)));
+      if (getCartSignature(selected) !== getCartSignature(selectedCartItems)) return;
+      const issue = checkSelectedSnapshot(selectedCartItems, latest.items);
+      if (issue) {
+        showErrorToast(issue);
+        return;
+      }
 
-    if (!isValid) {
-      return;
+      // 주문서는 선택 키와 별도로 cart-storage에서 실제 단가를 복원한다.
+      const saved: CartItem[] = JSON.parse(localStorage.getItem("cart-storage") ?? "null")?.state?.items;
+      if (!Array.isArray(saved) || getCartSignature(saved) !== getCartSignature(state.items) ||
+          selected.some((item) => {
+            const stored = saved.find((entry) => getCartLineKey(entry) === getCartLineKey(item));
+            return !stored || stored.price !== item.price || stored.regularPrice !== item.regularPrice ||
+              stored.salePrice !== item.salePrice;
+          })) {
+        showErrorToast("저장된 장바구니가 다릅니다. 새로고침 후 다시 확인해주세요.");
+        return;
+      }
+      const selection = createCartCheckoutSelection(state.items, selected);
+      if (!selection) return;
+      saveCartCheckoutSelection(sessionStorage, selection);
+      window.location.href = checkoutHref;
+      moving = true;
+    } catch {
+      showErrorToast("장바구니를 확인하지 못했습니다. 다시 시도해주세요.");
+    } finally {
+      if (!moving) {
+        checkoutLock.current = false;
+        setIsCheckingCheckoutStock(false);
+      }
     }
-
-    const selection = createCartCheckoutSelection(cartItems, selectedCartItems);
-    if (!selection) return;
-
-    saveCartCheckoutSelection(sessionStorage, selection);
-
-    window.location.href = checkoutHref;
   };
+
+  if (!loading && !useCartStore.persist) return <p role="alert">브라우저 저장소 사용을 허용한 후 새로고침해주세요.</p>;
+  if (!hydrated) return <p role="status">장바구니를 불러오는 중입니다.</p>;
 
   return (
     <div className="min-h-full bg-background">
@@ -1129,6 +1048,19 @@ export default function CartPageClient() {
             : "max-w-[1240px] pt-6 pb-12 bp-sm:pt-8 bp-sm:pb-16 bp-md:py-8"
         }
       >
+        <div role="status" aria-live="polite" className="text-ui-body-sm">
+          {changes.size > 0 && !hasCartStockError && (
+            <p>상품 {changes.size}개의 가격 정보가 변경되었습니다. 각 상품의 단가와 주문 금액을 확인해주세요.</p>
+          )}
+          {isCartStockValidating && <p>최신 가격과 재고를 확인 중입니다.</p>}
+        </div>
+        {(hasCartStockError || (cartStockSnapshot && cartItems.some(missingPrice))) && (
+          <div className="my-2 flex flex-wrap items-center gap-2 text-ui-body-sm">
+            <span role="alert">{cartStockSnapshotError?.message ?? "일부 상품의 가격 또는 판매 상태를 확인할 수 없습니다."}</span>
+            <Button type="button" size="sm" disabled={isCartStockValidating || isCheckingCheckoutStock}
+              onClick={() => void mutateCartStockSnapshot()}>가격과 재고 다시 확인</Button>
+          </div>
+        )}
         {cartItems.length > 0 ? (
           <div className="grid grid-cols-1 gap-5 bp-lg:grid-cols-[minmax(0,1fr)_360px] bp-xl:grid-cols-[minmax(0,1fr)_380px] bp-xl:gap-6">
             {/* 목록 */}
@@ -1184,18 +1116,14 @@ export default function CartPageClient() {
 
                     const canDec = item.quantity > 1 && maxStock > 0;
 
-                    const lineStockSnapshot = isRacket
-                      ? undefined
-                      : cartStockSnapshotByLineKey.get(lineKey);
-
-                    const isLineStockLoading =
-                      !isRacket && !lineStockSnapshot && !hasCartStockError;
-
-                    const isLineStockError = !isRacket && hasCartStockError;
-
-                    const isLineUnavailable =
-                      !isRacket &&
-                      Boolean(lineStockSnapshot && lineStockSnapshot.status !== "available");
+                    const lineStockSnapshot = cartStockSnapshotByLineKey.get(lineKey);
+                    const isLineStockLoading = !cartStockSnapshot && !hasCartStockError;
+                    const isLineStockError = hasCartStockError || (!isLineStockLoading && !lineStockSnapshot);
+                    const isLineUnavailable = Boolean(lineStockSnapshot && lineStockSnapshot.status !== "available");
+                    const confirmed = !hasCartStockError && validPricing(lineStockSnapshot);
+                    const change = changes.get(lineKey);
+                    const priceLabel = isLineStockLoading ? "확인 중" :
+                      lineStockSnapshot?.status === "unavailable" ? "구매 불가" : "가격 확인 실패";
 
                     const hasInsufficientStock =
                       Number.isFinite(maxStock) && item.quantity > maxStock;
@@ -1339,10 +1267,10 @@ export default function CartPageClient() {
                               </Link>
                               <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-ui-body-sm">
                                 <span className="text-muted-foreground">
-                                  {hasDiscount ? "할인가" : "판매가"}
+                                  {confirmed && hasDiscount ? "할인가" : "판매가"}
                                 </span>
                                 <span className="whitespace-nowrap tabular-nums font-ui-medium text-foreground">
-                                  {formatKRW(item.price)}원
+                                  {confirmed ? `${formatKRW(item.price)}원` : priceLabel}
                                 </span>
                               </div>
                               {shouldShowItemServiceFee && (
@@ -1354,7 +1282,12 @@ export default function CartPageClient() {
                                   / 개
                                 </div>
                               )}
-                              {hasDiscount && (
+                              {confirmed && change && (
+                                <p className="mt-1 break-words text-ui-label text-foreground">
+                                  {changeMessage(change)}
+                                </p>
+                              )}
+                              {confirmed && hasDiscount && (
                                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-label tabular-nums">
                                   <span className="text-muted-foreground">
                                     정가{" "}
@@ -1587,7 +1520,7 @@ export default function CartPageClient() {
                               <div className="whitespace-nowrap text-left bp-sm:text-right">
                                 <div className="text-ui-label text-muted-foreground">합계</div>
                                 <div className="whitespace-nowrap tabular-nums text-ui-card-title-lg font-ui-medium text-foreground">
-                                  {formatKRW(itemLineTotal)}원
+                                  {confirmed ? `${formatKRW(itemLineTotal)}원` : priceLabel}
                                 </div>
                                 {itemServiceFeeTotal > 0 && (
                                   <div className="mt-0.5 text-ui-micro text-muted-foreground">
@@ -1657,7 +1590,7 @@ export default function CartPageClient() {
                       <div className="flex items-end justify-between gap-3 border-b border-surface-inverse-foreground/15 pb-3">
                         <p className="text-ui-label text-surface-inverse-muted">결제예정금액</p>
                         <p className="text-ui-card-title-lg font-ui-medium tabular-nums text-surface-inverse-foreground">
-                          {!isCartPriceReady ? "계산 중" : `${formatKRW(total)}원`}
+                          {!isCartPriceReady ? pricePending : `${formatKRW(total)}원`}
                         </p>
                       </div>
                       {blockServiceCheckout ? (
@@ -1742,7 +1675,7 @@ export default function CartPageClient() {
                           <Loader2 className="h-5 w-5 animate-spin" />
                           로그인 확인 중...
                         </Button>
-                      ) : !isCartPriceReady ? (
+                      ) : !feesReady ? (
                         <Button
                           variant="inverse"
                           size="tall"
@@ -1763,28 +1696,8 @@ export default function CartPageClient() {
                             </div>
                           )}
                           <p className="text-ui-label text-surface-inverse-muted">
-                            장바구니 진입 시 최신 재고를 확인하며 주문 직전에 한 번 더 검증합니다.
+                            장바구니 진입 시 최신 가격과 재고를 확인하며 주문 직전에 한 번 더 검증합니다.
                           </p>
-
-                          {hasCartStockError && (
-                            <div className="space-y-2 rounded-control border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-label text-surface-inverse-foreground">
-                              <p>최신 재고를 확인하지 못했습니다.</p>
-
-                              <Button
-                                type="button"
-                                variant="inverse"
-                                size="sm"
-                                className="w-full"
-                                disabled={isCartStockValidating}
-                                onClick={() => void mutateCartStockSnapshot()}
-                              >
-                                {isCartStockValidating && (
-                                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                                )}
-                                재고 다시 확인
-                              </Button>
-                            </div>
-                          )}
 
                           {hasSelectedStockIssue && (
                             <p className="rounded-control border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-label leading-relaxed text-surface-inverse-foreground">
@@ -1819,9 +1732,9 @@ export default function CartPageClient() {
                                 {isCheckingCheckoutStock
                                   ? "재고 확인 중"
                                   : isSelectedCartStockRefreshPending || !isSelectedCartStockReady
-                                    ? "최신 재고 확인 중"
+                                    ? "최신 가격과 재고 확인 중"
                                     : hasSelectedCartStockError
-                                      ? "재고 다시 확인 필요"
+                                      ? "가격·재고 확인 필요"
                                       : hasSelectedStockIssue
                                         ? "재고/수량 확인 필요"
                                         : !hasSelectedItems
@@ -1864,30 +1777,8 @@ export default function CartPageClient() {
                         </div>
                       )}
                       <p className="text-ui-label text-muted-foreground">
-                        장바구니 진입 시 최신 재고를 확인하며 주문 직전에 한 번 더 검증합니다.
+                        장바구니 진입 시 최신 가격과 재고를 확인하며 주문 직전에 한 번 더 검증합니다.
                       </p>
-
-                      {hasCartStockError && (
-                        <div className="space-y-2 rounded-control border border-destructive/30 bg-destructive/5 px-3 py-2">
-                          <p className="text-ui-label text-destructive">
-                            최신 재고를 확인하지 못했습니다.
-                          </p>
-
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="w-full"
-                            disabled={isCartStockValidating}
-                            onClick={() => void mutateCartStockSnapshot()}
-                          >
-                            {isCartStockValidating && (
-                              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                            )}
-                            재고 다시 확인
-                          </Button>
-                        </div>
-                      )}
 
                       {hasSelectedStockIssue && (
                         <p className="rounded-control border border-destructive/30 bg-destructive/5 px-3 py-2 text-ui-label leading-relaxed text-destructive">
@@ -1951,7 +1842,7 @@ export default function CartPageClient() {
                 선택 {selectedCartItems.length}개 · 주문 예상 금액
               </p>
               <p className="truncate text-ui-card-title-lg font-ui-medium tabular-nums text-foreground">
-                {!isCartPriceReady ? "계산 중" : `${formatKRW(total)}원`}
+                {!isCartPriceReady ? pricePending : `${formatKRW(total)}원`}
               </p>
             </div>
             <Button
@@ -1975,9 +1866,9 @@ export default function CartPageClient() {
                 {isCheckingCheckoutStock
                   ? "재고 확인 중"
                   : isSelectedCartStockRefreshPending || !isSelectedCartStockReady
-                    ? "최신 재고 확인 중"
+                    ? "최신 가격과 재고 확인 중"
                     : hasSelectedCartStockError
-                      ? "재고 다시 확인 필요"
+                      ? "가격·재고 확인 필요"
                       : hasSelectedStockIssue
                         ? "재고/수량 확인 필요"
                         : loading
