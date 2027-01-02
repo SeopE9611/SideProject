@@ -10,7 +10,7 @@ import {
 import { requestNicePayWithRootScrollGuard } from "@/lib/payments/nice/client-scroll-lock";
 import { saveCheckoutRecoveryContext } from "@/app/store/checkoutRecoveryContext";
 import { CreditCard, Loader2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 declare global {
   interface Window {
@@ -43,6 +43,8 @@ type NicePrepareResponse = {
 
 export default function NiceCheckoutButton({
   disabled,
+  verifyQuote,
+  releaseQuote,
   payload,
   payableAmount,
   checkoutHref,
@@ -53,6 +55,8 @@ export default function NiceCheckoutButton({
   loadingLabel = "결제 요청 중...",
 }: {
   disabled: boolean;
+  verifyQuote: () => Promise<boolean>;
+  releaseQuote: () => void;
   payload: Record<string, unknown>;
   payableAmount: number;
   checkoutHref: string;
@@ -130,8 +134,9 @@ export default function NiceCheckoutButton({
     [disabled, loading, scriptReady, scriptError],
   );
 
+  const locked = useRef(false);
   const handleClick = async () => {
-    if (isDisabled) return;
+    if (isDisabled || locked.current || !(payableAmount > 0)) return;
 
     setInlineError(null);
 
@@ -145,9 +150,15 @@ export default function NiceCheckoutButton({
       return;
     }
 
-    setLoading(true);
-
+    locked.current = true;
+    let verified = false;
     try {
+      verified = await verifyQuote();
+      if (!verified) {
+        locked.current = false;
+        return;
+      }
+      setLoading(true);
       saveCheckoutRecoveryContext(sessionStorage, checkoutHref);
       const prepRes = await fetch("/api/payments/nice/prepare", {
         method: "POST",
@@ -208,11 +219,15 @@ export default function NiceCheckoutButton({
             errorResult?.errorMsg || errorResult?.message || "결제가 취소되었거나 실패했습니다.",
           );
           setInlineError(msg);
+          locked.current = false;
+          releaseQuote();
           setLoading(false);
           onSuccessNavigationAbort?.();
         },
       });
     } catch (error: unknown) {
+      locked.current = false;
+      if (verified) releaseQuote();
       setInlineError(error instanceof Error ? error.message : "카드/간편결제 요청에 실패했습니다.");
       setLoading(false);
     }

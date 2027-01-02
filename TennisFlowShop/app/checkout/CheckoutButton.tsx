@@ -5,7 +5,6 @@ import type { StringingApplicationInput } from "@/app/features/stringing-applica
 import type { User } from "@/app/store/authStore";
 import { CartItem } from "@/app/store/cartStore";
 import { Button } from "@/components/ui/button";
-import { getMyInfo } from "@/lib/auth.client";
 import {
   hasStringingServiceInCheckout,
   STRINGING_APPLICATION_REQUIRED_CLIENT_MESSAGE,
@@ -14,7 +13,7 @@ import {
 import { showErrorToast } from "@/lib/toast";
 import { Check, CreditCard, Loader2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 // 제출 직전 최종 유효성 가드
 type Bank = "kakao" | "shinhan" | "kookmin" | "woori";
@@ -106,7 +105,9 @@ export default function CheckoutButton({
   serviceFee = 0,
   pointsToUse = 0,
   stringingApplicationInput,
-  onSubmittingChange,
+  user,
+  verifyQuote,
+  releaseQuote,
   onBeforeSuccessNavigation,
   onSuccessNavigationAbort,
   buttonId,
@@ -135,7 +136,9 @@ export default function CheckoutButton({
   serviceFee?: number;
   pointsToUse?: number;
   stringingApplicationInput?: StringingApplicationInput;
-  onSubmittingChange?: (submitting: boolean) => void;
+  user: User | null;
+  verifyQuote: () => Promise<boolean>;
+  releaseQuote: () => void;
   onBeforeSuccessNavigation?: () => void;
   onSuccessNavigationAbort?: () => void;
   buttonId?: string;
@@ -143,21 +146,8 @@ export default function CheckoutButton({
   loadingLabel?: string;
 }) {
   const router = useRouter();
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false); // 동시 클릭 락 ref
-
-  useEffect(() => {
-    getMyInfo({ quiet: true })
-      .then(({ user }) => setUser(user))
-      .catch(() => setUser(null))
-      .finally(() => setLoading(false));
-  }, []);
-
-  useEffect(() => {
-    onSubmittingChange?.(isSubmitting);
-  }, [isSubmitting, onSubmittingChange]);
 
   const handleSubmit = async () => {
     if (disabled) {
@@ -197,6 +187,7 @@ export default function CheckoutButton({
     // 동시 클릭 즉시 차단 (상태 업데이트 지연에도 안전)
     if (submittingRef.current) return;
     let success = false;
+    let verified = false;
 
     try {
       // 제출 직전 최종 검증 + 정규화
@@ -234,9 +225,7 @@ export default function CheckoutButton({
       }
 
       // 게스트 주문: 이메일 필수
-      // - 이 컴포넌트 내부 user 로딩이 아직 끝나지 않았을 수 있으니,
-      //   loading이 true면(미확정) "필수" 강제는 하지 않고, 입력 시 형식만 체크
-      if (!loading && !user) {
+      if (!user) {
         if (!emailTrim) {
           focusFirst(["recipient-email"]);
           showErrorToast("비회원 주문은 이메일이 필요합니다.");
@@ -327,6 +316,8 @@ export default function CheckoutButton({
 
       // 모든 검증 통과 후에만 lock + 로딩 ON
       submittingRef.current = true;
+      verified = await verifyQuote();
+      if (!verified) return;
       setIsSubmitting(true);
 
       const shippingInfo = {
@@ -472,6 +463,7 @@ export default function CheckoutButton({
     } finally {
       // 실패한 경우에만 락/로딩 해제 (성공 시엔 페이지 이동 중 유지)
       if (!success) {
+        if (verified) releaseQuote();
         submittingRef.current = false;
         setIsSubmitting(false);
       }
