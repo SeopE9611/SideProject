@@ -320,7 +320,7 @@ export default function SearchPreview({
                   {item.image && /^(?:https?:\/\/|\/(?!\/))/i.test(item.image) ? (
                     <img
                       src={item.image}
-                      alt={item.name}
+                      alt=""
                       className={
                         isChrome
                           ? "h-14 w-14 shrink-0 rounded-xl object-cover"
