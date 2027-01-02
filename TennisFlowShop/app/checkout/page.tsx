@@ -2,12 +2,13 @@
 
 import { PaymentActionPanel } from "@/components/payments/PaymentActionPanel";
 import CheckoutButton from "@/app/checkout/CheckoutButton";
+import CheckoutQuote, { type QuoteView } from "@/app/checkout/_components/CheckoutQuote";
+import { quotedItems, type QuoteRequest } from "@/lib/checkout-preview";
 import NiceCheckoutButton from "@/app/checkout/NiceCheckoutButton";
 import CheckoutStringingRuntimeBridge from "@/app/checkout/_components/CheckoutStringingRuntimeBridge";
 import type { StringingApplicationInput } from "@/app/features/stringing-applications/api/submit-core";
 import type useCheckoutStringingServiceAdapter from "@/app/features/stringing-applications/hooks/useCheckoutStringingServiceAdapter";
 import {
-  applyPackageToServiceFee,
   resolvePackageUsage,
   type PackageUsageResult,
 } from "@/app/features/stringing-applications/lib/package-pricing";
@@ -59,7 +60,6 @@ import {
 import { isMountableStringByFee } from "@/lib/orders/string-mounting-policy";
 import { ENABLE_STRING_STANDALONE_ORDER } from "@/lib/orders/string-standalone-policy";
 import { isNicePaymentsEnabled } from "@/lib/payments/provider-flags";
-import { calcOrderShippingFeeWithBundlePolicy, normalizeItemShippingFee } from "@/lib/shipping-fee";
 import { showErrorToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -147,19 +147,6 @@ type CheckoutPrefillUser = User & {
   addressDetail?: string | null;
 };
 type CheckoutStringingServiceAdapter = ReturnType<typeof useCheckoutStringingServiceAdapter>;
-
-const resolveCheckoutPackageUsage = (
-  withStringService: boolean,
-  checkoutStringingAdapter?: CheckoutStringingServiceAdapter,
-): PackageUsageResult | null => {
-  if (!withStringService || !checkoutStringingAdapter) return null;
-  return resolvePackageUsage({
-    hasPackage: !!checkoutStringingAdapter.packagePreview?.has,
-    packageRemaining: checkoutStringingAdapter.packageRemaining,
-    requiredPassCount: checkoutStringingAdapter.requiredPassCount,
-    packageOptOut: !!checkoutStringingAdapter.formData.packageOptOut,
-  });
-};
 
 function CheckoutPointsAutoAdjust({
   user,
@@ -339,12 +326,12 @@ function FinalPaymentConfirmCard({
       <PriceSummary rows={priceSummaryRows} />
       {withStringService && (
         <p className="border-l-2 border-border bg-muted/20 px-3 py-2 text-ui-label text-muted-foreground">
-          {paymentMethod === "bank-transfer"
+          {payableTotalPrice === 0 ? "추가 입금 없이 주문과 교체서비스 신청이 접수됩니다." : paymentMethod === "bank-transfer"
             ? "주문을 접수하면 교체서비스 신청 정보도 함께 저장됩니다. 입금 확인 후 상품 준비와 장착 작업이 진행됩니다."
             : "결제가 완료되면 상품 주문과 교체서비스 신청이 함께 접수됩니다."}
         </p>
       )}
-      {paymentMethod === "bank-transfer" && (
+      {paymentMethod === "bank-transfer" && payableTotalPrice > 0 && (
         <div className="space-y-2 border-l-2 border-border bg-muted/20 px-3 py-2 text-ui-label text-foreground">
           <p className="text-muted-foreground">
             입금 계좌:{" "}
@@ -405,8 +392,9 @@ export default function CheckoutPage() {
   const [mountableStringByProductId, setMountableStringByProductId] = useState<
     Record<string, boolean>
   >({});
-  const [shippingFeeByProductId, setShippingFeeByProductId] = useState<Record<string, number>>({});
-  const [mountingFeeLoading, setMountingFeeLoading] = useState(false);
+  const [miniKey, setMiniKey] = useState("");
+  const [miniError, setMiniError] = useState(false);
+  const [miniRetry, setMiniRetry] = useState(0);
 
   // 2) 기존 상태
   const [withStringService, setWithStringService] = useState(false);
@@ -561,7 +549,7 @@ export default function CheckoutPage() {
   }, [cartItems, isCartSelectionSource, selectedLineKeys]);
 
   // 장바구니 결제 vs 즉시 구매 모드 분기
-  const orderItems: CartItem[] =
+  const storedItems: CartItem[] =
     mode === "buynow"
       ? pdpBundleItems.length > 0
         ? pdpBundleItems
@@ -571,6 +559,7 @@ export default function CheckoutPage() {
       : isCartSelectionSource
         ? selectedCartItems
         : [];
+  const orderItems = storedItems;
   const orderItemsKey = orderItems
     .map(
       (it) =>
@@ -686,156 +675,70 @@ export default function CheckoutPage() {
     let cancelled = false;
 
     async function loadMountingFees() {
-      const allItemIds = Array.from(new Set(orderItems.map((it) => String(it.id))));
-      const serviceTargetIds = new Set(
-        orderItems.filter(isServiceFeeTarget).map((it) => String(it.id)),
-      );
+      setMiniError(false);
+      setMiniKey("");
+      const allItemIds = Array.from(new Set(orderItems.filter(isServiceFeeTarget).map((it) => String(it.id))));
 
       if (allItemIds.length === 0) {
-        setMountingFeeLoading(false);
         setMountingFeeByProductId({});
         setMountableStringByProductId({});
-        setShippingFeeByProductId({});
+        setMiniKey(orderItemsKey);
         return;
       }
 
-      // 서비스 ON일 때만 장착비 로딩 상태를 노출
-      setMountingFeeLoading(withStringService);
 
-      const entries = await Promise.all(
+      const results = await Promise.all(
         allItemIds.map(async (id) => {
           try {
             const res = await fetch(`/api/products/${id}/mini`);
             const json = await res.json();
-            const rawMounting = json?.ok ? Number(json.mountingFee ?? 0) : 0;
+            if (!res.ok || !json?.ok) throw new Error("상품 정보 조회 실패");
+            const rawMounting = Number(json.mountingFee ?? 0);
             const mf = Number.isFinite(rawMounting) && rawMounting > 0 ? rawMounting : 0;
-            const sf = normalizeItemShippingFee(json?.shippingFee);
             return [
               id,
               {
                 mountingFee: mf,
-                shippingFee: sf,
                 isMountableString: json?.isMountableString === true,
               },
             ] as const;
           } catch {
-            return [id, { mountingFee: 0, shippingFee: 3000, isMountableString: false }] as const;
+            return null;
           }
         }),
       );
 
       if (cancelled) return;
+      const entries = results.filter((entry) => entry !== null);
+      if (entries.length !== results.length) {
+        setMiniError(true);
+        return;
+      }
+      setMiniKey(orderItemsKey);
       setMountingFeeByProductId(
         Object.fromEntries(
-          entries.map(([id, fee]) => [id, serviceTargetIds.has(id) ? fee.mountingFee : 0]),
+          entries.map(([id, fee]) => [id, fee.mountingFee]),
         ),
       );
       setMountableStringByProductId(
         Object.fromEntries(
           entries.map(([id, fee]) => [
             id,
-            serviceTargetIds.has(id) && fee.isMountableString === true,
+            fee.isMountableString,
           ]),
         ),
       );
-      setShippingFeeByProductId(
-        Object.fromEntries(entries.map(([id, fee]) => [id, fee.shippingFee])),
-      );
-      setMountingFeeLoading(false);
     }
 
     loadMountingFees();
     return () => {
       cancelled = true;
     };
-  }, [orderItemsKey, withStringService]);
-
-  // 상품 금액 합계
-  const subtotal = orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const regularSubtotal = orderItems.reduce((sum, item) => {
-    const regularPrice =
-      typeof item.regularPrice === "number" &&
-      Number.isFinite(item.regularPrice) &&
-      item.regularPrice > item.price
-        ? item.regularPrice
-        : item.price;
-    return sum + regularPrice * item.quantity;
-  }, 0);
+  }, [orderItemsKey, miniRetry]);
 
   const [deliveryMethod, setDeliveryMethod] = useState<"택배수령" | "방문수령">("택배수령");
 
-  // 교체 서비스 공임(serviceFee) 계산
-  // let serviceFee = 0;
-
-  // - 교체 서비스 플래그가 켜져 있고
-  // - buy-now 모드이며
-  // - PDP에서 공임이 숫자로 넘어온 경우에만 사용
-  // if (withStringService && mode === 'buynow' && Number.isFinite(pdpMountingFee)) {
-  // const racketQty = orderItems.find((it) => it.kind === 'racket')?.quantity;
-  // const qty = typeof racketQty === 'number' ? racketQty : orderItems[0]?.quantity ?? 1;
-  // serviceFee = pdpMountingFee * qty;
-  // }
-
-  // 장착 서비스 ON 시, mini API 로딩이 끝났는지(= mountingFee가 확정됐는지) 확인
-  // - 이 플래그가 false인 동안에는 "구성 에러"를 띄우지 않고, 주문 버튼도 잠깐 막아 깜박임/오판/빠른 클릭 리스크를 제거한다.
-  const mountingFeeIdsToResolve = useMemo(() => {
-    if (!withStringService) return [];
-    return Array.from(new Set(orderItems.filter(isServiceFeeTarget).map((it) => String(it.id))));
-  }, [orderItemsKey, withStringService]);
-
-  const shippingFeeIdsToResolve = useMemo(
-    () => Array.from(new Set(orderItems.map((it) => String(it.id)))),
-    [orderItemsKey],
-  );
-
-  const isShippingFeeReady = useMemo(() => {
-    if (shippingFeeIdsToResolve.length === 0) return true;
-    return shippingFeeIdsToResolve.every((id) =>
-      Object.prototype.hasOwnProperty.call(shippingFeeByProductId, id),
-    );
-  }, [shippingFeeIdsToResolve, shippingFeeByProductId]);
-
-  const isMountingFeeReady = useMemo(() => {
-    if (!withStringService) return true;
-    if (mountingFeeLoading) return false;
-    // mini 호출이 끝나면 각 id에 대해 0이든 양수든 값이 "세팅"되므로 hasOwnProperty로 판단한다.
-    return mountingFeeIdsToResolve.every((id) =>
-      Object.prototype.hasOwnProperty.call(mountingFeeByProductId, id),
-    );
-  }, [withStringService, mountingFeeLoading, mountingFeeIdsToResolve, mountingFeeByProductId]);
-
-  // 배송비
-  const shippingFee = useMemo(() => {
-    if (!isShippingFeeReady) return 0;
-    return calcOrderShippingFeeWithBundlePolicy({
-      items: orderItems.map((item) => ({
-        kind: item.kind ?? "product",
-        shippingFee: shippingFeeByProductId[String(item.id)],
-        mountingFee: mountingFeeByProductId[String(item.id)] ?? 0,
-        isMountableString: mountableStringByProductId[String(item.id)] === true,
-      })),
-      isVisitPickup: deliveryMethod === "방문수령",
-      withStringService,
-    });
-  }, [
-    orderItems,
-    shippingFeeByProductId,
-    mountingFeeByProductId,
-    mountableStringByProductId,
-    deliveryMethod,
-    isShippingFeeReady,
-    withStringService,
-  ]);
-
-  // serviceFee 계산을 “URL”이 아니라 “mountingFeeByProductId” 기반으로
-  const baseServiceFee = withStringService
-    ? orderItems.reduce((sum, it) => {
-        if (!isServiceFeeTarget(it)) return sum;
-
-        const mf = mountingFeeByProductId[String(it.id)] ?? 0;
-        return sum + mf * it.quantity;
-      }, 0)
-    : 0;
+  const isMountingFeeReady = !miniError && miniKey === orderItemsKey;
 
   const bundleRacketId = useMemo(() => {
     if (!isBundleCheckout) return null;
@@ -992,19 +895,9 @@ export default function CheckoutPage() {
   };
 
   const [saveAddress, setSaveAddress] = useState(false);
-  const { logout } = useAuthStore();
+  const { user: authUser } = useAuthStore();
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-
-  // 포인트(적립금) 상태
-  // - balance: 원장 기준 총 잔액(캐시)
-  // - debt: 회수해야 하지만 이미 사용되어 "부족했던" 금액(채무)
-  // - available: 실제로 지금 결제에 사용할 수 있는 포인트 = max(0, balance - debt)
-  // 3차 보완: 조회 실패/미도착을 실제 0포인트로 오해하지 않도록 null 가능 상태로 관리한다.
-  const [pointsBalance, setPointsBalance] = useState<number | null>(null);
-  const [pointsDebt, setPointsDebt] = useState<number | null>(null);
-  const [pointsAvailable, setPointsAvailable] = useState<number | null>(null);
-  const [pointsFetchError, setPointsFetchError] = useState<string | null>(null);
 
   const [useAllPoints, setUseAllPoints] = useState(false);
   const [pointsToUse, setPointsToUse] = useState(0);
@@ -1250,8 +1143,7 @@ export default function CheckoutPage() {
     agreePrivacy &&
     agreeRefund &&
     !hasFieldErrors &&
-    (!withStringService || isMountingFeeReady) &&
-    isShippingFeeReady;
+    isMountingFeeReady;
 
   // 비회원 체크아웃 허용: quiet 조회 사용 (401이어도 전역 만료 금지)
   useEffect(() => {
@@ -1289,91 +1181,8 @@ export default function CheckoutPage() {
     };
   }, []);
 
-  // 로그인 유저일 때만 포인트 잔액을 조회
-  useEffect(() => {
-    if (!user) {
-      // 비회원/로그아웃 상태에서는 포인트 사용 불가
-      setPointsBalance(null);
-      setPointsDebt(null);
-      setPointsAvailable(null);
-      setPointsFetchError(null);
-      setUseAllPoints(false);
-      setPointsToUse(0);
-
-      return;
-    }
-
-    let cancelled = false;
-    // 사용자 전환/재조회 시 이전 값을 잠시 비우고 로딩 상태를 명확히 만든다.
-    setPointsBalance(null);
-    setPointsDebt(null);
-    setPointsAvailable(null);
-    setPointsFetchError(null);
-
-    fetch("/api/points/me", { credentials: "include" })
-      .then(async (res) => {
-        if (!res.ok) throw new Error("POINTS_FETCH_FAILED");
-        return res.json();
-      })
-      .then((data) => {
-        if (cancelled) return;
-
-        // 1) 신규 스키마: { balance, debt, available }
-        const balRaw = data?.ok ? Number(data.balance ?? 0) : 0;
-        const debtRaw = data?.ok ? Number(data.debt ?? 0) : 0;
-        const availRaw = data?.ok ? Number(data.available ?? 0) : NaN;
-
-        const bal = Number.isFinite(balRaw) ? Math.max(0, Math.trunc(balRaw)) : 0;
-        const debt = Number.isFinite(debtRaw) ? Math.max(0, Math.trunc(debtRaw)) : 0;
-
-        // available이 내려오면 그걸 최우선 사용
-        // (혹시 아직 API가 안 바뀐 상태면 fallback으로 balance - debt 계산)
-        const available = Number.isFinite(availRaw)
-          ? Math.max(0, Math.trunc(availRaw))
-          : Math.max(0, bal - debt);
-
-        setPointsBalance(bal);
-        setPointsDebt(debt);
-        setPointsAvailable(available);
-        setPointsFetchError(null);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        // 실패 상태를 0으로 덮지 않고, 화면에서 에러 상태로 분기할 수 있도록 null 유지
-        setPointsBalance(null);
-        setPointsDebt(null);
-        setPointsAvailable(null);
-        setPointsFetchError("포인트 정보를 불러오지 못했습니다.");
-        setUseAllPoints(false);
-        setPointsToUse(0);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [user]);
-
   const isCheckoutIntentHydrated = hasBuyNowHydrated && hasPdpBundleHydrated;
   const isInitialLoading = loading || (mode === "buynow" && !isCheckoutIntentHydrated);
-  const previewTotalPrice = subtotal + shippingFee + baseServiceFee;
-  const previewPointCapBase = Math.max(0, previewTotalPrice - shippingFee);
-  const previewMaxPointsByPolicy = user ? previewPointCapBase : 0;
-  const previewResolvedPointsAvailable = pointsAvailable ?? 0;
-  const previewMaxPointsToUseRaw = Math.min(
-    previewResolvedPointsAvailable,
-    previewMaxPointsByPolicy,
-  );
-  const previewMaxPointsToUse = Math.floor(previewMaxPointsToUseRaw / POINT_UNIT) * POINT_UNIT;
-  const previewNormalizedPointsToUse =
-    Math.floor((Number(pointsToUse) || 0) / POINT_UNIT) * POINT_UNIT;
-  const previewAppliedPoints = Math.min(previewNormalizedPointsToUse, previewMaxPointsToUse);
-  const isZeroPayableAmount = previewTotalPrice - previewAppliedPoints <= 0;
-
-  useEffect(() => {
-    if (!isZeroPayableAmount || paymentMethod !== "nicepay") return;
-    setPaymentMethod("bank-transfer");
-  }, [isZeroPayableAmount, paymentMethod]);
-
   useEffect(() => {
     if (nicePaymentsEnabled || paymentMethod !== "nicepay") return;
     setPaymentMethod("bank-transfer");
@@ -1402,10 +1211,60 @@ export default function CheckoutPage() {
   }
 
   const renderCheckout = (checkoutStringingAdapter?: CheckoutStringingServiceAdapter) => {
-    const checkoutPackageUsage = resolveCheckoutPackageUsage(
-      withStringService,
-      checkoutStringingAdapter,
+    const serviceIds = (checkoutStringingAdapter?.linesForSubmit ?? [])
+      .flatMap((line) => line.stringProductId ? [line.stringProductId] : []);
+    const packageOptOut = !!checkoutStringingAdapter?.formData.packageOptOut;
+    const prepared = !isInitialLoading && (!authUser || authUser.id === user?.id) && (mode === "buynow" || hasCartHydrated) &&
+      storedItems.length > 0 && isMountingFeeReady &&
+      (!withStringService || (serviceIds.length > 0 && !checkoutStringingAdapter?.packagePreviewLoading));
+    const input: QuoteRequest | null = prepared ? {
+      items: storedItems.map(({ id, kind, selectedGauge, selectedColor, quantity }) => ({
+        id, kind: kind ?? "product", selectedGauge: selectedGauge || undefined, selectedColor: selectedColor || undefined, quantity,
+      })),
+      member: !!user, deliveryMethod, withStringService, packageOptOut, serviceIds, pointsToUse,
+    } : null;
+    // 입력은 제출 중 변경 감지에만 쓰고 견적 요청에는 포함하지 않는다.
+    const formStamp = JSON.stringify([name, phone, email, address, addressDetail, postalCode,
+      depositor, selectedBank, deliveryRequest, saveAddress, agreeTerms, agreePrivacy, agreeRefund,
+      paymentMethod, servicePickupMethod, checkoutStringingAdapter?.formData, isEditingPoints]);
+
+    return (
+      <CheckoutQuote
+        input={input}
+        stored={storedItems}
+        formStamp={formStamp}
+        memberKey={JSON.stringify([user?.id, authUser?.id, mode])}
+        cart={mode !== "buynow"}
+        onZero={() => setPaymentMethod("bank-transfer")}
+        onBusy={setIsCheckoutSubmitting}
+      >
+        {(view) => renderQuotedCheckout(view, packageOptOut, checkoutStringingAdapter)}
+      </CheckoutQuote>
     );
+  };
+
+  function renderQuotedCheckout(
+    { quote, ready, notice, verify, release }: QuoteView,
+    packageOptOut: boolean,
+    checkoutStringingAdapter?: CheckoutStringingServiceAdapter,
+  ) {
+    const orderItems = quotedItems(storedItems, quote);
+    const checkoutPackageUsage = quote && withStringService ? resolvePackageUsage({
+      hasPackage: quote.remaining > 0, packageRemaining: quote.remaining,
+      requiredPassCount: quote.required, packageOptOut,
+    }) : null;
+    const isZeroPayableAmount = quote?.payable === 0;
+    const subtotal = quote?.subtotal ?? 0;
+    const regularSubtotal = quote?.regularSubtotal ?? 0;
+    const shippingFee = quote?.shippingFee ?? 0;
+    const baseServiceFee = quote?.baseServiceFee ?? 0;
+    const finalServiceFee = quote?.serviceFee ?? 0;
+    const totalPrice = quote?.total ?? 0;
+    const payableTotalPrice = quote?.payable ?? 0;
+    const appliedPoints = quote?.points ?? 0;
+    const pointsAvailable = quote?.available ?? null;
+    const resolvedPointsAvailable = pointsAvailable ?? 0;
+    const maxPointsToUse = Math.floor(Math.min(resolvedPointsAvailable, totalPrice - shippingFee) / POINT_UNIT) * POINT_UNIT;
     const hasStringingLineErrors = !!(
       withStringService && checkoutStringingAdapter?.hasLineValidationErrors
     );
@@ -1413,19 +1272,6 @@ export default function CheckoutPage() {
       if (!hasStringingLineErrors) return;
       setShowStringingValidationErrors(true);
     };
-    const finalServiceFee = withStringService
-      ? applyPackageToServiceFee(baseServiceFee, checkoutPackageUsage ?? { usingPackage: false })
-      : 0;
-    const totalPrice = subtotal + shippingFee + finalServiceFee;
-    const pointCapBase = Math.max(0, totalPrice - shippingFee);
-    const maxPointsByPolicy = user ? pointCapBase : 0;
-    const resolvedPointsAvailable = pointsAvailable ?? 0;
-    const resolvedPointsDebt = pointsDebt ?? 0;
-    const maxPointsToUseRaw = Math.min(resolvedPointsAvailable, maxPointsByPolicy);
-    const maxPointsToUse = Math.floor(maxPointsToUseRaw / POINT_UNIT) * POINT_UNIT;
-    const normalizedPointsToUse = Math.floor((Number(pointsToUse) || 0) / POINT_UNIT) * POINT_UNIT;
-    const appliedPoints = Math.min(normalizedPointsToUse, maxPointsToUse);
-    const payableTotalPrice = totalPrice - appliedPoints;
     const stringingApplicationInput: StringingApplicationInput | undefined = (() => {
       if (!withStringService || !checkoutStringingAdapter) return undefined;
 
@@ -1468,7 +1314,7 @@ export default function CheckoutPage() {
           tensionMain: line.tensionMain,
           tensionCross: line.tensionCross,
           note: line.note,
-          mountingFee: line.mountingFee,
+          mountingFee: quote?.lines.find((row) => row.id === line.stringProductId)?.mountingFee ?? line.mountingFee,
         })),
       };
     })();
@@ -1479,12 +1325,13 @@ export default function CheckoutPage() {
       ? "교체서비스 신청 정보가 누락되었습니다. 신청 정보를 다시 확인한 뒤 결제를 진행해 주세요."
       : null;
     const resolvedCanSubmit =
-      canSubmit &&
+      ready && canSubmit && !isEditingPoints && pointsToUse === appliedPoints &&
+      (!useAllPoints || appliedPoints === maxPointsToUse) &&
       !hasStringingLineErrors &&
       !stringingApplicationMissing &&
       !checkoutStringingAdapter?.packagePreviewLoading;
 
-    const hasPayableAmount = payableTotalPrice > 0;
+    const hasPayableAmount = !isZeroPayableAmount;
 
     const checkoutActionLabel = hasPayableAmount
       ? "결제하기"
@@ -1506,7 +1353,11 @@ export default function CheckoutPage() {
 
     const checkoutSummary = (
       <div className="space-y-4">
-        <div id="checkout-final-confirm" className="scroll-mt-24">
+        {miniError && <div role="alert">상품 정보를 확인하지 못했습니다.
+          <Button type="button" variant="outline" onClick={() => setMiniRetry((n) => n + 1)}>상품 다시 확인</Button>
+        </div>}
+        {notice}
+        {quote && <div id="checkout-final-confirm" className="scroll-mt-24">
           <FinalPaymentConfirmCard
             orderItemsCount={orderItems.length}
             subtotal={subtotal}
@@ -1519,15 +1370,15 @@ export default function CheckoutPage() {
             appliedPoints={appliedPoints}
             totalPrice={totalPrice}
             payableTotalPrice={payableTotalPrice}
-            isShippingFeeReady={isShippingFeeReady}
+            isShippingFeeReady={!!quote}
             isMountingFeeReady={isMountingFeeReady}
             paymentMethod={paymentMethod}
             selectedBank={selectedBank}
             depositor={depositor}
           />
-        </div>
+        </div>}
 
-        <CheckoutBottomStickyBar
+        {quote && <CheckoutBottomStickyBar
           amount={payableTotalPrice}
           amountLabel="결제 예정 금액"
           icon={hasPayableAmount ? <CreditCard aria-hidden="true" /> : <Check aria-hidden="true" />}
@@ -1551,7 +1402,7 @@ export default function CheckoutPage() {
               block: "start",
             });
           }}
-        />
+        />}
 
         <section
           id="checkout-payment-action"
@@ -1610,9 +1461,10 @@ export default function CheckoutPage() {
             )}
 
             <div className="mx-auto w-full max-w-md">
-              {paymentMethod === "bank-transfer" ? (
+              {!quote ? <p>주문 금액 확인 후 진행할 수 있습니다.</p> : paymentMethod === "bank-transfer" ? (
                 <div onPointerDownCapture={requestStringingValidationMessages} className="w-full">
                   <CheckoutButton
+                    user={user}
                     buttonId={CHECKOUT_PRIMARY_PAY_BUTTON_ID}
                     label={checkoutActionLabel}
                     loadingLabel={checkoutActionLoadingLabel}
@@ -1638,7 +1490,8 @@ export default function CheckoutPage() {
                     serviceFee={finalServiceFee}
                     pointsToUse={appliedPoints}
                     stringingApplicationInput={stringingApplicationInput}
-                    onSubmittingChange={setIsCheckoutSubmitting}
+                    verifyQuote={verify}
+                    releaseQuote={release}
                     onBeforeSuccessNavigation={() => setIsIntentionalSuccessNavigation(true)}
                     onSuccessNavigationAbort={() => setIsIntentionalSuccessNavigation(false)}
                   />
@@ -1647,6 +1500,8 @@ export default function CheckoutPage() {
                 <div onPointerDownCapture={requestStringingValidationMessages} className="w-full">
                   <PaymentActionPanel amount={payableTotalPrice}>
                     <NiceCheckoutButton
+                      verifyQuote={verify}
+                      releaseQuote={release}
                       buttonId={CHECKOUT_PRIMARY_PAY_BUTTON_ID}
                       label={checkoutActionLabel}
                       loadingLabel={checkoutActionLoadingLabel}
@@ -1721,14 +1576,14 @@ export default function CheckoutPage() {
 
     return (
       <div className="min-h-full bg-background">
-        <CheckoutPointsAutoAdjust
+        {quote && <CheckoutPointsAutoAdjust
           user={user}
           isEditingPoints={isEditingPoints}
           useAllPoints={useAllPoints}
           maxPointsToUse={maxPointsToUse}
           pointsToUse={pointsToUse}
           onChangePointsToUse={setPointsToUse}
-        />
+        />}
         <CheckoutPageHeader
           title="주문/결제"
           description={
@@ -1986,6 +1841,7 @@ export default function CheckoutPage() {
                       </div>
 
                       <div className="w-full bp-sm:w-auto bp-sm:min-w-[160px] bp-sm:text-right">
+                        {!quote ? <span>가격 확인 중</span> : <>
                         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 bp-sm:justify-end">
                           <span className="text-ui-label font-medium text-muted-foreground">
                             {typeof item.regularPrice === "number" && item.regularPrice > item.price
@@ -2018,6 +1874,8 @@ export default function CheckoutPage() {
                               </Badge>
                             </div>
                           )}
+                        {item.quantity > 1 && <p className="text-ui-label">합계 {(item.price * item.quantity).toLocaleString()}원</p>}
+                        </>}
                       </div>
                     </div>
                   ))}
@@ -2029,10 +1887,7 @@ export default function CheckoutPage() {
                     상품 판매가 합계
                   </span>
                   <span className="whitespace-nowrap text-ui-price-lg font-ui-medium tabular-nums text-foreground">
-                    {subtotal.toLocaleString()}
-                    <span className="ml-0.5 text-ui-label font-medium text-muted-foreground">
-                      원
-                    </span>
+                    {quote ? subtotal.toLocaleString() + "원" : "확인 중"}
                   </span>
                 </div>
               </CheckoutSection>
@@ -2381,7 +2236,18 @@ export default function CheckoutPage() {
               {withStringService && checkoutStringingAdapter && (
                 <CheckoutStringingServiceSections
                   withStringService={withStringService}
-                  adapter={checkoutStringingAdapter}
+                  adapter={{
+                    ...checkoutStringingAdapter,
+                    summary: {
+                      ...checkoutStringingAdapter.summary,
+                      priceLabel: !quote ? "확인 중" : quote.packageApplied
+                        ? "패키지 적용(교체비 무료)" : quote.serviceFee.toLocaleString("ko-KR") + "원",
+                    },
+                    linesForSubmit: checkoutStringingAdapter.linesForSubmit.map((line) => ({
+                      ...line,
+                      mountingFee: quote?.lines.find((row) => row.id === line.stringProductId)?.mountingFee ?? line.mountingFee,
+                    })),
+                  }}
                   showValidationErrors={showStringingValidationErrors}
                 />
               )}
@@ -2404,23 +2270,15 @@ export default function CheckoutPage() {
                         <span className="text-muted-foreground">사용 가능 포인트</span>
                         <span className="font-ui-medium">
                           {user
-                            ? pointsFetchError
-                              ? "-"
-                              : pointsAvailable === null
+                            ? pointsAvailable === null
                                 ? "-"
                                 : `${pointsAvailable.toLocaleString()}P`
                             : "로그인 필요"}
                         </span>
                       </div>
-                      {user && pointsFetchError && (
+                      {quote && quote.debt > 0 && (
                         <p className="text-ui-label text-destructive">
-                          포인트 정보를 불러오지 못했습니다.
-                        </p>
-                      )}
-                      {user && !pointsFetchError && resolvedPointsDebt > 0 && (
-                        <p className="text-ui-label text-destructive">
-                          회수 예정 포인트(채무): {resolvedPointsDebt.toLocaleString()}P → 적립금이
-                          먼저 상계됩니다.
+                          회수 예정 포인트(채무): {quote.debt.toLocaleString()}P → 적립금이 먼저 상계됩니다.
                         </p>
                       )}
                       <div className="flex items-center justify-between gap-3">
@@ -2438,9 +2296,8 @@ export default function CheckoutPage() {
                               setPointsInput(nextPoints.toLocaleString("ko-KR"));
                             }}
                             disabled={
-                              !isShippingFeeReady ||
+                              !quote ||
                               !user ||
-                              !!pointsFetchError ||
                               pointsAvailable === null ||
                               resolvedPointsAvailable <= 0 ||
                               maxPointsToUse <= 0
@@ -2464,9 +2321,8 @@ export default function CheckoutPage() {
                             className="w-24 text-right h-9"
                             value={pointsInput}
                             disabled={
-                              !isShippingFeeReady ||
+                              !quote ||
                               !user ||
-                              !!pointsFetchError ||
                               pointsAvailable === null ||
                               resolvedPointsAvailable <= 0 ||
                               maxPointsToUse <= 0 ||
@@ -2517,12 +2373,12 @@ export default function CheckoutPage() {
 
                   {withStringService && checkoutStringingAdapter && (
                     <CheckoutStringingPaymentAddon
-                      packagePreview={checkoutStringingAdapter.packagePreview}
-                      packageRemaining={checkoutStringingAdapter.packageRemaining}
+                      packagePreview={quote ? { has: quote.remaining > 0, remaining: quote.remaining } : checkoutStringingAdapter.packagePreview}
+                      packageRemaining={quote?.remaining ?? checkoutStringingAdapter.packageRemaining}
                       requiredPassCount={checkoutStringingAdapter.requiredPassCount}
-                      canApplyPackage={checkoutStringingAdapter.canApplyPackage}
-                      usingPackage={checkoutStringingAdapter.usingPackage}
-                      packageInsufficient={checkoutStringingAdapter.packageInsufficient}
+                      canApplyPackage={checkoutPackageUsage?.canApplyPackage ?? checkoutStringingAdapter.canApplyPackage}
+                      usingPackage={checkoutPackageUsage?.usingPackage ?? checkoutStringingAdapter.usingPackage}
+                      packageInsufficient={checkoutPackageUsage?.packageInsufficient ?? checkoutStringingAdapter.packageInsufficient}
                       packageOptOut={!!checkoutStringingAdapter.formData.packageOptOut}
                       onPackageOptOutChange={(next) => {
                         checkoutStringingAdapter.setFormData((prev) => ({
@@ -2539,7 +2395,7 @@ export default function CheckoutPage() {
                       value={paymentMethod}
                       onValueChange={(v) => {
                         if (!nicePaymentsEnabled && v === "nicepay") return;
-                        if (v === "nicepay" && isZeroPayableAmount) return;
+                        if (isCheckoutSubmitting || (v === "nicepay" && (!quote || isZeroPayableAmount))) return;
                         setPaymentMethod(v as "bank-transfer" | "nicepay");
                       }}
                       className="space-y-3"
@@ -2564,7 +2420,7 @@ export default function CheckoutPage() {
                           <RadioGroupItem
                             value="nicepay"
                             id="nicepay"
-                            disabled={isZeroPayableAmount}
+                            disabled={!quote || isZeroPayableAmount || isCheckoutSubmitting}
                           />
                           <Label
                             htmlFor="nicepay"
@@ -2581,7 +2437,7 @@ export default function CheckoutPage() {
                     </RadioGroup>
                     {nicePaymentsEnabled && isZeroPayableAmount && (
                       <p className="break-keep text-ui-body-sm text-foreground/80">
-                        결제 예정 금액이 0원인 경우 카드/간편결제를 사용할 수 없습니다.
+                        결제 예정 금액이 0원이므로 입금은 필요하지 않습니다. 주문 접수를 위해 입금자명은 입력해주세요.
                       </p>
                     )}
                   </div>
@@ -2758,7 +2614,7 @@ export default function CheckoutPage() {
         </SiteContainer>
       </div>
     );
-  };
+  }
 
   if (!withStringService) return renderCheckout();
 

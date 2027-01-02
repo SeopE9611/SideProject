@@ -29,7 +29,10 @@ export async function calculateCheckoutPayableAmount(params: {
     shippingMethod?: string;
   };
   pointsToUse?: number;
-  stringingApplicationInput?: StringingApplicationInput;
+  stringingApplicationInput?: StringingApplicationInput | Pick<StringingApplicationInput, "packageOptOut" | "lines" | "stringTypes">;
+}, preview?: {
+  catalog: Awaited<ReturnType<typeof import("@/lib/products/cart-snapshot").readCartSnapshot>>;
+  limits: (available: number, remaining: number, debt: number) => void;
 }) {
   const { db, userId, items, shippingInfo, pointsToUse = 0, stringingApplicationInput } = params;
 
@@ -38,7 +41,7 @@ export async function calculateCheckoutPayableAmount(params: {
       const kind = it.kind ?? "product";
       const quantity = Number(it.quantity ?? 0);
       if (kind === "product") {
-        const prod = await db.collection("products").findOne({
+        const prod = preview ? preview.catalog.productById.get(it.productId) : await db.collection("products").findOne({
           _id: new ObjectId(it.productId),
           ...productVisibilityFilterFor(await getVisibilityViewerFromCookies()),
         });
@@ -56,7 +59,7 @@ export async function calculateCheckoutPayableAmount(params: {
           shippingFee: normalizeItemShippingFee((prod as any)?.shippingFee),
         };
       }
-      const racket = await db.collection("used_rackets").findOne({
+      const racket = preview ? preview.catalog.racketById.get(it.productId) : await db.collection("used_rackets").findOne({
         _id: new ObjectId(it.productId),
         ...racketVisibilityFilterFor(await getVisibilityViewerFromCookies()),
       });
@@ -139,20 +142,24 @@ export async function calculateCheckoutPayableAmount(params: {
   let serverPointsToUse = 0;
   const maxPointsByPolicy = Math.max(0, computedTotalPrice - computedShippingFee);
 
-  if (userId && normalizedRequestedPointsToUse > 0 && maxPointsByPolicy > 0) {
+  let available = 0;
+  let debt = 0;
+  if (userId && (preview || (normalizedRequestedPointsToUse > 0 && maxPointsByPolicy > 0))) {
     const u = await db
       .collection("users")
       .findOne({ _id: new ObjectId(userId) }, { projection: { pointsBalance: 1, pointsDebt: 1 } });
 
     const balance = Math.max(0, Math.floor(Number((u as any)?.pointsBalance ?? 0)));
-    const debt = Math.max(0, Math.floor(Number((u as any)?.pointsDebt ?? 0)));
-    const available = Math.max(0, balance - debt);
+    debt = Math.max(0, Math.floor(Number((u as any)?.pointsDebt ?? 0)));
+    if (preview && !u) throw new Error("AUTH_CHANGED");
+    available = Math.max(0, balance - debt);
     serverPointsToUse = Math.min(
       normalizedRequestedPointsToUse,
       Math.min(available, maxPointsByPolicy),
     );
   }
 
+  preview?.limits(available, Number(pass?.remainingCount ?? 0), debt);
   const payableTotalPrice = Math.max(0, computedTotalPrice - serverPointsToUse);
 
   return {

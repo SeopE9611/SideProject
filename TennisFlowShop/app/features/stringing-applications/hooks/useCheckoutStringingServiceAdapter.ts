@@ -119,8 +119,8 @@ export default function useCheckoutStringingServiceAdapter({
       items,
       stringService: {
         totalSlots: serviceTargetIds.reduce((sum, id) => {
-          const found = items.find((it) => it.id === id);
-          return sum + Number(found?.quantity ?? 0);
+          return sum + items.reduce((qty, it) =>
+            it.kind === "product" && it.id === id ? qty + it.quantity : qty, 0);
         }, 0),
         usedSlots: 0,
       },
@@ -258,8 +258,8 @@ export default function useCheckoutStringingServiceAdapter({
     const nextCounts: Record<string, number> = {};
 
     selectedIds.forEach((id) => {
-      const found = previewOrder.items.find((it) => it.id === id);
-      const qty = Number(found?.quantity ?? 1);
+      const qty = previewOrder.items.reduce((sum, it) =>
+        it.kind === "product" && it.id === id ? sum + it.quantity : sum, 0);
       nextCounts[id] = Number.isFinite(qty) && qty > 0 ? qty : 1;
     });
 
