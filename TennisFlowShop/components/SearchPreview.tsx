@@ -1,5 +1,5 @@
 import type { SearchResult } from "@/app/api/search/route";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Search, SearchX } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,7 @@ export default function SearchPreview({
   const [query, setQuery] = useState("");
   // null이면 사용자가 닫았거나 입력 대기 전이다. 응답은 이미 열린 같은 요청만 갱신한다.
   const [preview, setPreview] = useState<Preview | null>(null);
+  const keyboardHintId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -140,6 +141,46 @@ export default function SearchPreview({
   const current = preview?.query === query ? preview : null;
   const visible = current && current.status !== "debouncing";
 
+  useLayoutEffect(() => {
+    if (current?.status === "success" && current.id === requestSeq.current && panelRef.current) {
+      panelRef.current.scrollTop = 0;
+    }
+  }, [current]);
+
+  function moveFocus(event: React.KeyboardEvent<HTMLDivElement>) {
+    const panel = panelRef.current;
+    const input = inputRef.current;
+    if (
+      !panel || !input || current?.status !== "success" || current.id !== requestSeq.current ||
+      leftSearch.current || event.defaultPrevented || event.target !== document.activeElement ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+    ) return;
+
+    const links = Array.from(panel.querySelectorAll<HTMLAnchorElement>("a[data-search-result]"));
+    const down = event.key === "ArrowDown";
+    const index = links.findIndex(link => link === event.target);
+    if (event.target !== input && index < 0) return;
+
+    if (index === 0 && !down) {
+      event.preventDefault();
+      restorePanelFocus();
+      return;
+    }
+    const last = links.length - 1;
+    const nextIndex = down ? Math.min(index + 1, last) : index < 0 ? last : index - 1;
+    const next = links[nextIndex];
+    if (!next?.isConnected) return;
+    event.preventDefault();
+    if (next === event.target) return;
+    next.focus({ preventScroll: true });
+
+    const top = panel.getBoundingClientRect().top + panel.clientTop;
+    const bottom = top + panel.clientHeight;
+    const row = next.getBoundingClientRect();
+    if (row.top < top) panel.scrollTop += row.top - top;
+    else if (row.bottom > bottom) panel.scrollTop += row.bottom - bottom;
+  }
+
   return (
     <div
       className={`relative ${className}`}
@@ -154,7 +195,9 @@ export default function SearchPreview({
       onKeyDown={event => {
         pointerInPanel.current = false;
         if (event.target === inputRef.current) leftSearch.current = false;
-        if (event.key !== "Escape" || !query || composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") return moveFocus(event);
+        if (event.key !== "Escape" || !query) return;
         event.preventDefault();
         restorePanelFocus();
         close();
@@ -169,6 +212,7 @@ export default function SearchPreview({
           type="search"
           value={query}
           aria-label={placeholder}
+          aria-describedby={current?.status === "success" ? keyboardHintId : undefined}
           aria-busy={current?.status === "loading"}
           onChange={event => search(event.currentTarget.value)}
           onCompositionStart={event => {
@@ -189,6 +233,12 @@ export default function SearchPreview({
           }
         />
       </div>
+
+      {current?.status === "success" && (
+        <span id={keyboardHintId} className="sr-only">
+          위아래 방향키로 결과를 이동하고 Enter로 상세 페이지를 엽니다. Escape로 검색을 닫습니다.
+        </span>
+      )}
 
       {/* 결과창 */}
       <div
@@ -249,7 +299,8 @@ export default function SearchPreview({
                 <Link
                   key={`${item.type}-${item._id}`}
                   href={href}
-                  className={`focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
+                  data-search-result=""
+                  className={`focus-visible:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${
                     isChrome
                       ? "group flex items-center gap-4 px-4 py-3 transition-colors duration-200 hover:bg-muted/50 hover:text-foreground"
                       : "flex items-center gap-4 px-4 py-3 hover:bg-secondary hover:text-foreground transition-colors duration-200 group"
