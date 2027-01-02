@@ -137,8 +137,8 @@ export default function CheckoutButton({
   pointsToUse?: number;
   stringingApplicationInput?: StringingApplicationInput;
   user: User | null;
-  verifyQuote: () => Promise<boolean>;
-  releaseQuote: () => void;
+  verifyQuote: () => Promise<import("@/lib/checkout-preview").VerifiedQuote | null>;
+  releaseQuote: (changed?: boolean) => void;
   onBeforeSuccessNavigation?: () => void;
   onSuccessNavigationAbort?: () => void;
   buttonId?: string;
@@ -316,8 +316,9 @@ export default function CheckoutButton({
 
       // 모든 검증 통과 후에만 lock + 로딩 ON
       submittingRef.current = true;
-      verified = await verifyQuote();
-      if (!verified) return;
+      const confirmed = await verifyQuote();
+      verified = !!confirmed;
+      if (!confirmed?.current()) return;
       setIsSubmitting(true);
 
       const shippingInfo = {
@@ -357,7 +358,7 @@ export default function CheckoutButton({
         shippingFee,
         serviceFee,
         pointsToUse: safePointsToUse,
-        expectedPayableAmount,
+        expectedPayableAmount: confirmed.expectedQuote.payable,
         guestInfo: !user ? { name: nameTrim, phone: phoneDigits, email: emailTrim } : undefined,
         isStringServiceApplied: withStringService,
         servicePickupMethod,
@@ -388,6 +389,11 @@ export default function CheckoutButton({
         return;
       }
 
+      if (res.status === 409 && data.success === false && data.code === "PAYMENT_AMOUNT_MISMATCH") {
+        verified = false;
+        releaseQuote(true);
+        return;
+      }
       if (data?.error === "PAYMENT_AMOUNT_MISMATCH" || data?.code === "PAYMENT_AMOUNT_MISMATCH") {
         console.warn("[checkout] payment amount mismatch", {
           clientAmount: data?.clientAmount,

@@ -35,6 +35,85 @@ export type Estimate = { input: QuoteRequest; quote: Quote };
 
 export const lineKey = getCartLineKey;
 
+export function checkoutStockIssue(
+  catalog: Awaited<ReturnType<typeof import("@/lib/products/cart-snapshot").readCartSnapshot>>,
+  items: QuoteRequest["items"],
+) {
+  const used = new Map<string, number>();
+  const requested = new Map(items.map((it) => [lineKey(it), it]));
+  for (const row of catalog.items) {
+    if (row.status !== "available") return row.status;
+    if (!row.pricing) return "INVALID_PRICE";
+    const item = requested.get(lineKey(row));
+    if (!item) return "INVALID_COMPOSITION";
+    const product = row.kind === "racket" ? undefined : catalog.productById.get(row.id);
+    const key = item.kind + row.id;
+    const constraints: [string, unknown][] = [[key, product?.inventory?.stock ?? row.stock]];
+    for (const [option, rows, value] of [
+      ["g", product?.gaugeInventories, item.selectedGauge],
+      ["c", product?.colorInventories, item.selectedColor],
+    ] as const) {
+      const options = rows as { value: string; stock: number }[] | undefined;
+      if (!value && options?.length) return "OPTION_REQUIRED";
+      if (value && options?.length)
+        constraints.push([key + option + value, options.find((v) => v.value === value)?.stock]);
+    }
+    if (row.stock < item.quantity) return "INSUFFICIENT_STOCK";
+    for (const [bucket, stock] of constraints) {
+      const count = (used.get(bucket) ?? 0) + item.quantity;
+      if (!(Number(stock) >= count)) return "INSUFFICIENT_STOCK";
+      used.set(bucket, count);
+    }
+  }
+  return null;
+}
+
+export const expectedQuoteSchema = quoteSchema.pick({
+  subtotal: true, shippingFee: true, serviceFee: true, baseServiceFee: true,
+  packageApplied: true, required: true, points: true, total: true, payable: true,
+}).extend({
+  member: z.boolean(),
+  lines: z.array(quoteSchema.shape.lines.element.omit({ regularPrice: true })).min(1).max(50),
+});
+
+export type VerifiedQuote = {
+  expectedQuote: z.infer<typeof expectedQuoteSchema>;
+  current: () => boolean;
+};
+
+// 비교용 정보만 추출한다. 잔액·부채·잔여 횟수와 표시용 정가는 전송하지 않는다.
+export function expectedQuote({ input, quote }: Estimate) {
+  return expectedQuoteSchema.parse({ ...quote, member: input.member });
+}
+
+export function matchesCheckoutQuote(
+  expected: VerifiedQuote["expectedQuote"],
+  items: QuoteRequest["items"],
+  catalog: Awaited<ReturnType<typeof import("@/lib/products/cart-snapshot").readCartSnapshot>>,
+  result: Awaited<ReturnType<typeof import("@/lib/payments/toss/checkout-quote").calculateCheckoutPayableAmount>>,
+) {
+  const lines = new Map(expected.lines.map(line => [lineKey(line), line]));
+  if (lines.size !== items.length || lines.size !== expected.lines.length) return false;
+  const prices = new Map(catalog.items.map(row => [lineKey(row), row.pricing?.price]));
+  // 공통 계산기의 Promise.all 결과는 요청 순서다. 고객 행과 상품 조회 결과는 옵션 키로 연결한다.
+  for (const [index, row] of items.entries()) {
+    const key = lineKey(row);
+    const line = lines.get(key);
+    const snapshot = result.itemsWithSnapshot[index];
+    if (!line || !snapshot || snapshot.kind !== row.kind || snapshot.quantity !== row.quantity ||
+        line.quantity !== row.quantity || line.price !== prices.get(key) || line.price !== snapshot.price ||
+        line.total !== snapshot.price * row.quantity || line.mountable !== !!snapshot.isMountableString ||
+        (result.requiredPassCount > 0 && line.mountingFee !== (snapshot.mountingFee ?? 0))) return false;
+    lines.delete(key);
+  }
+  return lines.size === 0 && result.itemsWithSnapshot.length === items.length &&
+    expected.subtotal === result.subtotal && expected.shippingFee === result.shippingFee &&
+    expected.baseServiceFee === result.serviceFeeBeforePackage && expected.serviceFee === result.serviceFee &&
+    expected.packageApplied === result.packageApplied && expected.required === result.requiredPassCount &&
+    expected.points === result.pointsUsed && expected.total === result.originalTotalPrice &&
+    expected.payable === result.payableTotalPrice;
+}
+
 export function quotedItems(stored: CartItem[], quote?: Quote) {
   if (!quote) return stored;
   const lines = new Map(quote.lines.map((row) => [lineKey(row), row]));
@@ -95,6 +174,8 @@ export function differences(previous: Estimate | null, next: Estimate, stored: M
     delta(label + " 단가", price, line.price);
     if (line.quantity > 1 || (before && before.quantity !== line.quantity))
       delta(label + " 수량 합계", price * (before?.quantity ?? line.quantity), line.total);
+    if (before && input.withStringService && prior?.withStringService)
+      delta(label + " 개별 장착비", before.mountingFee, line.mountingFee);
     if (before && before.mountable !== line.mountable) changes.push(label + " 장착 가능 여부 변경");
   }
   if (old && prior) {

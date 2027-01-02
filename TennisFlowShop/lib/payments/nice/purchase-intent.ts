@@ -201,18 +201,38 @@ export async function verifiedNiceServiceIntent(
   return saved.nicePurchaseIntent;
 }
 
+type PurchaseInput = Parameters<typeof prepareNicePurchase>[1];
+
+function purchaseIdentity(input: Pick<PurchaseInput, "flow" | "userId" | "guestProof" | "previousScope" | "previousRevision">) {
+  const { flow, userId, guestProof } = input;
+  if (userId === null && (flow === "package_order" || !/^[a-f0-9]{64}$/.test(guestProof ?? ""))) return null;
+  if ((flow === "rental_order" || flow === "package_order") && userId !== null && !ObjectId.isValid(userId)) return null;
+  const scope = digest("nice-purchase-scope-v1", [flow, userId === null ? ["guest", guestProof] : ["member", userId]]);
+  if (userId === null && input.previousScope && input.previousScope !== scope) return null;
+  const previousRevision = !input.previousScope || input.previousScope === scope ? input.previousRevision : null;
+  return { scope, previousRevision };
+}
+
+// 가격 변경 안내로 진행 중 거래의 확인 절차를 가리지 않는다. 기존 슬롯을 교체하거나 복구하지 않는다.
+export async function canReviewNiceQuote(db: Db, input: Parameters<typeof purchaseIdentity>[0]) {
+  const identity = purchaseIdentity(input);
+  if (!identity) return false;
+  const { scope, previousRevision } = identity;
+  const current = await slots(db).findOne({ _id: scope });
+  if (!current) return !previousRevision && (input.userId !== null || !input.previousScope);
+  return current.state === "ready" && (!previousRevision || previousRevision === current.revision);
+}
+
 export async function prepareNicePurchase(
   db: Db, input: { flow: Flow; userId: string | null; guestProof: string | null; payload: Record<string, unknown>;
     amount: number; completionReceipt?: string; previousRevision?: string | null; previousScope?: string | null; startNew?: boolean; hasGuestOrderAccess?: (orderId: string) => boolean },
   transaction?: ClientSession,
   revision = new ObjectId().toHexString(),
 ): Promise<NicePurchaseIntent | null> {
-  const { flow, userId, guestProof, amount, payload, completionReceipt } = input;
-  if (userId === null && (flow === "package_order" || !/^[a-f0-9]{64}$/.test(guestProof ?? ""))) return null;
-  if ((flow === "rental_order" || flow === "package_order") && userId !== null && !ObjectId.isValid(userId)) return null;
-  const scope = digest("nice-purchase-scope-v1", [flow, userId === null ? ["guest", guestProof] : ["member", userId]]);
-  if (userId === null && input.previousScope && input.previousScope !== scope) return null;
-  const previousRevision = !input.previousScope || input.previousScope === scope ? input.previousRevision : null;
+  const { flow, userId, amount, payload, completionReceipt } = input;
+  const identity = purchaseIdentity(input);
+  if (!identity) return null;
+  const { scope, previousRevision } = identity;
   const contents = fingerprint(flow, userId, amount, payload);
   const collection = slots(db);
   const options = transaction ? { session: transaction } : { writeConcern };
