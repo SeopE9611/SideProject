@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { getMongoDatabase } from "@/lib/mongodb";
 import type { AdminAuditHistoryItem } from "../admin-audit/admin-audit.types";
 import { ObjectId, type ClientSession, type Db } from "mongodb";
@@ -137,11 +138,7 @@ export async function listAdminGalleryAuditHistory(input: {
       Array.isArray(event.changedFields) &&
       event.changedFields.every((field) => typeof field === "string");
     if (!valid) {
-      console.error("관리자 감사 이벤트 검증에 실패했습니다.", {
-        auditEventId: event._id instanceof ObjectId ? event._id.toHexString() : "unknown",
-        domain: "gallery",
-        errorName: "InvalidAuditEvent",
-      });
+      writeCleanupLog(() => console.error("관리자 감사 이벤트 검증에 실패했습니다.", { domain: "gallery", reason: "audit_event_invalid" }));
       return [];
     }
     return [

@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { ObjectId } from "mongodb";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
@@ -38,8 +39,8 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         result.reason === "not_found" ? 404 : result.reason === "invalid_document" ? 503 : 409,
       );
     return json({ ok: true, redirectTo: `/admin/inquiries/${id}?updated=1` }, 200);
-  } catch (error) {
-    console.error("문의 수정 실패", { inquiryId: id, errorName: error instanceof Error ? error.name : "UnknownError" });
+  } catch {
+    writeCleanupLog(() => console.error("문의 수정 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

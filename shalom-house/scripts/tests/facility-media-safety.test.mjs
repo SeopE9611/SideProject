@@ -1,3 +1,4 @@
+import * as cleanupLog from "../../src/lib/cleanup-log.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -37,6 +38,7 @@ const storage = {
   },
 };
 const mocks = {
+  "@/lib/cleanup-log.mjs": cleanupLog,
   "server-only": {},
   "@/lib/mongodb": { getMongoDatabase: async () => database, getMongoClient: async () => client },
   "@/features/admin-auth/admin-auth.service": auth, "./admin-auth.service": auth,

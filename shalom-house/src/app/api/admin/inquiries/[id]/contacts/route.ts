@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { appendAdminInquiryContact } from "@/features/inquiries/inquiry.admin-repository";
@@ -54,8 +55,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       return json({ ok: false, error: result.reason }, status);
     }
     return json({ ok: true }, 200);
-  } catch (error) {
-    console.error("문의 연락 기록 저장 실패", { inquiryId: id, errorName: error instanceof Error ? error.name : "UnknownError" });
+  } catch {
+    writeCleanupLog(() => console.error("문의 연락 기록 저장 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { ObjectId } from "mongodb";
 import { getVisualAboutFixtures, isVisualFixtureEnabled, visualStaffFixtures } from "@/content/fixtures/visual.fixture";
 import { getMongoDatabase } from "@/lib/mongodb";
@@ -41,10 +42,7 @@ export async function listPublicStaffProfiles(): Promise<readonly PublicStaffPro
       document.archivedAt === null &&
       document.publicationStatus === "published";
     if (!validation.ok || !validDocument) {
-      console.error("공개 직원 소개 문서 검증 실패", {
-        staffProfileId: document._id instanceof ObjectId ? document._id.toHexString() : "unknown",
-        errorName: "InvalidStaffProfile",
-      });
+      writeCleanupLog(() => console.error("공개 직원 소개 문서 검증 실패", { reason: "public_staff_profile_invalid" }));
       return [];
     }
     const profile: PublicStaffProfile = {

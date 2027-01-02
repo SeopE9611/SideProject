@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { writeCleanupLog } from "../../src/lib/cleanup-log.mjs";
 import { MongoClient } from "mongodb";
 import { RUNTIME_INDEX_SPECS } from "./index-specs.mjs";
 
@@ -53,11 +54,6 @@ function specsEqual(expected, actual) {
   return keysEqual(expected.keys, actual.keys) && deepEqual(expected.options, actual.options);
 }
 
-function safeErrorMessage(error) {
-  if (error && typeof error === "object" && "name" in error && typeof error.name === "string") return error.name;
-  return "알 수 없는 오류";
-}
-
 function isMissingNamespace(error) {
   return Boolean(error && typeof error === "object" && (error.code === 26 || error.codeName === "NamespaceNotFound"));
 }
@@ -93,7 +89,7 @@ if (!uri) {
             console.log(`[OK] ${collectionName}.${expectedIndex.name}`);
           } else {
             counts.MISMATCH += 1;
-            console.log(`[MISMATCH] ${collectionName}.${expectedIndex.name} expected=${JSON.stringify(expected)} actual=${JSON.stringify(actual)}`);
+            writeCleanupLog(() => console.log(`[MISMATCH] ${collectionName}.${expectedIndex.name}`));
           }
           continue;
         }
@@ -102,7 +98,7 @@ if (!uri) {
         if (equivalent) {
           matchedActualNames.add(equivalent.name);
           counts.NAME_MISMATCH += 1;
-          console.log(`[NAME_MISMATCH] ${collectionName}.${expectedIndex.name} existsAs=${equivalent.name}`);
+          writeCleanupLog(() => console.log(`[NAME_MISMATCH] ${collectionName}.${expectedIndex.name}`));
         } else {
           counts.MISSING += 1;
           console.log(`[MISSING] ${collectionName}.${expectedIndex.name}`);
@@ -112,15 +108,15 @@ if (!uri) {
       for (const actualIndex of actualIndexes) {
         if (!matchedActualNames.has(actualIndex.name)) {
           counts.EXTRA += 1;
-          console.log(`[EXTRA] ${collectionName}.${actualIndex.name}`);
+          writeCleanupLog(() => console.log(`[EXTRA] ${collectionName}`));
         }
       }
     }
 
     console.log(`[check-runtime-indexes] summary OK=${counts.OK} MISSING=${counts.MISSING} MISMATCH=${counts.MISMATCH} NAME_MISMATCH=${counts.NAME_MISMATCH} EXTRA=${counts.EXTRA}`);
     if (counts.MISSING > 0 || counts.MISMATCH > 0) process.exitCode = 2;
-  } catch (error) {
-    console.error(`[check-runtime-indexes] 인덱스 검사에 실패했습니다: ${safeErrorMessage(error)}`);
+  } catch {
+    writeCleanupLog(() => console.error("[check-runtime-indexes] 인덱스 검사에 실패했습니다."));
     process.exitCode = 1;
   } finally {
     await client.close();

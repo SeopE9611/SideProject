@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { publicAttachmentLabel } from "@/features/content/public-attachment";
 import { readStoredContentViewCount } from "@/features/content-views/content-views.contract";
 import { NEWS_LIST_ORDER, findMongoContentNeighbors, type NeighborAnchor } from "@/features/content/public-content-neighbors";
@@ -94,7 +95,7 @@ function toPublicPost(document: WithId<Document>, cover?: PublicGalleryCoverRefe
 
   const rich = document.bodyDocument === undefined ? null : parseNewsBodyDocument(document.bodyDocument);
   const validRich = rich && sameNewsBodyText(document.body, newsDocumentToBody(rich));
-  if (document.bodyDocument !== undefined && !validRich) console.error("소식 서식 문서 검증 실패", { documentId: document._id.toString() });
+  if (document.bodyDocument !== undefined && !validRich) writeCleanupLog(() => console.error("소식 서식 문서 검증 실패", { reason: "public_news_body_document_invalid" }));
   return { ...summary, body: document.body, ...(validRich ? { bodyDocument: rich, ...(document.bodyImages?.length ? { bodyImageSizes: bodyImageSizes(document.bodyImages, rich) } : {}) } : {}) };
 }
 
@@ -142,7 +143,7 @@ async function mapPublicSummaries(documents: readonly WithId<Document>[]): Promi
   const covers = await findPublicGalleryCoversByIds(ids);
   return documents.flatMap((document) => {
     const post = toPublicSummary(document, document.coverGalleryItemId instanceof ObjectId ? covers.get(document.coverGalleryItemId.toHexString()) : null);
-    if (!post) { console.error("공개 뉴스 문서 검증에 실패했습니다.", { documentId: document._id.toString() }); return []; }
+    if (!post) { writeCleanupLog(() => console.error("공개 뉴스 문서 검증에 실패했습니다.", { reason: "public_news_document_invalid" })); return []; }
     return [post];
   });
 }

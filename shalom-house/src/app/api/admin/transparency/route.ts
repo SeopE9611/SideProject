@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
 import { createAdminTransparencyDraft } from "@/features/transparency/transparency.admin-repository";
@@ -113,10 +114,8 @@ export async function POST(request: Request) {
       },
       201,
     );
-  } catch (error) {
-    console.error("관리자 자료공개 초안 저장 실패", {
-      name: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    writeCleanupLog(() => console.error("관리자 자료공개 초안 저장 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

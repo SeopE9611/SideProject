@@ -1,5 +1,6 @@
 "use client";
 
+import { writeCleanupLog } from "@/lib/write-cleanup-log.mjs";
 import { useEffect } from "react";
 import Link from "next/link";
 
@@ -14,7 +15,7 @@ export default function Error({
 }) {
   useEffect(() => {
     if (process.env.NODE_ENV === "development") {
-      console.error("[app/error.tsx] 처리되지 않은 오류:", error);
+      writeCleanupLog(() => console.error("[app/error.tsx] 처리되지 않은 오류"));
     }
   }, [error]);
 

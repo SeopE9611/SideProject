@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { ObjectId } from "mongodb";
 import { authorizeCurrentAdmin } from "@/features/admin-auth/admin-authorization";
 import { isSameOriginRequest } from "@/features/admin-auth/admin-auth.service";
@@ -24,7 +25,6 @@ const JSON_MAX_BYTES = 16 * 1024;
 const json = (body: unknown, status: number) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const validId = (id: string) => ObjectId.isValid(id) && new ObjectId(id).toHexString() === id.toLowerCase();
-const errorName = (error: unknown) => error instanceof Error ? error.name : "UnknownError";
 const resultStatus = (reason: string) => reason === "not_found" || reason === "media_not_found" ? 404
   : reason === "edit_conflict" ? 409 : reason === "photo_confirmation" ? 400 : 503;
 
@@ -32,8 +32,8 @@ async function cleanup(id: string, bucket: string, objectPath: string, message: 
   try {
     await removePrivateFacilitySpaceImage(id, bucket, objectPath);
     return true;
-  } catch (error) {
-    console.error(message, { facilitySpaceId: id, errorName: errorName(error) });
+  } catch {
+    writeCleanupLog(() => console.error(message, { reason: "operation_failed" }));
     return false;
   }
 }
@@ -109,8 +109,8 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     const cleanupPending = !!result.previousMedia &&
       !await cleanup(id, result.previousMedia.bucket, result.previousMedia.objectPath, "생활공간 이전 사진 삭제 실패");
     return json({ ok: true, cleanupPending, updatedAt: result.updatedAt, mediaUrl: `/api/admin/site-content/spaces/${id}/media` }, 200);
-  } catch (error) {
-    console.error("생활공간 사진 저장 실패", { facilitySpaceId: id, errorName: errorName(error) });
+  } catch {
+    writeCleanupLog(() => console.error("생활공간 사진 저장 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }
@@ -139,8 +139,8 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     const cleanupPending = !!result.previousMedia &&
       !await cleanup(id, result.previousMedia.bucket, result.previousMedia.objectPath, "생활공간 이전 사진 삭제 실패");
     return json({ ok: true, cleanupPending, updatedAt: result.updatedAt }, 200);
-  } catch (error) {
-    console.error("생활공간 사진 삭제 실패", { facilitySpaceId: id, errorName: errorName(error) });
+  } catch {
+    writeCleanupLog(() => console.error("생활공간 사진 삭제 실패", { reason: "operation_failed" }));
     return json({ ok: false, error: "unavailable" }, 503);
   }
 }

@@ -1,3 +1,4 @@
+import { writeCleanupLog } from "@/lib/cleanup-log.mjs";
 import { publicAttachmentLabel } from "@/features/content/public-attachment";
 import { readStoredContentViewCount } from "@/features/content-views/content-views.contract";
 import { PROGRAM_LIST_ORDER, findMongoContentNeighbors, type NeighborAnchor } from "@/features/content/public-content-neighbors";
@@ -82,7 +83,7 @@ export class MongoProgramRepository implements ProgramRepository {
     const covers = await findPublicGalleryCoversByIds(ids);
     return documents.flatMap((document) => {
       if (!isValidPublishedProgramDocument(document, { requireBody: false, now })) {
-        console.error("공개 프로그램 문서 검증에 실패했습니다.", { documentId: document._id instanceof ObjectId ? document._id.toHexString() : "unknown" });
+        writeCleanupLog(() => console.error("공개 프로그램 문서 검증에 실패했습니다.", { reason: "public_program_document_invalid" }));
         return [];
       }
       return [summary(document, document.coverGalleryItemId instanceof ObjectId ? covers.get(document.coverGalleryItemId.toHexString()) : null)];
