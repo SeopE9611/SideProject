@@ -1041,3 +1041,46 @@ test("Prepare 견적 실제 CheckoutQuote 갱신·닫기·명시 확인·재클�
   assert.equal((await retry.verify()).expectedQuote.payable, 50000);
   assert.equal(requests, 5);
 });
+
+test("상품 상세 수량별 교체서비스 합계와 장바구니·바로구매 단가 및 주문서 견적 일치", async () => {
+  const imports = { "@/lib/product-pricing": pricing };
+  const { getProductDetailTotals } = compileTsModule("app/products/[id]/ProductDetailClient.utils.ts", {
+    ...imports, "@/lib/constants": {}, "@/lib/formatGaugeLabel": {}, "@/lib/badge-style": {},
+  });
+  const { buildProductDetailCartItem } = compileTsModule("app/products/[id]/ProductDetailCartItem.utils.ts", imports);
+  const { getProductDetailBuyNowWithServiceCheckoutTarget } = compileTsModule("app/products/[id]/ProductDetailCheckoutTarget.utils.ts");
+  for (const [price, salePrice, mountingFee, shippingFee, totals, shipped] of [
+    [11000, 9000, 12000, 4000, [21000, 42000, 63000], 46000],
+    [23000, 19000, 15000, 3000, [34000, 68000, 102000], 71000],
+  ]) {
+    const product = { ...string(), price, mountingFee, shippingFee, inventory: { stock: 3, isSale: true, salePrice } };
+    const { get } = quoteHarness([product]);
+    const displayPrice = pricing.getProductPriceDisplayMeta(product).salePrice;
+    for (const quantity of [1, 2, 3, 2, 1]) {
+      const item = buildProductDetailCartItem({ product, displayPrice, quantity, effectiveStock: 3 });
+      assert.equal(item.price, salePrice);
+      assert.equal(item.quantity, quantity);
+      assert.equal("mountingFee" in item, false);
+      const target = getProductDetailBuyNowWithServiceCheckoutTarget({ mountingFee });
+      assert.equal(new URL(target, "https://example.invalid").searchParams.get("mountingFee"), String(mountingFee));
+      const detail = getProductDetailTotals(displayPrice, mountingFee, quantity);
+      assert.equal(detail.serviceTotal, totals[quantity - 1]);
+      const { quote } = await get({ ...order(quantity), deliveryMethod: "방문수령" });
+      assert.equal(detail.qtyTotal, quote.subtotal);
+      assert.equal(detail.mountingFeeTotal, quote.baseServiceFee);
+      assert.equal(detail.serviceTotal, quote.payable);
+    }
+    assert.equal((await get(order(2))).quote.payable, shipped);
+    for (const [isSale, sale, expected] of [
+      ["true", String(salePrice), salePrice], [1, salePrice, salePrice],
+      [false, salePrice, price], ["false", salePrice, price], ["1", salePrice, price],
+      [true, 0, price], [true, price, price], [true, price + 1, price],
+    ]) {
+      const meta = pricing.getProductPriceDisplayMeta({ price: String(price), inventory: { isSale, salePrice: sale } });
+      assert.equal(getProductDetailTotals(meta.salePrice ?? price, 0, 2).serviceTotal, expected * 2);
+    }
+  }
+  assert.equal(mounting.isMountableStringByFee(0), true);
+  for (const fee of [undefined, null, -1, "12000", "invalid", true, Infinity, NaN])
+    assert.equal(mounting.isMountableStringByFee(fee), false);
+});

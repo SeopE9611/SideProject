@@ -10,6 +10,13 @@ import type {
   ProductBadge,
 } from "./ProductDetailClient.types";
 
+// 상세 표시용 합계다. 장바구니와 바로구매에는 기존 단가를 전달한다.
+export function getProductDetailTotals(unitPrice: number, mountingFee: number, quantity: number) {
+  const qtyTotal = unitPrice * quantity;
+  const mountingFeeTotal = mountingFee * quantity;
+  return { qtyTotal, mountingFeeTotal, serviceTotal: qtyTotal + mountingFeeTotal };
+}
+
 export function getGuestOrderModeClient(): GuestOrderMode {
   // 클라이언트에서는 NEXT_PUBLIC_만 접근 가능
   // 기본값은 legacy(= 비회원 주문 흐름 숨김)로 두어 실수 노출을 방지

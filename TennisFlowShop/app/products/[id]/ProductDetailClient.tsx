@@ -69,6 +69,7 @@ import {
   getColorLabel,
   getGuestOrderModeClient,
   getProductDetailBadges,
+  getProductDetailTotals,
   isColorSoldOut,
   normalizeGaugeDisplayLabel,
 } from "./ProductDetailClient.utils";
@@ -228,11 +229,9 @@ export default function ProductDetailClient({ product }: { product: any }) {
     fetcher,
   });
 
-  // 합계 계산
-  const unitPrice = displayPrice;
-  const qtyTotal = unitPrice * quantity;
-  const mountingFee = Number(product?.mountingFee ?? 0);
-  const serviceTotal = qtyTotal + mountingFee;
+  const { qtyTotal, mountingFeeTotal, serviceTotal } = getProductDetailTotals(
+    displayPrice, Number(product?.mountingFee ?? 0), quantity,
+  );
   const canCheckoutWithService = isMountableStringByFee(product?.mountingFee);
   const isApplyFlow = searchParams.get("from") === "apply";
   const careItemId =
@@ -1065,7 +1064,7 @@ export default function ProductDetailClient({ product }: { product: any }) {
                       </span>
                     </div>
                     <p className="break-keep text-ui-label text-muted-foreground">
-                      상품가 {qtyTotal.toLocaleString()}원 + 장착비 {mountingFee.toLocaleString()}원
+                      상품가 {qtyTotal.toLocaleString()}원 + 장착비 {mountingFeeTotal.toLocaleString()}원
                     </p>
                   </div>
                 ) : undefined
