@@ -1,5 +1,8 @@
 "use client";
 
+import Image from "next/image";
+import { useState } from "react";
+import { getEffectiveRacketPrice } from "@/lib/racket-pricing";
 import useSWR from "swr";
 import { useRouter } from "next/navigation";
 import AdminRacketForm, { type RacketForm } from "@/app/admin/rackets/_components/AdminRacketForm";
@@ -56,7 +59,7 @@ function StockChip({ id, total }: { id: string; total: number }) {
   );
 }
 
-export default function AdminRacketEditClient({ id }: { id: string }) {
+export default function AdminRacketEditClient({ id, readOnly }: { id: string; readOnly: boolean }) {
   const r = useRouter();
   const { data, isLoading, error } = useSWR<AdminRacketDetail>(
     `/api/admin/rackets/${id}`,
@@ -77,6 +80,7 @@ export default function AdminRacketEditClient({ id }: { id: string }) {
   };
 
   const onSubmit = async (payload: RacketForm) => {
+    if (readOnly) return;
     await adminMutator(`/api/admin/rackets/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -86,6 +90,7 @@ export default function AdminRacketEditClient({ id }: { id: string }) {
   };
 
   const onDelete = async () => {
+    if (readOnly) return;
     try {
       await adminMutator(`/api/admin/rackets/${id}`, {
         method: "DELETE",
@@ -131,6 +136,8 @@ export default function AdminRacketEditClient({ id }: { id: string }) {
       </AdminPageShell>
     );
   }
+
+  if (readOnly) return <RacketInfo data={data} />;
 
   return (
     <AdminPageShell variant="wide">
@@ -188,4 +195,43 @@ export default function AdminRacketEditClient({ id }: { id: string }) {
       </div>
     </AdminPageShell>
   );
+}
+
+// Demo에서는 편집 폼, 업로더, 이탈 경고와 삭제 Dialog를 마운트하지 않는다.
+function RacketInfo({ data }: { data: AdminRacketDetail }) {
+  const [step, setStep] = useState(0);
+  const { spec, rental, marketing } = data;
+  const money = (value?: number) => typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value.toLocaleString("ko-KR") + "원" : "미확인";
+  const groups = [
+    { 브랜드: racketBrandLabel(data.brand), 모델: data.model, 연식: data.year, 등급: data.condition,
+      검색어: data.searchKeywords?.join(", ") },
+    { "무게 (g)": spec?.weight, "밸런스 (mm)": spec?.balance, "헤드 크기 (in²)": spec?.headSize,
+      "길이 (in)": spec?.lengthIn, 스윙웨이트: spec?.swingWeight, 강성: spec?.stiffnessRa,
+      패턴: spec?.pattern, 그립: spec?.gripSize },
+    { 정가: money(data.price), 판매가: money(getEffectiveRacketPrice(data)), 배송비: money(data.shippingFee),
+      수량: data.quantity, "저장 상태": data.status,
+      스토어: data.isVisible === false || ["inactive", "비노출"].includes(data.status) ? "숨김" : "노출",
+      마케팅: [marketing?.isFeatured && "추천", marketing?.isNew && "신상품"].filter(Boolean).join(", "),
+      대여: rental?.enabled ? "지원" : rental?.disabledReason || "미지원",
+      "7일": money(rental?.fee?.d7), "15일": money(rental?.fee?.d15), "30일": money(rental?.fee?.d30),
+      보증금: money(rental?.deposit) },
+  ];
+  return <AdminPageShell className="space-y-5">
+    <h1 className="text-xl font-bold">{data.model} · 조회 전용</h1>
+    <div className="flex flex-wrap gap-2">
+      {["기본 정보", "상세 스펙", "판매 및 대여", "이미지"].map((label, i) =>
+        <Button key={label} aria-pressed={step === i} variant={step === i ? "default" : "outline"} onClick={() => setStep(i)}>{label}</Button>)}
+    </div>
+    {step === 3 ? <div className="flex flex-wrap gap-3">
+      {data.images?.length ? data.images.map((src, i) =>
+        <Image key={i} src={src || "/placeholder.svg"} width={240} height={240} unoptimized
+          className="rounded-xl object-contain" alt={data.model + " 이미지 " + (i + 1)} />) : "등록된 이미지가 없습니다."}
+    </div> : <dl className="grid grid-cols-[auto_1fr] gap-4 rounded-xl border bg-card p-5">
+      {Object.entries(groups[step]).map(([label, value]) => <div className="contents" key={label}>
+        <dt className="text-muted-foreground">{label}</dt><dd className="break-words">{value || value === 0 ? value : "—"}</dd>
+      </div>)}
+    </dl>}
+    <Button asChild variant="outline"><Link href="/admin/rackets">목록으로 돌아가기</Link></Button>
+  </AdminPageShell>;
 }

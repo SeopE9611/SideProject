@@ -1,729 +1,200 @@
 "use client";
 
-import AdminFilterBar from "@/components/admin/AdminFilterBar";
-import {
-  AdminListBody,
-  AdminListCell,
-  AdminListColumnHeader,
-  AdminListPrimary,
-  AdminListRow,
-  AdminListTable,
-  AdminMoneyBlock,
-  AdminRowActions,
-  AdminStatusGroup,
-} from "@/components/admin/AdminListTable";
-import AdminPageHeader from "@/components/admin/AdminPageHeader";
-import AdminPageShell from "@/components/admin/AdminPageShell";
-import AdminRowActionMenu from "@/components/admin/AdminRowActionMenu";
-import { AdminSemanticBadge as SemanticBadge } from "@/components/admin/AdminSemanticBadge";
-import { adminSurface, adminTypography } from "@/components/admin/admin-typography";
-import { RacketBadge } from "@/components/badges/RacketBadge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
-import { getAdminErrorMessage } from "@/lib/admin/adminFetcher";
-import { getRacketAvailabilityState } from "@/lib/badge-style";
-import { racketBrandLabel } from "@/lib/constants";
-import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
-import { cn } from "@/lib/utils";
-import {
-  AlertTriangle,
-  CheckCircle,
-  ClipboardList,
-  Package,
-  Plus,
-  Search,
-  XCircle,
-} from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
-
-function RacketAvailabilityContent({ item }: { item: Item }) {
-  const { data } = useSWR<{ ok: boolean; available: number }>(
-    `/api/admin/rentals/active-count/${item.id}`,
-    authenticatedSWRFetcher,
-    {
-      dedupingInterval: 5000,
-      revalidateOnFocus: false,
-      revalidateOnReconnect: false,
-    },
-  );
-
-  const qty = Math.max(0, Number(item.quantity ?? 1));
-  const ready = data !== undefined;
-  const avail = ready ? Math.min(qty, Math.max(0, Number(data?.available ?? 0))) : 0;
-  const rentedCount = ready ? Math.max(0, qty - avail) : 0;
-
-  const availability = getRacketAvailabilityState({
-    ready,
-    quantity: qty,
-    available: avail,
-    rentedCount,
-    rentalEnabled: item.rental?.enabled,
-    status: item.status,
-    isVisible: item.isVisible,
-  });
-
-  const stockDisplay = (() => {
-    switch (availability) {
-      case "loading":
-        return "확인 중";
-      case "sold":
-        return "재고 없음";
-      case "rented":
-      case "all_rented":
-        return "대여 중";
-      case "unavailable":
-        return "이용 불가";
-      case "low_stock":
-        return `재고 ${avail}/${qty}`;
-      case "purchase_rental_available":
-        return qty > 1 ? `재고 ${avail}/${qty}` : "대여 가능";
-      case "purchase_available":
-        return qty > 1 ? `재고 ${avail}/${qty}` : "재고 있음";
-    }
-  })();
-
-  const isHidden =
-    item.isVisible === false || item.status === "inactive" || item.status === "비노출";
-
-  return (
-    <AdminStatusGroup
-      primary={
-        <RacketBadge
-          kind="availability"
-          state={availability}
-          size="sm"
-          className={adminTypography.badgeLabel}
-        />
-      }
-      secondary={stockDisplay}
-      alert={isHidden ? "스토어 숨김" : undefined}
-    />
-  );
-}
+import { Check, Clock, LayoutGrid, Plus, ShoppingBag, CircleCheck } from "lucide-react";
+import AdminPageShell from "@/components/admin/AdminPageShell";
+import AdminRowActionMenu from "@/components/admin/AdminRowActionMenu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { racketBrandLabel } from "@/lib/constants";
+import { authenticatedSWRFetcher } from "@/lib/fetchers/authenticatedSWRFetcher";
+import { filters, racketQuery, sorts, views } from "../racketQuery";
+import styles from "./rackets.module.css";
 
 type Item = {
-  id: string;
-  brand: string;
-  model: string;
-  price: number;
-  condition: "A" | "B" | "C";
-  status: "available" | "rented" | "sold" | "inactive" | "비노출";
-  isVisible?: boolean;
-  rental?: {
-    enabled: boolean;
-    deposit: number;
-    fee: { d7: number; d15: number; d30: number };
-  };
-  images?: string[];
-  quantity?: number;
-  marketing?: {
-    isFeatured?: boolean;
-    isNew?: boolean;
-    isSale?: boolean;
-    salePrice?: number;
-  };
+  id: string; brand: string; model: string; condition: keyof typeof filters.grade;
+  images?: string[]; status: string; hidden: boolean; sold: boolean;
+  price: number; effectivePrice: number; sale: boolean;
+  marketing: { isNew: boolean; isFeatured: boolean };
+  rental?: { enabled: boolean; disabledReason?: string; deposit?: number;
+    fee?: { d7?: number; d15?: number; d30?: number } };
+  sellable: boolean; rentable: boolean; stock: number | null; rented: number;
+  available: number | null; full: boolean; partial: boolean;
 };
+type Result = { items: Item[]; total: number; page: number; counts: Record<keyof typeof views | "hidden", number> };
+const icons = { all: LayoutGrid, sellable: ShoppingBag, active: Clock, sold: CircleCheck };
+const labels = { grade: "전체 등급", rent: "전체 대여", visibility: "전체 노출", exposure: "전체 마케팅" };
+const won = (n?: number) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n.toLocaleString("ko-KR") + "원" : "확인 필요";
 
-function ConditionBadge({ condition }: { condition: string }) {
-  return (
-    <RacketBadge
-      kind="condition"
-      state={condition}
-      size="sm"
-      className={adminTypography.badgeLabel}
-    />
-  );
+function RacketRow({ item: r, readOnly }: { item: Item; readOnly: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const image = r.images?.find(src => typeof src === "string" && /^(https?:\/\/|\/[^/])/.test(src.trim()))?.trim();
+  const name = racketBrandLabel(r.brand) + " " + r.model;
+  const detail = "/rackets/" + r.id;
+  const fees = r.rental?.fee;
+  const warning = r.stock == null || r.rented > r.stock || (r.sold && r.rented > 0) ||
+    (r.status === "rented" && !r.full);
+  const state = r.sold ? "판매 완료" : warning ? "확인 필요" : r.full ? "전량 대여 중"
+    : r.rentable ? "구매·대여 가능" : r.sellable ? "구매 가능" : r.hidden ? "판매 중지"
+    : r.stock === 0 ? "재고 없음" : "확인 필요";
+  return <article className="border-t bg-card motion-safe:transition-colors hover:bg-muted/40">
+    <div className={styles.row}>
+      <Link className="flex items-center gap-3 hover:underline" href={detail} aria-label={name + (r.hidden ? " 관리자 미리보기" : " 상세 보기")}>
+        <Image src={failed || !image ? "/placeholder.svg" : image} alt={name} width={52} height={58}
+          unoptimized onError={() => setFailed(true)} className="h-[58px] w-[52px] shrink-0 rounded-xl bg-muted object-contain" />
+        <span><small>{racketBrandLabel(r.brand)}</small><strong className="text-[15px]">{r.model}</strong></span>
+      </Link>
+      <div>
+        <strong>{filters.grade[r.condition] ?? "등급 미확인"}</strong>
+        <small>{[r.marketing.isFeatured && "추천", r.marketing.isNew && "신상품", r.sale && "할인"].filter(Boolean).join(" · ")}</small>
+        <span className={r.hidden ? "text-warning" : "text-muted-foreground"}>{r.hidden ? "스토어 숨김" : "스토어 노출"}</span>
+      </div>
+      <div className={styles.money}><span className={styles.mobile}>판매가</span>
+        <strong>{won(r.effectivePrice)}</strong>{r.sale && <small><del>{won(Number(r.price))}</del></small>}
+      </div>
+      <div>{r.rental?.enabled ? <>
+        <button type="button" aria-expanded={open} aria-controls={"fees-" + r.id}
+          aria-label={name + " 기간별 대여료 7일 " + won(fees?.d7)}
+          onClick={() => setOpen(!open)} className="min-h-8 font-semibold text-primary hover:underline">
+          7일 {won(fees?.d7)} {open ? "▴" : "▾"}</button>
+        <small>보증금 {won(r.rental.deposit)}</small>
+      </> : <>대여 미지원<small>{r.rental?.disabledReason}</small></>}</div>
+      <div>
+        <span className={`rounded-md bg-muted px-2 py-1 text-xs font-semibold ${warning ? "text-warning" : r.sellable ? "text-success" : r.full ? "text-info" : ""}`}>{state}</span>
+        <small>{r.available == null ? "재고 미확인" : `가용 ${r.available}/${r.stock}개`}
+          {r.rented > 0 && ` · 대여 중 ${r.rented}개`}</small>
+        {warning && <small>재고·대여 상태 확인 필요</small>}
+      </div>
+      <div className="flex items-center justify-end gap-1">
+        <Button variant="outline" asChild><Link href={`/admin/rackets/${r.id}/edit`}>{readOnly ? "정보 보기" : "수정"}</Link></Button>
+        {!readOnly && <AdminRowActionMenu ariaLabel={name + " 추가 작업 " + r.id.slice(-6)}>
+          <DropdownMenuItem asChild><Link href={detail}>{r.hidden ? "관리자 미리보기" : "상세 보기"}</Link></DropdownMenuItem>
+        </AdminRowActionMenu>}
+      </div>
+    </div>
+    {r.rental?.enabled && <div hidden={!open} id={"fees-" + r.id}>
+      <dl className="grid grid-cols-2 gap-3 border-t bg-muted/50 p-4 text-center tabular-nums sm:grid-cols-4">
+        {Object.entries({ "7일": fees?.d7, "15일": fees?.d15, "30일": fees?.d30, 보증금: r.rental.deposit }).map(([label, value]) =>
+          <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd>{won(value)}</dd></div>)}
+      </dl>
+    </div>}
+  </article>;
 }
 
-const RACKET_LIST_COLUMNS =
-  "grid-cols-[minmax(280px,1.3fr)_minmax(210px,0.95fr)_140px_minmax(220px,1fr)_116px]";
-
-export default function AdminRacketsClient() {
-  const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [conditionFilter, setConditionFilter] = useState<string>("all");
-  const [exposureFilter, setExposureFilter] = useState<string>("all");
-
-  const resetFilters = () => {
-    setSearchQuery("");
-    setStatusFilter("all");
-    setConditionFilter("all");
-    setExposureFilter("all");
-  };
-
-  const applyQuickView = ({
-    status = "all",
-    exposure = "all",
-  }: {
-    status?: string;
-    exposure?: string;
-  }) => {
-    setSearchQuery("");
-    setStatusFilter(status);
-    setConditionFilter("all");
-    setExposureFilter(exposure);
-  };
-
-  const qs = new URLSearchParams({
-    page: "1",
-    pageSize: "50",
-    q: searchQuery,
-    status: statusFilter === "all" ? "" : statusFilter,
-    exposure: exposureFilter,
-  });
-
-  const { data, isLoading, error } = useSWR<{
-    items: Item[];
-    total: number;
-    page: number;
-    pageSize: number;
-  }>(`/api/admin/rackets?${qs.toString()}`, authenticatedSWRFetcher, {
-    revalidateOnFocus: false,
-    revalidateOnReconnect: false,
-  });
-
-  const commonErrorMessage = error ? getAdminErrorMessage(error) : null;
-  // 로딩/에러/실데이터를 분리해서 상단 설명과 본문 상태가 충돌하지 않도록 관리한다.
-  const hasDataError = !!commonErrorMessage;
-  const hasResolvedData = !isLoading && !hasDataError && !!data;
-  const items = hasResolvedData ? (data?.items ?? []) : [];
-  const filteredItems = useMemo(() => {
-    if (!items.length) return [];
-
-    return items.filter((item) => {
-      const matchesCondition = conditionFilter === "all" || item.condition === conditionFilter;
-
-      return matchesCondition;
-    });
-  }, [items, conditionFilter]);
-
-  const hasActiveTableFilter =
-    searchQuery.trim().length > 0 ||
-    statusFilter !== "all" ||
-    conditionFilter !== "all" ||
-    exposureFilter !== "all";
-
-  const activeFilterLabels = useMemo(() => {
-    const labels: string[] = [];
-
-    if (searchQuery.trim()) {
-      labels.push(`검색어: ${searchQuery.trim()}`);
-    }
-
-    const statusLabelMap: Record<string, string> = {
-      available: "판매가능",
-      rented: "대여중",
-      sold: "판매완료",
-      inactive: "비노출",
-    };
-
-    const conditionLabelMap: Record<string, string> = {
-      A: "A급",
-      B: "B급",
-      C: "C급",
-    };
-
-    const exposureLabelMap: Record<string, string> = {
-      featured: "추천 상품",
-      new: "신상품",
-      sale: "할인 상품",
-    };
-
-    if (statusFilter !== "all") {
-      labels.push(statusLabelMap[statusFilter] ?? statusFilter);
-    }
-
-    if (conditionFilter !== "all") {
-      labels.push(conditionLabelMap[conditionFilter] ?? conditionFilter);
-    }
-
-    if (exposureFilter !== "all") {
-      labels.push(exposureLabelMap[exposureFilter] ?? exposureFilter);
-    }
-
-    return labels;
-  }, [searchQuery, statusFilter, conditionFilter, exposureFilter]);
-
-  const currentViewLabel = useMemo(() => {
-    if (!hasActiveTableFilter) return "전체 라켓";
-    if (!searchQuery.trim() && conditionFilter === "all" && exposureFilter === "all") {
-      if (statusFilter === "available") return "판매가능 라켓";
-      if (statusFilter === "rented") return "대여중 라켓";
-      if (statusFilter === "sold") return "판매완료 라켓";
-      if (statusFilter === "inactive") return "비노출 라켓";
-    }
-
-    if (!searchQuery.trim() && statusFilter === "all" && conditionFilter === "all") {
-      if (exposureFilter === "featured") return "추천 라켓";
-      if (exposureFilter === "new") return "신상품 라켓";
-      if (exposureFilter === "sale") return "할인 라켓";
-    }
-
-    return "사용자 지정 조건";
-  }, [hasActiveTableFilter, searchQuery, statusFilter, conditionFilter, exposureFilter]);
-
-  const stats = useMemo(() => {
-    const total = filteredItems.length;
-    const available = filteredItems.filter((item) => item.status === "available").length;
-    const rented = filteredItems.filter((item) => item.status === "rented").length;
-    const sold = filteredItems.filter((item) => item.status === "sold").length;
-    return { total, available, rented, sold };
-  }, [filteredItems]);
-
-  const kpiStatus = hasDataError
-    ? "error"
-    : isLoading && !data
-      ? "loading"
-      : hasResolvedData
-        ? "ready"
-        : "pending";
-
-  const renderKpiValue = (value: number) => {
-    if (kpiStatus === "loading")
-      return <span className="inline-block h-7 w-12 rounded bg-muted animate-pulse align-middle" />;
-    if (kpiStatus !== "ready") return "-";
-    return value;
-  };
-
-  return (
-    <AdminPageShell variant="wide" className="space-y-6">
-      <AdminPageHeader
-        variant="compact"
-        title="라켓 관리"
-        description="판매·대여 라켓의 노출 상태, 가격, 재고, 대여 가능 여부, 배송비를 한 곳에서 관리합니다."
-        icon={ClipboardList}
-        scope="범위: 등록된 라켓"
-        helperText="신규 등록 전 가격·배송비·재고 정보를 확인하고, 대여 가능 라켓은 상태와 노출 여부를 우선 점검하세요."
-        actions={
-          <Button variant="outline" size="sm" asChild>
-            <Link href="/admin/operations">오늘 처리할 일 보기</Link>
-          </Button>
-        }
-      />
-
-      <section aria-label="라켓 운영 현황">
-        <Card className={cn(adminSurface.card, "overflow-hidden")}>
-          <CardContent className="grid gap-px bg-border/60 p-0 grid-cols-4">
-            {[
-              {
-                label: "전체 라켓",
-                icon: <Package className="h-4 w-4 text-primary" />,
-                value: stats.total,
-                bgColor: "bg-muted",
-              },
-              {
-                label: "판매 가능",
-                icon: <CheckCircle className="h-4 w-4 text-success" />,
-                value: stats.available,
-                bgColor: "bg-success/10 dark:bg-success/15",
-              },
-              {
-                label: "대여 중",
-                icon: <AlertTriangle className="h-4 w-4 text-warning" />,
-                value: stats.rented,
-                bgColor: "bg-warning/10 dark:bg-warning/15",
-              },
-              {
-                label: "판매 완료",
-                icon: <XCircle className="h-4 w-4 text-destructive" />,
-                value: stats.sold,
-                bgColor: "bg-destructive/10 dark:bg-destructive/15",
-              },
-            ].map((c) => (
-              <div
-                key={c.label}
-                className="flex min-w-0 items-center justify-between gap-3 bg-card px-4 py-3"
-              >
-                <div className="min-w-0">
-                  <p className={adminTypography.metaMuted}>{c.label}</p>
-                  <p className={adminTypography.kpiValueCompact}>{renderKpiValue(c.value)}</p>
-                </div>
-                <div
-                  className={cn(
-                    c.bgColor,
-                    "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border",
-                  )}
-                >
-                  {c.icon}
-                </div>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      </section>
-      <AdminFilterBar
-        quickFilters={
-          <>
-            <span className={cn("mr-1", adminTypography.panelTitleCompact)}>빠른 보기</span>
-            {[
-              {
-                label: "전체",
-                active: !hasActiveTableFilter,
-                onClick: resetFilters,
-              },
-              {
-                label: "판매가능",
-                active:
-                  statusFilter === "available" &&
-                  exposureFilter === "all" &&
-                  conditionFilter === "all" &&
-                  !searchQuery.trim(),
-                onClick: () => applyQuickView({ status: "available" }),
-              },
-              {
-                label: "대여중",
-                active:
-                  statusFilter === "rented" &&
-                  exposureFilter === "all" &&
-                  conditionFilter === "all" &&
-                  !searchQuery.trim(),
-                onClick: () => applyQuickView({ status: "rented" }),
-              },
-              {
-                label: "판매완료",
-                active:
-                  statusFilter === "sold" &&
-                  exposureFilter === "all" &&
-                  conditionFilter === "all" &&
-                  !searchQuery.trim(),
-                onClick: () => applyQuickView({ status: "sold" }),
-              },
-              {
-                label: "비노출",
-                active:
-                  statusFilter === "inactive" &&
-                  exposureFilter === "all" &&
-                  conditionFilter === "all" &&
-                  !searchQuery.trim(),
-                onClick: () => applyQuickView({ status: "inactive" }),
-              },
-              {
-                label: "추천",
-                active:
-                  exposureFilter === "featured" &&
-                  statusFilter === "all" &&
-                  conditionFilter === "all" &&
-                  !searchQuery.trim(),
-                onClick: () => applyQuickView({ exposure: "featured" }),
-              },
-              {
-                label: "신상품",
-                active:
-                  exposureFilter === "new" &&
-                  statusFilter === "all" &&
-                  conditionFilter === "all" &&
-                  !searchQuery.trim(),
-                onClick: () => applyQuickView({ exposure: "new" }),
-              },
-              {
-                label: "할인",
-                active:
-                  exposureFilter === "sale" &&
-                  statusFilter === "all" &&
-                  conditionFilter === "all" &&
-                  !searchQuery.trim(),
-                onClick: () => applyQuickView({ exposure: "sale" }),
-              },
-            ].map((preset) => (
-              <Button
-                key={preset.label}
-                type="button"
-                size="sm"
-                variant={preset.active ? "default" : "outline"}
-                onClick={preset.onClick}
-                className="h-8 rounded-lg px-3"
-              >
-                {preset.label}
-              </Button>
-            ))}
-          </>
-        }
-        actions={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-9"
-              onClick={resetFilters}
-            >
-              필터 초기화
-            </Button>
-            <Button asChild size="sm" className="h-9">
-              <Link href="/admin/rackets/new">
-                <Plus className="mr-2 h-4 w-4" />
-                라켓 등록
-              </Link>
-            </Button>
-          </>
-        }
-        activeFilters={
-          <>
-            <span className="font-medium text-foreground/80">현재 보기: {currentViewLabel}</span>
-            {activeFilterLabels.length > 0 ? (
-              activeFilterLabels.map((label) => (
-                <SemanticBadge key={label} tone="neutral" size="xs">
-                  {label}
-                </SemanticBadge>
-              ))
-            ) : (
-              <SemanticBadge tone="neutral" emphasis="outline" size="xs">
-                전체 조건
-              </SemanticBadge>
-            )}
-            <span className={cn("tabular-nums", adminTypography.metaMuted)}>
-              {hasResolvedData
-                ? `검색된 라켓: ${filteredItems.length.toLocaleString("ko-KR")}개`
-                : "라켓 목록을 불러오는 중입니다."}
-            </span>
-          </>
-        }
-      >
-        <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-[minmax(240px,2fr)_repeat(3,minmax(130px,1fr))]">
-          <div className="relative min-w-0">
-            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-            <Input
-              type="search"
-              placeholder="브랜드, 모델 검색..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-9 w-full min-w-0 border-border bg-card pl-8 focus:border-border dark:focus:border-border"
-            />
-          </div>
-          <div className="min-w-0">
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="h-9 w-full min-w-0 border-border">
-                <SelectValue placeholder="상태 필터" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">전체 상태</SelectItem>
-                <SelectItem value="available">판매가능</SelectItem>
-                <SelectItem value="rented">대여중</SelectItem>
-                <SelectItem value="sold">판매완료</SelectItem>
-                <SelectItem value="inactive">비노출</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="min-w-0">
-            <Select value={conditionFilter} onValueChange={setConditionFilter}>
-              <SelectTrigger className="h-9 w-full min-w-0 border-border">
-                <SelectValue placeholder="등급 필터" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">전체 등급</SelectItem>
-                <SelectItem value="A">A급 (최상)</SelectItem>
-                <SelectItem value="B">B급 (양호)</SelectItem>
-                <SelectItem value="C">C급 (보통)</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="min-w-0">
-            <Select value={exposureFilter} onValueChange={setExposureFilter}>
-              <SelectTrigger className="h-9 w-full min-w-0 border-border">
-                <SelectValue placeholder="노출 유형" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">전체 노출 유형</SelectItem>
-                <SelectItem value="featured">추천 상품</SelectItem>
-                <SelectItem value="new">신상품</SelectItem>
-                <SelectItem value="sale">할인 상품</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-      </AdminFilterBar>
-      <AdminListTable
-        title="라켓 목록"
-        viewLabel={currentViewLabel}
-        resultLabel={
-          hasDataError
-            ? "불러오기 실패"
-            : hasResolvedData
-              ? `총 ${filteredItems.length.toLocaleString("ko-KR")}개`
-              : "불러오는 중…"
-        }
-        description="라켓 기본 정보, 등급과 노출 속성, 가격, 판매·대여 상태와 관리 작업을 한 행에서 확인합니다."
-        columnsClassName={RACKET_LIST_COLUMNS}
-        ariaLabel="라켓 관리 목록"
-      >
-        <AdminListColumnHeader columnsClassName={RACKET_LIST_COLUMNS}>
-          <div role="columnheader" className="min-w-0 px-4 py-2.5">
-            라켓
-          </div>
-
-          <div role="columnheader" className="min-w-0 px-4 py-2.5">
-            등급 / 노출
-          </div>
-
-          <div role="columnheader" className="min-w-0 px-4 py-2.5 text-right">
-            가격
-          </div>
-
-          <div role="columnheader" className="min-w-0 px-4 py-2.5">
-            판매·대여 / 재고
-          </div>
-
-          <div role="columnheader" className="min-w-0 px-2 py-2.5 text-right">
-            작업
-          </div>
-        </AdminListColumnHeader>
-
-        <AdminListBody>
-          {hasDataError ? (
-            <AdminListRow columnsClassName={RACKET_LIST_COLUMNS} ariaLabel="라켓 목록 오류">
-              <AdminListCell className="col-span-5 py-10 text-center text-destructive">
-                {commonErrorMessage ?? "라켓 목록을 불러오지 못했습니다."}
-              </AdminListCell>
-            </AdminListRow>
-          ) : isLoading ? (
-            Array.from({ length: 6 }).map((_, rowIdx) => (
-              <AdminListRow
-                key={`admin-rackets-loading-row-${rowIdx}`}
-                columnsClassName={RACKET_LIST_COLUMNS}
-                ariaLabel="라켓 목록 불러오는 중"
-              >
-                <AdminListCell>
-                  <Skeleton className="h-14 w-full" />
-                </AdminListCell>
-
-                <AdminListCell>
-                  <Skeleton className="h-14 w-full" />
-                </AdminListCell>
-
-                <AdminListCell align="end">
-                  <Skeleton className="h-7 w-24" />
-                </AdminListCell>
-
-                <AdminListCell>
-                  <Skeleton className="h-14 w-full" />
-                </AdminListCell>
-
-                <AdminListCell align="end" className="px-2">
-                  <Skeleton className="h-7 w-24" />
-                </AdminListCell>
-              </AdminListRow>
-            ))
-          ) : !filteredItems.length ? (
-            <AdminListRow columnsClassName={RACKET_LIST_COLUMNS} ariaLabel="라켓 목록 없음">
-              <AdminListCell className="col-span-5 py-16 text-center">
-                <div className="flex flex-col items-center gap-2">
-                  <Search className="h-8 w-8 text-muted-foreground/50" />
-                  <p className={adminTypography.body}>
-                    {hasActiveTableFilter
-                      ? "현재 조건에 맞는 라켓이 없습니다."
-                      : "등록된 라켓이 없습니다."}
-                  </p>
-                </div>
-              </AdminListCell>
-            </AdminListRow>
-          ) : (
-            filteredItems.map((item) => {
-              const regularPrice = Math.max(0, Number(item.price ?? 0));
-              const salePrice = Math.max(0, Number(item.marketing?.salePrice ?? 0));
-              const isFeatured = item.marketing?.isFeatured === true;
-              const isNew = item.marketing?.isNew === true;
-
-              const hasValidSale =
-                item.marketing?.isSale === true && salePrice > 0 && salePrice < regularPrice;
-
-              const hasExposureLabel = isFeatured || isNew || hasValidSale;
-
-              const isHidden =
-                item.isVisible === false || item.status === "inactive" || item.status === "비노출";
-
-              const thumbnail = item.images?.find(
-                (image) => typeof image === "string" && image.trim().length > 0,
-              );
-
-              return (
-                <AdminListRow
-                  key={item.id}
-                  columnsClassName={RACKET_LIST_COLUMNS}
-                  ariaLabel={`${racketBrandLabel(item.brand)} ${item.model} 라켓`}
-                >
-                  <AdminListCell>
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-md border border-border bg-muted/30">
-                        <Image
-                          src={thumbnail ?? "/placeholder.svg"}
-                          alt={thumbnail ? `${item.model} 라켓 이미지` : "라켓 이미지 없음"}
-                          fill
-                          sizes="44px"
-                          className="object-cover"
-                        />
-                      </div>
-
-                      <AdminListPrimary title={racketBrandLabel(item.brand)} meta={item.model} />
-                    </div>
-                  </AdminListCell>
-
-                  <AdminListCell>
-                    <div className="min-w-0 space-y-1.5">
-                      <ConditionBadge condition={item.condition} />
-
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        {isFeatured ? <SemanticBadge tone="brand">추천</SemanticBadge> : null}
-
-                        {isNew ? <SemanticBadge tone="info">신상품</SemanticBadge> : null}
-
-                        {hasValidSale ? <SemanticBadge tone="danger">할인</SemanticBadge> : null}
-
-                        {!hasExposureLabel ? (
-                          <span className={adminTypography.caption}>기본 노출</span>
-                        ) : null}
-                      </div>
-                    </div>
-                  </AdminListCell>
-
-                  <AdminListCell align="end">
-                    <AdminMoneyBlock
-                      amount={`${(hasValidSale ? salePrice : regularPrice).toLocaleString(
-                        "ko-KR",
-                      )}원`}
-                      meta={
-                        hasValidSale ? `정가 ${regularPrice.toLocaleString("ko-KR")}원` : undefined
-                      }
-                    />
-                  </AdminListCell>
-
-                  <AdminListCell>
-                    <RacketAvailabilityContent item={item} />
-                  </AdminListCell>
-
-                  <AdminListCell align="end" className="px-2">
-                    <AdminRowActions>
-                      <Button asChild size="sm" variant="outline">
-                        <Link href={`/admin/rackets/${item.id}/edit`}>수정</Link>
-                      </Button>
-
-                      <AdminRowActionMenu ariaLabel={`${item.model || "라켓"} 작업 메뉴 열기`}>
-                        <DropdownMenuItem asChild className="whitespace-nowrap">
-                          <Link href={`/rackets/${item.id}`}>
-                            {isHidden ? "관리자 미리보기" : "상세 보기"}
-                          </Link>
-                        </DropdownMenuItem>
-                      </AdminRowActionMenu>
-                    </AdminRowActions>
-                  </AdminListCell>
-                </AdminListRow>
-              );
-            })
-          )}
-        </AdminListBody>
-      </AdminListTable>
-    </AdminPageShell>
+export default function AdminRacketsClient({ readOnly }: { readOnly: boolean }) {
+  const raw = useSearchParams().toString();
+  const params = racketQuery(new URLSearchParams(raw));
+  const page = Number(params.get("page") ?? 1);
+  const [draft, setDraft] = useState(params.get("q") ?? "");
+  const title = useRef<HTMLHeadingElement>(null);
+  const { data, error, isLoading, isValidating, mutate } = useSWR<Result>(
+    "/api/admin/rackets?pageSize=20&" + params, authenticatedSWRFetcher,
+    { keepPreviousData: true, revalidateOnFocus: false, shouldRetryOnError: false },
   );
+  const max = Math.max(1, Math.ceil((data?.total ?? 0) / 20));
+  const update = (patch: Record<string, string>, clear = false, replace = false) => {
+    const next = clear ? new URLSearchParams() : new URLSearchParams(params);
+    next.delete("page");
+    if (!clear) next.set("q", draft);
+    for (const [key, value] of Object.entries(patch)) next.set(key, value);
+    const clean = racketQuery(next);
+    setDraft(clean.get("q") ?? "");
+    if (clean.toString() !== raw) {
+      const href = location.pathname + (clean.size ? "?" + clean : "");
+      if (replace) history.replaceState(null, "", href);
+      else history.pushState(null, "", href);
+    }
+  };
+  useEffect(() => { setDraft(new URLSearchParams(raw).get("q") ?? ""); }, [raw]);
+  useEffect(() => {
+    if (draft.trim().replace(/\s+/g, " ") === (params.get("q") ?? "")) return;
+    const timer = window.setTimeout(() => update({ q: draft }, false, true), 350);
+    return () => window.clearTimeout(timer);
+  }, [draft, raw]);
+  useEffect(() => {
+    if (data && !error && !isLoading && data.page === page && page > max)
+      update({ page: String(max) }, false, true);
+  }, [data, error, isLoading, page, max]);
+
+  const reset = () => update({}, true);
+  const sort = params.get("sort");
+  const desc = params.has("dir");
+  const header = (key: string, label: string) => {
+    const active = sort === key;
+    return <button className="hover:underline" aria-label={label + (active ? desc ? " 내림차순, 기본순으로 변경" : " 오름차순, 내림차순으로 변경" : " 오름차순 정렬")}
+      onClick={() => update({ sort: active && desc ? "" : key, dir: active && !desc ? "desc" : "" })}>
+      {label} {active ? desc ? "↓" : "↑" : "↕"}</button>;
+  };
+  const add = !readOnly && <Button asChild><Link href="/admin/rackets/new"><Plus size={16} />라켓 등록</Link></Button>;
+  const hidden = params.get("visibility") === "hidden";
+  const count = (key: keyof Result["counts"]) => error ? "확인 실패" : data ? data.counts[key].toLocaleString() : "…";
+  const start = Math.max(1, Math.min(page - 2, max - 4));
+  return <AdminPageShell variant="wide" className={styles.shell}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h1 className="text-xl font-bold sm:text-[26px]">중고 라켓 관리</h1>
+      {readOnly ? <span className="text-sm text-muted-foreground">조회 전용</span> : add}
+    </div>
+    <div className={styles.kpis}>
+      {(Object.keys(views) as (keyof typeof views)[]).map(key => {
+        const selected = (params.get("view") ?? "all") === key;
+        const Icon = icons[key];
+        return <button key={key} aria-pressed={selected} onClick={() => update({ view: key }, true)}>
+          <Icon aria-hidden className="float-right rounded-xl bg-muted p-2" size={36} />
+          <span>{views[key]} {selected && <Check className="inline" size={15} />}</span>
+          <strong>{count(key)}</strong>
+        </button>;
+      })}
+    </div>
+    <section className="overflow-hidden rounded-2xl border bg-card text-sm shadow-sm">
+      <div className={styles.tools}>
+        <h2 tabIndex={-1} ref={title} aria-live="polite" className="scroll-mt-24 text-base font-bold">라켓 목록 {error ? "" : isLoading ? "조회 중" : data && data.total.toLocaleString() + "개"}</h2>
+        <Input type="search" aria-label="브랜드 또는 모델 검색" maxLength={100} placeholder="브랜드, 모델 검색"
+          value={draft} onChange={event => setDraft(event.target.value)} />
+        {(Object.keys(filters) as (keyof typeof filters)[]).map(key =>
+          <select key={key} aria-label={labels[key]} value={params.get(key) ?? ""} onChange={event => update({ [key]: event.target.value })}>
+            <option value="">{labels[key]}</option>
+            {Object.entries(filters[key]).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+          </select>)}
+        <Button variant="outline" onClick={reset}>초기화</Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 px-4 pb-4 text-xs text-muted-foreground">
+        <button aria-pressed={hidden} className="font-semibold aria-pressed:text-primary aria-pressed:underline"
+          onClick={() => update({ visibility: hidden ? "" : "hidden" }, true)}>스토어 숨김 {count("hidden")}개</button>
+        <span>일부 대여 중인 공개 라켓은 판매 가능에도 포함됩니다.</span>
+        <select className={styles.mobile} aria-label="정렬" value={sort ? sort + (desc ? "-desc" : "-asc") : ""}
+          onChange={event => { const [key, dir] = event.target.value.split("-"); update({ sort: key, dir: dir ?? "" }); }}>
+          <option value="">최신순</option>
+          {Object.entries(sorts).flatMap(([key, label]) => ["asc", "desc"].map(dir =>
+            <option key={key + dir} value={key + "-" + dir}>{label} {dir === "asc" ? "오름차순" : "내림차순"}</option>))}
+        </select>
+        {isValidating && data && <span role="status">이전 목록 표시 중 · 갱신 중</span>}
+      </div>
+      <div className={`${styles.row} ${styles.head}`}>
+        {header("model", "라켓")}<span>등급 · 노출</span><div className="text-right">{header("price", "판매가")}</div>
+        <span>대여료 · 보증금</span>{header("stock", "가용 재고 · 대여")}<span className="text-right">관리</span>
+      </div>
+      {error ? <div role="alert" className="space-x-3 p-8 text-center">라켓 목록과 활성 대여 정보를 확인하지 못했습니다.
+        <Button variant="outline" onClick={() => void mutate()}>다시 시도</Button></div>
+        : !data ? <p role="status" className="p-8 text-center">라켓과 대여 현황을 조회 중입니다.</p>
+        : data.items.length ? data.items.map(item => <RacketRow key={item.id} item={item} readOnly={readOnly} />)
+        : <div className="space-y-3 p-8 text-center">{!data.counts.all ? <><p>등록된 라켓이 없습니다.</p>{add}</>
+          : <><p>조건에 맞는 라켓이 없습니다.</p><Button variant="outline" onClick={reset}>모든 필터 초기화</Button></>}</div>}
+      {!error && max > 1 && <nav aria-label="라켓 페이지" className="flex flex-wrap justify-center gap-1 border-t py-3">
+        {[page - 1, ...Array.from({ length: Math.min(max, 5) }, (_, i) => start + i), page + 1].map((n, i, pages) =>
+          <Button key={i} size="sm" variant={n === page ? "default" : "outline"} disabled={isLoading || n < 1 || n > max}
+            aria-current={n === page ? "page" : undefined} onClick={() => {
+              update({ page: String(n) });
+              title.current?.focus({ preventScroll: true });
+              title.current?.scrollIntoView({ block: "start" });
+            }}>{i === 0 ? "이전" : i === pages.length - 1 ? "다음" : n}</Button>)}
+      </nav>}
+    </section>
+    <Link href="/admin/operations" className="text-sm text-muted-foreground hover:underline">오늘 처리할 일 보기</Link>
+  </AdminPageShell>;
 }
