@@ -2453,6 +2453,7 @@ const catalog = [
 const catalogIds = result => result.products.map(p => p._id).join("");
 
 // 실제 검색 컴포넌트의 이벤트와 JSX를 실행한다. DOM의 기본 포커스 이동은 모의하지 않는다.
+let searchBoxId = 0;
 function mountSearchBox() {
   const hooks = [], requests = [], timers = new Map(), listeners = new Map();
   let cursor, effects, tree, selected = 0, focusCount = 0, updates = 0;
@@ -2464,6 +2465,7 @@ function mountSearchBox() {
     }
   };
   const react = {
+    useId: () => hook(() => "search-" + ++searchBoxId),
     useRef: current => hook(() => ({ current })),
     useState(initial) {
       const slot = hook(() => ({ value: initial }));
@@ -2479,7 +2481,16 @@ function mountSearchBox() {
     "next/link": { default: "link" },
   };
   const input = { focus() { focusCount++; document.activeElement = input; find("input")[0].onFocus(); } };
-  const panel = { contains: element => element === link || element === retry };
+  let anchors = [];
+  const panel = {
+    scrollTop: 0, clientTop: 1, clientHeight: 100,
+    getBoundingClientRect: () => ({ top: 19, bottom: 121 }),
+    contains: element => element === link || element === retry || anchors.includes(element),
+    querySelectorAll(selector) {
+      assert.equal(selector, "a[data-search-result]");
+      return anchors.filter(a => a.isConnected && a.marked);
+    },
+  };
   const link = {}, retry = {};
   const root = { contains: element => element === input || panel.contains(element) };
   const document = {
@@ -2514,11 +2525,32 @@ function mountSearchBox() {
     for (const { type, props } of nodes(tree)) {
       if (props.ref) props.ref.current = type === "input" ? input : props === tree.props ? root : panel;
     }
+    const previous = anchors;
+    anchors = find("link").map((p, i) =>
+      previous.find(a => a.href === p.href) ?? {
+        href: p.href, isConnected: true, marked: p["data-search-result"] !== undefined,
+        focus(options) {
+          assert.equal(options.preventScroll, true);
+          document.activeElement = this;
+        },
+        getBoundingClientRect() {
+          const top = 20 + i * 50 - panel.scrollTop;
+          return { top, bottom: top + (i % 2 ? 48 : 42) };
+        },
+      });
+    for (const a of previous) if (!anchors.includes(a)) a.isConnected = false;
     effects.forEach(run => run());
   }
   render();
   return {
-    requests, timers, document, link, input, retry, find, render,
+    requests, timers, document, link, input, retry, find, render, panel,
+    get anchors() { return anchors; },
+    key(key, options = {}) {
+      const event = { key, target: document.activeElement, nativeEvent: {}, defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; }, ...options };
+      tree.props.onKeyDown(event);
+      return event.defaultPrevented;
+    },
     get root() { return tree.props; }, get field() { return find("input")[0]; },
     get links() { return find("link").map(p => p.href); }, get text() { return textOf(tree); },
     get selected() { return selected; }, get focusCount() { return focusCount; },
@@ -2543,6 +2575,133 @@ function mountSearchBox() {
 const spinString = { _id: "1".repeat(24), type: "product", name: "포트폴리오 데모 스핀 1.25",
   price: 23000, salePrice: 19000, image: "/spin.png" };
 const spinRacket = { _id: "racket-2", type: "racket", name: "포트폴리오 데모 스핀 라켓", price: 125000 };
+
+test("검색창 방향키는 열 건의 링크와 입력창 사이에서 패널만 스크롤하고 재조회하지 않는다", async () => {
+  const box = mountSearchBox();
+  box.change("ㅎ");
+  box.fire().respond(Array.from({ length: 10 }, (_, i) => ({ ...spinRacket, _id: "r" + i })));
+  await box.settle();
+  const { panel, document, anchors, input } = box;
+  assert.equal(document.activeElement, input);
+  for (const [i, anchor] of anchors.entries()) {
+    assert.equal(box.key("ArrowDown", { repeat: i > 0 }), true);
+    assert.equal(document.activeElement, anchor);
+    assert.ok(anchor.getBoundingClientRect().bottom <= 120);
+    if (i < 2) assert.equal(panel.scrollTop, 0);
+  }
+  assert.equal(panel.scrollTop, 398);
+  assert.equal(box.key("ArrowDown"), true);
+  assert.equal(document.activeElement, anchors[9]);
+  for (let i = 8; i >= 0; i--) {
+    box.key("ArrowUp");
+    assert.equal(document.activeElement, anchors[i]);
+    assert.ok(anchors[i].getBoundingClientRect().top >= 20);
+  }
+  box.key("ArrowUp");
+  assert.equal(document.activeElement, input);
+  assert.equal(box.field.value, "ㅎ");
+  assert.equal(panel.scrollTop, 0);
+  box.key("ArrowUp");
+  assert.equal(document.activeElement, anchors[9]);
+  assert.equal(panel.scrollTop, 398);
+  assert.equal(box.requests.length, 1);
+  assert.equal(box.timers.size, 0);
+  const removed = anchors[9];
+  box.change("스핀");
+  assert.equal(removed.isConnected, false);
+  assert.equal(document.activeElement, input);
+  assert.equal(box.key("ArrowDown"), false);
+  box.fire().respond([spinString]);
+  await box.settle();
+  assert.equal(panel.scrollTop, 0);
+  assert.equal(box.key("ArrowUp", { target: removed }), false);
+  for (const key of ["ArrowDown", "ArrowUp"]) {
+    box.key(key);
+    box.key("ArrowDown");
+    assert.equal(document.activeElement, box.anchors[0]);
+    box.key("ArrowUp");
+    assert.equal(document.activeElement, input);
+  }
+});
+
+test("검색창 방향키는 비활성 상태와 조합·수정키·편집·기본 링크 동작을 보존한다", async () => {
+  const box = mountSearchBox();
+  for (const key of ["ArrowDown", "ArrowUp", "Enter"]) assert.equal(box.key(key), false);
+  for (const status of [200, 500]) {
+    box.change("없음");
+    assert.equal(box.key("ArrowDown"), false);
+    const req = box.fire();
+    assert.equal(box.key("ArrowUp"), false);
+    assert.equal(box.key("Enter"), false);
+    req.respond([], status);
+    await box.settle();
+    assert.equal(box.key("ArrowDown"), false);
+    assert.equal(box.key("Enter"), false);
+  }
+  box.field.onCompositionStart({ currentTarget: { value: "ㅅ" } });
+  assert.equal(box.key("ArrowDown"), false);
+  box.field.onCompositionEnd({ currentTarget: { value: "ㅅㅍ" } });
+  box.fire().respond([spinString, spinRacket]);
+  await box.settle();
+  for (const key of ["ArrowDown", "ArrowUp"]) {
+    for (const option of ["ctrlKey", "metaKey", "altKey", "shiftKey"]) assert.equal(box.key(key, { [option]: true }), false);
+    assert.equal(box.key(key, { nativeEvent: { isComposing: true } }), false);
+    assert.equal(box.key(key, { keyCode: 229 }), false);
+    box.key(key, { defaultPrevented: true });
+  }
+  for (const key of ["Home", "End", "ArrowLeft", "ArrowRight", " ", "Delete", "Backspace", "Tab", "Enter"]) {
+    assert.equal(box.key(key), false);
+  }
+  assert.equal(box.key("Enter", { keyCode: 229 }), false);
+  assert.equal(box.document.activeElement, box.input);
+  const other = mountSearchBox();
+  other.change("ㅎ");
+  other.fire().respond([spinString]);
+  await other.settle();
+  const hint = box.field["aria-describedby"];
+  assert.ok(hint && box.find("span").some(p => p.id === hint));
+  assert.notEqual(hint, other.field["aria-describedby"]);
+  box.key("ArrowDown");
+  assert.equal(other.document.activeElement, other.input);
+  assert.equal(box.key("Tab", { shiftKey: true }), false);
+  assert.equal(box.key("Enter", { ctrlKey: true }), false);
+  assert.equal(box.selected, 0);
+  box.key("Escape", { defaultPrevented: true });
+  box.render();
+  assert.equal(box.document.activeElement, box.input);
+  assert.equal(box.field.value, "");
+  assert.equal(box.key("Escape"), false);
+  assert.equal(box.key("ArrowDown"), false);
+});
+
+test("검색창 방향키는 입력 직후 Tab으로 떠난 외부 포커스를 가져오지 않는다", async () => {
+  const box = mountSearchBox();
+  box.change("ㅅㅍ");
+  box.fire().respond([spinString, spinRacket]);
+  await box.settle();
+  const stale = box.root;
+  box.change("ㅅㅍㄹㅋ");
+  assert.equal(box.links.length, 0);
+  assert.equal(box.key("Tab"), false);
+  const outside = {};
+  box.blur(outside);
+  await box.settle();
+  assert.equal(box.document.activeElement, outside);
+  assert.equal(box.timers.size, 0);
+  box.input.focus();
+  box.fire().respond([spinRacket]);
+  await box.settle();
+  stale.onKeyDown({ key: "ArrowDown", target: box.input, nativeEvent: {},
+    preventDefault() { assert.fail("이전 요청에서 방향키 처리"); } });
+  assert.equal(box.document.activeElement, box.input);
+  box.key("ArrowDown");
+  assert.equal(box.document.activeElement.href, "/rackets/racket-2");
+  assert.equal(box.key("Enter"), false);
+  const result = box.find("link")[0];
+  result.onClick({ preventDefault() { assert.fail("정상 선택 차단"); } });
+  result.onClick({ preventDefault() {} });
+  assert.equal(box.selected, 1);
+});
 
 test("검색창은 마지막 유효 입력만 300ms 후 요청하고 입력 즉시 기존 링크를 없앤다", async () => {
   const box = mountSearchBox();
